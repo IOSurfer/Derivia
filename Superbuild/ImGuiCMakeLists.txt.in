@@ -1,0 +1,60 @@
+# 由 Derivia 超构建注入的 imgui CMakeLists.txt（上游不提供）。
+# 只编译 core + GLFW/OpenGL3 backend，作为一个静态库安装。
+cmake_minimum_required(VERSION 3.14)
+project(imgui LANGUAGES CXX)
+
+set(imgui_SOURCES
+  imgui.cpp
+  imgui_demo.cpp
+  imgui_draw.cpp
+  imgui_tables.cpp
+  imgui_widgets.cpp
+  backends/imgui_impl_glfw.cpp
+  backends/imgui_impl_opengl3.cpp
+)
+
+set(imgui_HEADERS
+  imgui.h
+  imconfig.h
+  imgui_internal.h
+  imstb_rectpack.h
+  imstb_textedit.h
+  imstb_truetype.h
+  backends/imgui_impl_glfw.h
+  backends/imgui_impl_opengl3.h
+  backends/imgui_impl_opengl3_loader.h
+)
+
+find_package(glfw3 CONFIG REQUIRED)
+
+add_library(imgui STATIC ${imgui_SOURCES} ${imgui_HEADERS})
+target_include_directories(imgui PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/backends>
+  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/backends>
+)
+target_link_libraries(imgui PUBLIC glfw opengl32)
+target_compile_features(imgui PUBLIC cxx_std_17)
+
+include(GNUInstallDirs)
+install(TARGETS imgui EXPORT imguiTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)
+install(FILES ${imgui_HEADERS_TOP} DESTINATION include)
+foreach(_hdr ${imgui_HEADERS})
+  get_filename_component(_hdr_dir ${_hdr} DIRECTORY)
+  install(FILES ${_hdr} DESTINATION include/${_hdr_dir})
+endforeach()
+
+install(EXPORT imguiTargets
+  FILE imguiTargets.cmake
+  NAMESPACE imgui::
+  DESTINATION lib/cmake/imgui
+)
+
+include(CMakePackageConfigHelpers)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/imguiConfig.cmake
+"include(CMakeFindDependencyMacro)\nfind_dependency(glfw3)\ninclude(\"\${CMAKE_CURRENT_LIST_DIR}/imguiTargets.cmake\")\n")
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/imguiConfig.cmake DESTINATION lib/cmake/imgui)

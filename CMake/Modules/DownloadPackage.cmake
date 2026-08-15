@@ -9,8 +9,13 @@ function(download_file_if_not_exist URL OUTPUT_PATH CHECK_MD5 MD5_HASH)
   else()
     message(STATUS "Downloading ${URL} to ${OUTPUT_PATH} ...")
 
+    set(_curl_proxy_args "")
+    if(CUSTOM_HTTPS_PROXY)
+      set(_curl_proxy_args -x "${CUSTOM_HTTPS_PROXY}")
+    endif()
+
     execute_process(
-      COMMAND ${CURL_EXE} -L -f -x ${CUSTOM_HTTPS_PROXY} -o ${OUTPUT_PATH} ${URL}
+      COMMAND ${CURL_EXE} -L -f ${_curl_proxy_args} -o "${OUTPUT_PATH}" "${URL}"
       RESULT_VARIABLE CURL_RESULT
       OUTPUT_VARIABLE CURL_OUTPUT
       ERROR_VARIABLE CURL_ERROR
@@ -26,7 +31,7 @@ function(download_file_if_not_exist URL OUTPUT_PATH CHECK_MD5 MD5_HASH)
   if(${CHECK_MD5})
     file(MD5 ${OUTPUT_PATH} CALCULATED_MD5)
 
-    if(NOT CALCULATED_MD5 STREQUAL ${MD5_HASH})
+    if(NOT CALCULATED_MD5 STREQUAL "${MD5_HASH}")
       message(
         FATAL_ERROR
         "MD5 checksum mismatch for ${OUTPUT_PATH}\nExpected: ${MD5_HASH}\nGot: ${CALCULATED_MD5}"

@@ -6,8 +6,13 @@ project(
 
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(ALLOW_DOWNLOADS ON)
+
+# 重量级/风险较高的第三方依赖开关，便于分阶段构建与调试，默认全部开启以满足验收标准
+option(DERIVIA_ENABLE_CGAL "启用 CGAL (依赖 Boost)" ON)
+option(DERIVIA_ENABLE_CERES "启用 Ceres Solver" ON)
+option(DERIVIA_ENABLE_PYTHON "从源码超构建 Python 3.12 并启用 pybind11" ON)
 set(FETCHCONTENT_QUIET FALSE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -66,6 +71,6 @@ set(ep_common_args
 )
 
 include(ConfigureNetworkProxy)
-configure_network_proxy(${CUSTOM_HTTP_PROXY} ${CUSTOM_HTTPS_PROXY})
+configure_network_proxy("${CUSTOM_HTTP_PROXY}" "${CUSTOM_HTTPS_PROXY}")
 
 include(${CMAKE_SOURCE_DIR}/SuperBuild.cmake)

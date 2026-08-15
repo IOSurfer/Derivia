@@ -1,0 +1,64 @@
+# ========配置选项========
+option(USE_SYSTEM_CLI11 "是否使用系统中安装的 CLI11" OFF)
+if(NOT USE_SYSTEM_CLI11)
+  set(CLI11_FILE_NAME CLI11-2.4.2.tar.gz)
+  set(CLI11_URL
+    "https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.4.2.tar.gz"
+    CACHE STRING "CLI11 源码包下载地址")
+  set(CLI11_DOWNLOAD_PATH
+    "${THIRD_PARTY_DOWNLOAD_DIR}/${CLI11_FILE_NAME}"
+    CACHE STRING "CLI11 源码包下载路径")
+  option(CLI11_CHECK_MD5 "是否校验 CLI11 源码包 MD5" OFF)
+  set(CLI11_MD5 "" CACHE STRING "CLI11 源码包 MD5 校验值（可选）")
+  unset(CLI11_DIR CACHE)
+else()
+  set(CLI11_DIR "" CACHE PATH "系统安装的 CLI11 路径")
+  unset(CLI11_FILE_NAME CACHE)
+  unset(CLI11_URL CACHE)
+  unset(CLI11_DOWNLOAD_PATH CACHE)
+  unset(CLI11_CHECK_MD5 CACHE)
+  unset(CLI11_MD5 CACHE)
+endif()
+
+# ========配置阶段========
+if(NOT USE_SYSTEM_CLI11)
+  download_file_if_not_exist(${CLI11_URL} ${CLI11_DOWNLOAD_PATH} ${CLI11_CHECK_MD5} "${CLI11_MD5}")
+
+  set(CLI11_CACHE_ARGS
+    ${ep_common_args}
+    -DCMAKE_INSTALL_PREFIX:PATH=${CMAKE_BINARY_DIR}/CLI11-install
+    -DCLI11_TESTING:BOOL=OFF
+    -DCLI11_EXAMPLES:BOOL=OFF
+    -DCLI11_BUILD_DOCS:BOOL=OFF
+    -DCLI11_SINGLE_FILE:BOOL=OFF
+  )
+
+  check_external_cache_change(CLI11 ${CMAKE_BINARY_DIR}/CLI11-build
+    ${CMAKE_BINARY_DIR}/CLI11-stamp CLI11_CACHE_ARGS)
+endif()
+
+# ========构建阶段========
+if(NOT USE_SYSTEM_CLI11)
+  ExternalProject_Add(
+    CLI11
+    URL ${CLI11_DOWNLOAD_PATH}
+    PREFIX ${CMAKE_BINARY_DIR}/CLI11-prefix
+    STAMP_DIR ${CMAKE_BINARY_DIR}/CLI11-stamp
+    SOURCE_DIR ${CMAKE_BINARY_DIR}/CLI11-source
+    BINARY_DIR ${CMAKE_BINARY_DIR}/CLI11-build
+    INSTALL_DIR ${CMAKE_BINARY_DIR}/CLI11-install
+    DOWNLOAD_NO_PROGRESS FALSE
+    UPDATE_COMMAND ""
+    PATCH_COMMAND ""
+    CMAKE_GENERATOR ${CMAKE_GENERATOR}
+    CMAKE_CACHE_ARGS ${CLI11_CACHE_ARGS}
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    LOG_DOWNLOAD ON
+    LOG_CONFIGURE ON
+    LOG_BUILD ON
+    LOG_INSTALL ON
+  )
+
+  set(CLI11_DIR ${CMAKE_BINARY_DIR}/CLI11-install/share/cmake/CLI11 CACHE PATH "CLI11 安装路径" FORCE)
+  list(APPEND DEP_LIST CLI11)
+endif()
