@@ -766,7 +766,9 @@ Oceanic currents advect sea-surface temperatures across open marine paths while
 surface winds advect air temperature and subtropical subsidence adds adiabatic
 warming, yielding thermal anomalies $\Delta T_i=T_i-T_{\text{rad},i}$ (warm
 poleward western boundary currents, cool equatorward eastern boundary currents)
-that feed directly into Clausius–Clapeyron moisture recharge. Vertical motion
+that feed directly into Clausius–Clapeyron moisture recharge. Over continental
+cells, vegetated evapotranspiration recycles precipitated moisture back into the
+airmass along advective pathways. Vertical motion
 simultaneously modulates precipitation via `subsidenceDryness` to form subtropical
 arid belts and humid convergence zones before equilibrating land ice $H_{\text{ice},i}$
 and glacio-eustatic sea level. Two solver presets govern the scale transition:
@@ -775,7 +777,9 @@ $\delta_S/R=0.12$) for fast deep-time feedback, and `RegionalFine()`
 (`climateIterations = 40`, $\delta_S/R=0.05$) for sharper boundary currents.
 Depression filling uses the Barnes et al. (2014) Priority-Flood min-heap
 seeded at ocean cells [17], yielding strictly acyclic `downstreamCell` drainage
-so land runoff conservation matches $\sum_{\text{ocean}}Q_j=\sum_{\text{land}}A_i P_i$.
+so land runoff conservation matches $\sum_{\text{ocean}}Q_j=\sum_{\text{land}}A_i P_i$,
+followed by three fluvial alluvial-plain grading passes that re-run Priority-Flood
+after smoothing low-gradient high-discharge valleys to preserve continental lowlands.
 `EvaluateHypsometry` summarizes the land/ocean bimodal elevation separation
 for comparison with Earth ETOPO statistics [18].
 
@@ -924,33 +928,46 @@ flowchart LR
   C --> E["10-Year Equilibrium: 120 monthly coupled states & stability table"]
 ```
 
-1. **Climate-coupled geological erosion**: `Derivia::Geo::ClimateCoupledErosion`
-   modulates local uplift denudation by `ComputeSurface` precipitation ratios
-   and continental glacier cover while suppressing submarine erosion.
+1. **Climate-coupled geological erosion & Goldschmidt partitioning**:
+   `Derivia::Geo::ClimateCoupledErosion` modulates local uplift denudation by
+   `ComputeSurface` precipitation ratios and continental glacier cover while
+   suppressing submarine erosion, and [geochemistry.json](../Data/geochemistry.json)
+   supplies element-specific Goldschmidt/Rollinson (1993) [20] melt/fluid
+   partition coefficients so siderophile, chalcophile, and lithophile elements
+   differentiate spatially across igneous, hydrothermal, and sedimentary columns.
 2. **Symplectic orbital integration**: `Derivia::Geo::IntegrateOrbit` evolves
    heliocentric Keplerian motion with a 4th-order Forest–Ruth / Yoshida
    splitting scheme, folding exact bound orbital periods on multi-kyr jumps to
    preserve mechanical energy $E=\frac{1}{2}|\mathbf{v}|^2-\mu/|\mathbf{r}|$ and
    angular momentum $\mathbf{L}=\mathbf{r}\times\mathbf{v}$ without secular
    drift while supplying lunar tidal forcing and seasonal TOA insolation.
-3. **Non-geological biosphere**: `RunBiosphereEra` composes modular
+3. **Non-geological biosphere & Heimsath–alluvial soils**: `RunBiosphereEra` composes modular
    `BiosphereOperator` passes over $\text{kyr}$ intervals, coupling Milankovitch
-   insolation, tropical monsoons, volcanic aerosol winters, and soil-carbon
-   succession across 12 `BiomeClass` zones.
-4. **Civilization & precomputed artifact potential**: `RunCivilizationEra`
+   insolation ($I - 275\;\text{W}\,\text{m}^{-2}$ radiatively equilibrated reference),
+   tropical monsoons, volcanic aerosol winters, biome soil-depth initialization,
+   Heimsath (1997) [21] humped bedrock-to-soil production $\partial h/\partial t = P_0 e^{-\alpha h} + k_{\text{alluv}} - E$,
+   alluvial floodplain deposition, and soil-carbon succession across 12 `BiomeClass` zones.
+4. **Centralized multi-agent civilization, Fog of War, tech DAG & wildness**: `RunCivilizationEra`
    evaluates shrinking steps $\Delta t(p)=200\times 0.01^p\;\text{yr}$ ($200\;\text{yr}$
    down to $2\;\text{yr}$) culminating in the pre-computer industrial early
-   1930s (`EarlyModern1930s`). Expansion obeys geographic habitability caps
-   ($<72\%$ settled land), builds road networks and mines crustal deposits,
-   resolves diplomacy and conflict, and records `ArtifactFieldCell` density and
-   preservation probabilities for deferred runtime `Specimen`/`OreItem` binding.
-5. **10-year equilibrium calibration**: `RunEquilibriumWindow` steps 120 months
+   1930s (`EarlyModern1930s`). Each polity operates as a centralized agent with
+   per-faction Fog of War visibility (`agentExplored`), personality traits (`CivTraits`),
+   hierarchical scale progression (`PolityScale`: `Tribe` $\to$ `Settlement` $\to$
+   `CityState` $\to$ `Kingdom` $\to$ `Empire`), a prerequisite-checked technology DAG
+   (`TechNodeSpec` in `civilization.json`), geographic/natural `NaturalDiscovery`
+   milestones, trait-weighted land and maritime sea-hopping expansion capped by
+   geographic habitability ($<72\%$ settled land), diplomatic state machines,
+   diagnostic complementary `wildnessIndex` / `civilizationIndex` ($w_i + c_i = 1$),
+   keyframed `CivHistoryFrame` snapshots, and `ArtifactFieldCell` maps for deferred binding.
+5. **10-year equilibrium calibration & seasonal circulation**: `RunEquilibriumWindow` steps 120 months
    coupling seasonal solar radiation, oceanic vs. continental thermal inertia,
-   soil moisture/runoff buckets, NPP harvests, and economic supply–demand balance,
+   soil moisture/runoff buckets (tracking global and land-only `meanLandSoilMoisture`),
+   NPP harvests, and economic supply–demand balance,
    reporting bounded year-9-to-year-10 drift (`maxYearToYearTempDriftC < 0.75 C`),
-   and exports all 12 `SeasonalMonthFrame` states of year 10 (orbital angle,
-   lunar phase, tidal factor, ITCZ-shifted vertical air, monsoon wind/current
-   scaling, monthly temperature, precipitation, soil moisture, runoff, and harvest).
+   and exports all 12 `SeasonalMonthFrame` states of year 10 with reconstructed
+   seasonal 2D horizontal vectors: Matsuno–Gill (1980) [22] land–sea thermal
+   pressure-gradient monsoon winds (`windEastMS`, `windNorthMS`) and seasonally
+   reversing Stommel wind-stress-curl ocean gyres (`oceanEastMS`, `oceanNorthMS`) alongside scalar magnitudes.
 
 ## 15. Bridge layer: specimens, data registry, chunk persistence and ECS
 
@@ -996,3 +1013,6 @@ flowchart LR
 17. [Barnes et al., 2014, Priority-Flood: An optimal depression-filling and watershed-labeling algorithm](https://doi.org/10.1016/j.cageo.2013.04.024). Acyclic global drainage routing.
 18. [NOAA ETOPO 2022 Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model). Earth bimodal hypsometry reference.
 19. [Stommel, 1948, The westward intensification of wind-driven ocean currents](https://doi.org/10.1029/TR029i002p00202). Barotropic ocean gyres and western boundary currents.
+20. [Rollinson, 1993, Using Geochemical Data: Evaluation, Presentation, Interpretation](https://www.routledge.com/Using-Geochemical-Data-Evaluation-Presentation-Interpretation/Rollinson/p/book/9780582067011). Goldschmidt/partition geochemical modeling reference.
+21. [Heimsath et al., 1997, The soil production function and landscape equilibrium](https://doi.org/10.1038/41056). Humped soil production law.
+22. [Gill, 1980, Some simple solutions for heat-induced tropical circulation](https://doi.org/10.1002/qj.49710644905). Matsuno–Gill tropical thermal wind theory.

@@ -94,7 +94,8 @@ Use the flat view and inspector for quantitative comparisons.
 | Net primary productivity | Annual carbon fixation rate ($\text{kg C}/\text{m}^2/\text{yr}$) from the Biosphere pipeline (fixed-cell mode only). |
 | Standing biomass | Equilibrium carbon pool ($\text{kg C}/\text{m}^2$) along ecological succession (fixed-cell mode only). |
 | Soil depth | Regolith / organic soil thickness in meters driven by vegetation cover and moisture (fixed-cell mode only). |
-| Civilizations | Geographically seeded polities with bounded pre-1930s expansion corridors (fixed-cell mode only). |
+| Civilizations | Geographically seeded multi-agent polities with bounded pre-1930s land/maritime expansion and historical keyframes (fixed-cell mode only). |
+| Wildness / Civilization | Complementary continental wilderness vs. settled civilization index in $[0, 1]$ ($1 =$ untamed wilderness; fixed-cell mode only). |
 | Artifact potential | Precomputed archaeological accumulation and climatic/burial preservation index (fixed-cell mode only). |
 | Plate identity | Persistent zero-based plate ID. Colors are categorical. |
 | Plate speed | Magnitude of the cross product of angular velocity and normal, multiplied by radius in km and divided by 10. Units are cm/yr. |
@@ -152,21 +153,25 @@ opens its **Origin** event chain.
 
 Open the **Eras** tab while remapped to fixed cells to inspect planetary/orbital
 state (obliquity, solar constant, tidal forcing, climate regime), live
-**Heliocentric Planet Orbit** and **Lunar Tide** diagrams, spatial
-`ChunkStore` / `WorldDatabase` statistics when exported with `--store`, a polity
-&amp; color-coded diplomacy matrix, an inline 120-month equilibrium SVG time
+**Heliocentric Planet Orbit** and **Lunar Tide** diagrams (including land-only
+vs. global soil moisture), spatial
+`ChunkStore` / `WorldDatabase` statistics when exported with `--store`, a
+**Civilization History** scrubber (`Final` / step slider) that replays past
+polity territory keyframes on the **Civilizations** map layer, a polity summary
+table (`Scale`, `Era`, `Techs`, `Explored`, `Pop`) &amp; color-coded diplomacy matrix, an inline 120-month equilibrium SVG time
 series (mean temperature vs. economic balance), and a filterable list of
-biosphere, civilization, equilibrium and custom rule events (`All`, `Biosphere`,
-`Civilization`, `Equilibrium`, `Custom rules`). Selecting any era event focuses
+biosphere, civilization, natural/tech discovery, equilibrium and custom rule events (`All`, `Biosphere`,
+`Civilization`, `Discoveries`, `Equilibrium`, `Custom rules`). Selecting any era event focuses
 the map directly on the affected fixed cell. When `--eras` was passed to
 `DeriviaSim`, Atlas hydrates all multi-era fields directly from the C++ output;
 older snapshots fall back cleanly to deterministic client-side previews.
 
 Note on **1-Year Cycle**: while remapped at the final step, enable **1-Year
 Cycle** below the timeline and press **Play Year** or scrub **Jan–Dec** to
-animate monthly changes in atmospheric ITCZ &amp; vertical wind, ocean currents
-&amp; monsoon winds, temperature, soil moisture, river runoff, planetary
-heliocentric position, lunar phase &amp; tides, and harvest productivity.
+animate monthly changes in atmospheric ITCZ &amp; vertical wind, rotating 2D
+seasonal monsoon winds and reversing ocean gyre vectors (**Currents &amp; wind**),
+temperature, soil moisture, river runoff, planetary heliocentric position, lunar
+phase &amp; tides, and harvest productivity.
 
 Open the **Terrain** tab while remapped to fixed cells to inspect the interactive
 3D hierarchical low-poly terrain mesh synthesized from coarse neighbor slopes

@@ -192,10 +192,11 @@ triggers and spatial chunk persistence are all configured externally in `Data/`:
 
 | Catalog file | Controls | Key extensible structures |
 | --- | --- | --- |
+| [geochemistry.json](../Data/geochemistry.json) | Goldschmidt element partitioning & active transport preset | 26-element `partition` channels (`melt`/`fluid`) plus crust `erosion_m_myr`, `diffusion_km2_myr`, `stream_power_per_myr`, `melt_per_myr`, `leaching_per_myr` (auto-applied with `--eras` unless `--override` is set) |
 | [planet.json](../Data/planet.json) | Orbit, solar flux, climate baseline & era step counts | `orbit` (`mean_obliquity_deg`, `solar_constant_w_m2`, `moon_period_days`), `climate` (`base_temp_equator_c`, `base_temp_pole_c`, `base_precip_m_yr`, `mean_ocean_depth_m`), `eras` (`biosphere_steps`, `biosphere_dt_kyr`, `civilization_steps`, `equilibrium_months`) |
 | [biomes.json](../Data/biomes.json) | Biome classification, vegetation & soil templates | `biomes` (`id`, `priority`, `legacy_class`, `min_temp_c`..`max_elev_m`, `max_slope_rad`, `extra_conditions`, `soil_depth_m`, `canopy`, `shrub`, `grass`, `npp_scale`, `rgb`) and optional `succession` FSM |
 | [ecology.json](../Data/ecology.json) | Orbital-biosphere dynamics & climate regime FSM | Relaxation rates, `veg_albedo_feedback_c`, `monsoon_amplitude`, `npp_max_kg_c_m2_yr`, `regime_machine` (`Interglacial`, `Glacial`, `Pluvial`) |
-| [civilization.json](../Data/civilization.json) | Habitability, polity archetypes & historical FSMs | `habitability`, `expansion` (`target_factions`, `max_global_settled_fraction`, `step_start_years`..`step_end_years`), `archetypes` (`when` conditions & bonuses), `tech_progression` and `diplomacy_machine` |
+| [civilization.json](../Data/civilization.json) | Habitability, multi-agent traits, tech DAG & FSMs | `habitability`, `expansion` (`target_factions`, `max_global_settled_fraction`, `step_start_years`..`step_end_years`), `archetypes` (`when`, bonuses, `traits`), `tech_tree` DAG prerequisites, `tech_progression` and `diplomacy_machine` |
 | [events.json](../Data/events.json) | Cross-era rule-driven custom simulation events | `rules` (`id`, `era`, `category`, `priority`, `cooldown_steps`, `probability`, `when` predicates, `effect`: `temp_delta_c`, `precip_scale`, `treasury_delta`, `culture_delta`, `custom_metric`, `custom_delta`) |
 
 ### Multi-era & spatial database CLI options
