@@ -84,13 +84,39 @@
             </div>
             <div class="switch">
               <button id="globe" aria-pressed="true">Globe</button
-              ><button id="flat" aria-pressed="false">Map</button>
+              ><button id="flat" aria-pressed="false">Map</button
+              ><button id="lowpoly3d" aria-pressed="false">3D Low-Poly</button>
             </div>
           </div>
           <div class="viewport">
             <canvas
+              id="d3canvas"
               aria-label="Planet. Drag to rotate, scroll to zoom or click a parcel."
             ></canvas>
+            <canvas
+              id="planet3d"
+              hidden
+              aria-label="3D low-poly planet. Drag to orbit, scroll to zoom or click a cell."
+            ></canvas>
+            <div id="planetBar" hidden>
+              <label
+                >Relief <span id="planetExagVal">18×</span>
+                <input
+                  id="planetExag"
+                  type="range"
+                  min="1"
+                  max="40"
+                  step="1"
+                  value="18"
+              /></label>
+              <label class="toggle"
+                ><input type="checkbox" id="planetOcean" checked /> Sea
+                level</label
+              >
+              <button id="exportPlanetObj" type="button">
+                Export Planet OBJ
+              </button>
+            </div>
             <div id="tools">
               <button id="plus" title="Zoom in">+</button
               ><button id="minus" title="Zoom out">−</button

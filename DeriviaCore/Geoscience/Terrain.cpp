@@ -458,4 +458,106 @@ std::string ExportLowPolyOBJ(const LowPolyTerrain& terrain)
   }
   return out.str();
 }
+
+PlanetaryLowPolyMesh BuildPlanetaryLowPolyMesh(const Math::SurfaceGrid& grid,
+                                               const PlanetarySurface& surface,
+                                               double radiusMeters,
+                                               double radialExaggeration,
+                                               bool clampOceanToSeaLevel,
+                                               const BiomeCatalog* biomeCatalog)
+{
+  const int n = grid.Size();
+  if (static_cast<int>(surface.cells.size()) != n)
+    throw std::invalid_argument("Surface cell count mismatch in BuildPlanetaryLowPolyMesh");
+  if (!std::isfinite(radiusMeters) || radiusMeters <= 0.0 || !std::isfinite(radialExaggeration) || radialExaggeration < 0.0)
+    throw std::invalid_argument("Invalid radius or exaggeration in BuildPlanetaryLowPolyMesh");
+
+  const BiomeCatalog defaultBio = DefaultBiomeCatalog();
+  const BiomeCatalog& activeBiomes = biomeCatalog ? *biomeCatalog : defaultBio;
+
+  PlanetaryLowPolyMesh mesh{};
+  mesh.radiusMeters = radiusMeters;
+  mesh.radialExaggeration = radialExaggeration;
+  mesh.vertices.resize(n);
+  for (int i = 0; i < n; ++i)
+  {
+    const auto& cs = surface.cells[i];
+    const double effElev = (clampOceanToSeaLevel && cs.waterDepthMeters > 0.0) ? 0.0 : (cs.elevationMeters + cs.iceThicknessMeters);
+    const double r = std::max(0.2 * radiusMeters, radiusMeters + radialExaggeration * effElev);
+    mesh.vertices[i] = r * grid.Center(i);
+  }
+
+  for (int a = 0; a < n; ++a)
+  {
+    const auto nbsA = grid.Neighbors(a);
+    for (size_t i = 0; i < nbsA.size(); ++i)
+    {
+      const int b = nbsA[i];
+      if (b <= a)
+        continue;
+      const auto nbsB = grid.Neighbors(b);
+      for (size_t j = 0; j < nbsA.size(); ++j)
+      {
+        const int c = nbsA[j];
+        if (c <= b)
+          continue;
+        if (std::find(nbsB.begin(), nbsB.end(), c) == nbsB.end())
+          continue;
+
+        int v1 = b, v2 = c;
+        const Math::Vec pa = mesh.vertices[a];
+        Math::Vec pb = mesh.vertices[v1];
+        Math::Vec pc = mesh.vertices[v2];
+        Math::Vec nrm = (pb - pa).cross(pc - pa);
+        const Math::Vec centroid = pa + pb + pc;
+        if (nrm.dot(centroid) < 0.0)
+        {
+          std::swap(v1, v2);
+          std::swap(pb, pc);
+          nrm = -nrm;
+        }
+        const double len = nrm.norm();
+        mesh.triangles.push_back({ a, v1, v2 });
+        mesh.normals.push_back(len > 0.0 ? (nrm / len) : grid.Center(a));
+
+        const bool ocean = surface.cells[a].waterDepthMeters > 0.0 && surface.cells[v1].waterDepthMeters > 0.0 && surface.cells[v2].waterDepthMeters > 0.0;
+        mesh.triangleIsOcean.push_back(ocean);
+
+        const double meanT = (surface.cells[a].temperatureC + surface.cells[v1].temperatureC + surface.cells[v2].temperatureC) / 3.0;
+        const double meanP = (surface.cells[a].precipitationMetersYr + surface.cells[v1].precipitationMetersYr + surface.cells[v2].precipitationMetersYr) / 3.0;
+        const double meanE = (surface.cells[a].elevationMeters + surface.cells[v1].elevationMeters + surface.cells[v2].elevationMeters) / 3.0;
+        const BiomeRule* br = activeBiomes.Classify(meanT, meanP, meanE);
+        mesh.triangleBiomes.push_back(br ? br->legacyClass : ClassifyBiome(meanT, meanP, meanE));
+      }
+    }
+  }
+  return mesh;
+}
+
+std::string ExportPlanetaryLowPolyOBJ(const PlanetaryLowPolyMesh& mesh)
+{
+  std::ostringstream out;
+  out << std::setprecision(9);
+  out << "# Derivia Whole-Planet Low-Poly Mesh (triangles " << mesh.triangles.size() << ", exaggeration " << mesh.radialExaggeration << "x)\n";
+  for (const auto& v : mesh.vertices)
+    out << "v " << (v.x() * 0.001) << ' ' << (v.y() * 0.001) << ' ' << (v.z() * 0.001) << '\n';
+  for (const auto& n : mesh.normals)
+    out << "vn " << n.x() << ' ' << n.y() << ' ' << n.z() << '\n';
+
+  auto emitGroup = [&](const char* name, bool wantOcean)
+  {
+    out << "g " << name << '\n';
+    for (size_t i = 0; i < mesh.triangles.size(); ++i)
+    {
+      if (mesh.triangleIsOcean[i] != wantOcean)
+        continue;
+      const auto& tri = mesh.triangles[i];
+      const size_t nIdx = i + 1;
+      out << "f " << (tri[0] + 1) << "//" << nIdx << ' ' << (tri[1] + 1) << "//" << nIdx << ' ' << (tri[2] + 1) << "//" << nIdx << '\n';
+    }
+  };
+  emitGroup("land", false);
+  emitGroup("ocean", true);
+  return out.str();
+}
 } // namespace Derivia::Geo

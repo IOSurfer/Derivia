@@ -602,6 +602,34 @@ select {
 .era-filter {
   margin-bottom: 8px;
 }
+#planetBar {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: #0a1520d8;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: 12px var(--mono);
+  z-index: 2;
+}
+#planetBar[hidden],
+#planet3d[hidden],
+#d3canvas[hidden] {
+  display: none;
+}
+#planetBar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#planetBar input[type="range"] {
+  width: 90px;
+}
 dialog {
   width: min(610px, 92vw);
   background: var(--panel);

@@ -3726,3 +3726,136 @@ export function exportLowPolyOBJ(terrain: LowPolyTerrainView) {
   });
   return lines.join("\n") + "\n";
 }
+
+export type PlanetLowPolyMesh = {
+  centers: Vec[];
+  elevMeters: Float64Array;
+  iceMeters: Float64Array;
+  isWater: Uint8Array;
+  radiusMeters: number;
+  triangles: [number, number, number][];
+};
+
+export function buildPlanetLowPoly(run: Run): PlanetLowPolyMesh {
+  const mesh = run.data.mesh;
+  if (!mesh)
+    throw Error("Whole-planet 3D mesh requires exported icosphere mesh.");
+  const n = mesh.centers.length;
+  const radiusMeters = run.data.configuration.radius_km * 1000;
+  const elevMeters = new Float64Array(n);
+  const iceMeters = new Float64Array(n);
+  const isWater = new Uint8Array(n);
+
+  if (mesh.overlaps) {
+    const surf = run.surface();
+    for (let i = 0; i < n; i++) {
+      const c = surf.cells[i];
+      elevMeters[i] = c.elevationMeters;
+      iceMeters[i] = c.iceThicknessMeters;
+      isWater[i] = c.waterDepthMeters > 0 ? 1 : 0;
+    }
+  } else {
+    const frames = run.data.parcels;
+    const invRho: Vec = [1 / 2700, 1 / 2900, 1 / 3000];
+    for (let i = 0; i < n; i++) {
+      const thM = frames[i].crust.reduce(
+        (acc, l) => acc + dot(l.kg, invRho) / run.areas[i],
+        0,
+      );
+      elevMeters[i] = thM - 12000;
+      isWater[i] = elevMeters[i] < 0 ? 1 : 0;
+    }
+  }
+
+  const adj: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+  for (const [a, b] of mesh.edges) {
+    adj[a].add(b);
+    adj[b].add(a);
+  }
+  const triangles: [number, number, number][] = [];
+  for (let a = 0; a < n; a++) {
+    const nbs = Array.from(adj[a]).filter((nb) => nb > a);
+    nbs.sort((x, y) => x - y);
+    for (let i = 0; i < nbs.length; i++) {
+      const b = nbs[i];
+      for (let j = i + 1; j < nbs.length; j++) {
+        const c = nbs[j];
+        if (!adj[b].has(c)) continue;
+        const pa = mesh.centers[a],
+          pb = mesh.centers[b],
+          pc = mesh.centers[c];
+        const nrm = cross(
+          [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]],
+          [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]],
+        );
+        const cx = pa[0] + pb[0] + pc[0],
+          cy = pa[1] + pb[1] + pc[1],
+          cz = pa[2] + pb[2] + pc[2];
+        if (nrm[0] * cx + nrm[1] * cy + nrm[2] * cz >= 0) {
+          triangles.push([a, b, c]);
+        } else {
+          triangles.push([a, c, b]);
+        }
+      }
+    }
+  }
+  return {
+    centers: mesh.centers,
+    elevMeters,
+    iceMeters,
+    isWater,
+    radiusMeters,
+    triangles,
+  };
+}
+
+export function exportPlanetLowPolyOBJ(
+  mesh: PlanetLowPolyMesh,
+  exaggeration = 18,
+  showOcean = true,
+) {
+  const n = mesh.centers.length;
+  const vertsKm: Vec[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const effElev =
+      showOcean && mesh.isWater[i] ? 0 : mesh.elevMeters[i] + mesh.iceMeters[i];
+    const rKm =
+      Math.max(
+        0.2 * mesh.radiusMeters,
+        mesh.radiusMeters + exaggeration * effElev,
+      ) * 0.001;
+    const c = mesh.centers[i];
+    vertsKm[i] = [c[0] * rKm, c[1] * rKm, c[2] * rKm];
+  }
+  const lines = [
+    `# Derivia Whole-Planet Low-Poly Mesh (triangles ${mesh.triangles.length}, exaggeration ${exaggeration}x)`,
+  ];
+  for (const v of vertsKm) lines.push(`v ${v[0]} ${v[1]} ${v[2]}`);
+  const triNormals: Vec[] = [];
+  for (const [a, b, c] of mesh.triangles) {
+    const pa = vertsKm[a],
+      pb = vertsKm[b],
+      pc = vertsKm[c];
+    const nrm = normalize(
+      cross(
+        [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]],
+        [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]],
+      ),
+    );
+    triNormals.push(nrm);
+    lines.push(`vn ${nrm[0]} ${nrm[1]} ${nrm[2]}`);
+  }
+  const emitGroup = (name: string, wantOcean: boolean) => {
+    lines.push(`g ${name}`);
+    mesh.triangles.forEach(([a, b, c], idx) => {
+      const isOc =
+        mesh.isWater[a] === 1 && mesh.isWater[b] === 1 && mesh.isWater[c] === 1;
+      if (isOc !== wantOcean) return;
+      const nIdx = idx + 1;
+      lines.push(`f ${a + 1}//${nIdx} ${b + 1}//${nIdx} ${c + 1}//${nIdx}`);
+    });
+  };
+  emitGroup("land", false);
+  emitGroup("ocean", true);
+  return lines.join("\n") + "\n";
+}

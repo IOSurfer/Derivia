@@ -14,9 +14,11 @@ import { geoVoronoi } from "d3-geo-voronoi";
 import {
   Run,
   buildLowPolyTerrain,
+  buildPlanetLowPoly,
   buildSubsurfacePreview,
   evolveLocalLandscape,
   exportLowPolyOBJ,
+  exportPlanetLowPolyOBJ,
   exportSubsurfaceOBJ,
   sampleDrillCore,
   stacks,
@@ -342,6 +344,11 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   assert.ok(
     obj.includes("\nv ") && obj.includes("\nvn ") && obj.includes("\nf "),
   );
+
+  const planetMesh = buildPlanetLowPoly(run);
+  assert.equal(planetMesh.triangles.length, 2 * data.parcels.length - 4);
+  const planetObj = exportPlanetLowPolyOBJ(planetMesh, 18, true);
+  assert.ok(planetObj.includes("g land") && planetObj.includes("g ocean"));
 
   const eras = run.eras();
   assert.ok(eras.distinctBiomes >= 3);

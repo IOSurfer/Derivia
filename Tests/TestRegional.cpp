@@ -86,4 +86,24 @@ TEST_CASE("Regional terrain adds fluvial carving, coastal morphology, biomes and
   CHECK(obj.find("g karst_caves") != std::string::npos);
   CHECK(obj.find("g ore_bodies") != std::string::npos);
   CHECK(obj.find("f ") != std::string::npos);
+
+  const auto planetMesh = Geo::BuildPlanetaryLowPolyMesh(s.Grid(), surface, radius, 18.0, true);
+  CHECK(planetMesh.triangles.size() == static_cast<size_t>(2 * s.Grid().Size() - 4));
+  bool hasOceanTri = false, hasLandTri = false;
+  for (size_t i = 0; i < planetMesh.triangles.size(); ++i)
+  {
+    const auto& tri = planetMesh.triangles[i];
+    const Math::Vec centroid = planetMesh.vertices[tri[0]] + planetMesh.vertices[tri[1]] + planetMesh.vertices[tri[2]];
+    CHECK(planetMesh.normals[i].dot(centroid) > 0.0);
+    if (planetMesh.triangleIsOcean[i])
+      hasOceanTri = true;
+    else
+      hasLandTri = true;
+  }
+  CHECK(hasOceanTri);
+  CHECK(hasLandTri);
+  const std::string planetObj = Geo::ExportPlanetaryLowPolyOBJ(planetMesh);
+  CHECK(planetObj.find("g land") != std::string::npos);
+  CHECK(planetObj.find("g ocean") != std::string::npos);
+  CHECK(planetObj.find("vn ") != std::string::npos);
 }

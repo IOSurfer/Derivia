@@ -1,9 +1,11 @@
 import {
   Run,
   buildLowPolyTerrain,
+  buildPlanetLowPoly,
   buildSubsurfacePreview,
   evolveLocalLandscape,
   exportLowPolyOBJ,
+  exportPlanetLowPolyOBJ,
   exportSubsurfaceOBJ,
   sampleDrillCore,
   stacks,
@@ -11,6 +13,7 @@ import {
   sum,
   type LocalLandscapeView,
   type Parcel,
+  type PlanetLowPolyMesh,
   type Stack,
   type Movement,
 } from "./model.ts";
@@ -24,6 +27,7 @@ import {
   type Field,
 } from "./fields.ts";
 import { AtlasMap } from "./map.ts";
+import { PlanetLowPolyView } from "./planet3d.ts";
 import { LowPolyView, type TerrainColorMode } from "./terrain3d.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
@@ -77,10 +81,15 @@ function options(id: string, entries: string[]) {
 let fixed = false,
   evolveLocal = false,
   terrainMode: TerrainColorMode = "elevation",
-  terrainExag = 4;
+  terrainExag = 4,
+  viewMode: "globe" | "flat" | "lowpoly3d" = "globe",
+  planetExag = 18,
+  planetOcean = true;
 let run: Run,
   frame: Parcel[],
   layers: ReturnType<typeof values>,
+  planetMesh: PlanetLowPolyMesh | undefined,
+  planetMeshFixed: boolean | undefined,
   step = 0,
   id = 0,
   subcell = 0,
@@ -94,13 +103,25 @@ const o: Options = {
   process: "",
 };
 const map = new AtlasMap(
-  document.querySelector("canvas")!,
+  $<HTMLCanvasElement>("d3canvas"),
   (i) => pick(i, false),
   (i) => {
     set(
       "hover",
       i < 0
         ? "Drag to rotate · Select a parcel"
+        : "#" + i + " · " + coord(frame[i]) + " · " + display(i),
+    );
+  },
+);
+const planetView = new PlanetLowPolyView(
+  $<HTMLCanvasElement>("planet3d"),
+  (i) => pick(i, false),
+  (i) => {
+    set(
+      "hover",
+      i < 0
+        ? "Drag to orbit · Scroll to zoom · Click a cell"
         : "#" + i + " · " + coord(frame[i]) + " · " + display(i),
     );
   },
@@ -117,7 +138,13 @@ function pick(i: number, focus = true) {
   if (!frame[i]) return;
   id = map.selected = i;
   subcell = 0;
-  if (focus) map.focus(i);
+  if (focus) {
+    if (viewMode === "lowpoly3d") planetView.focus(i);
+    else map.focus(i);
+  } else if (viewMode === "lowpoly3d") {
+    planetView.selected = i;
+    planetView.request();
+  }
   if (tab === "trace") tab = "strata";
   map.request();
   inspect();
@@ -819,6 +846,29 @@ function paint() {
   layers = values(run, frame, step, o);
   map.colors = layers.colors;
   map.request();
+  if (viewMode === "lowpoly3d" && run.data.mesh) {
+    if (!planetMesh || planetMeshFixed !== fixed) {
+      planetMesh = buildPlanetLowPoly(run);
+      planetMeshFixed = fixed;
+      planetView.setMesh(planetMesh);
+    }
+    const oceanStyled = [
+      "elevation",
+      "thickness",
+      "biome",
+      "temperature",
+      "precipitation",
+      "ocean_current",
+      "civ",
+    ].includes(o.field);
+    planetView.setAppearance(
+      layers.colors,
+      planetExag,
+      planetOcean,
+      oceanStyled,
+      id,
+    );
+  }
   for (const b of $("fields").querySelectorAll("button")) {
     const fieldName = b.dataset.field!;
     const surfaceOnly = surfaceFields.includes(fieldName);
@@ -964,23 +1014,35 @@ function stop() {
   timer = 0;
   set("play", "Play");
 }
-function view(flat: boolean) {
-  map.flat = flat;
-  for (const name of ["globe", "flat"])
-    button(name).setAttribute(
-      "aria-pressed",
-      String((name === "flat") === flat),
-    );
-  button("plus").disabled = button("minus").disabled = flat;
-  map.request();
+function view(mode: "globe" | "flat" | "lowpoly3d") {
+  viewMode = mode;
+  map.flat = mode === "flat";
+  for (const name of ["globe", "flat", "lowpoly3d"] as const)
+    button(name).setAttribute("aria-pressed", String(name === mode));
+  const is3d = mode === "lowpoly3d";
+  $("d3canvas").hidden = is3d;
+  $("planet3d").hidden = !is3d;
+  $("planetBar").hidden = !is3d;
+  button("plus").disabled = button("minus").disabled = mode === "flat";
+  if (is3d && run?.data.mesh?.overlaps && !fixed && !input("remap").disabled) {
+    input("remap").checked = true;
+    at(step);
+    return;
+  }
+  if (is3d) paint();
+  else map.request();
 }
 function load(data: unknown) {
   stop();
   const next = new Run(data as import("./model.ts").Snapshot);
+  planetMesh = undefined;
+  planetMeshFixed = undefined;
   map.setFrame(next.data.parcels);
   input("remap").checked = false;
   run = next;
   const geometry = run.data.mesh;
+  button("lowpoly3d").disabled = !geometry;
+  if (!geometry && viewMode === "lowpoly3d") view("globe");
   map.reference = geometry
     ? {
         type: "MultiLineString",
@@ -1115,11 +1177,38 @@ $("roads").onchange = () => {
   map.showRoads = input("roads").checked;
   map.request();
 };
-$("globe").onclick = () => view(false);
-$("flat").onclick = () => view(true);
-$("plus").onclick = () => map.magnify(1.3);
-$("minus").onclick = () => map.magnify(1 / 1.3);
-$("focus").onclick = () => map.focus(id);
+$("globe").onclick = () => view("globe");
+$("flat").onclick = () => view("flat");
+$("lowpoly3d").onclick = () => view("lowpoly3d");
+$("plus").onclick = () =>
+  viewMode === "lowpoly3d" ? planetView.magnify(1.3) : map.magnify(1.3);
+$("minus").onclick = () =>
+  viewMode === "lowpoly3d" ? planetView.magnify(1 / 1.3) : map.magnify(1 / 1.3);
+$("focus").onclick = () =>
+  viewMode === "lowpoly3d" ? planetView.focus(id) : map.focus(id);
+input("planetExag").oninput = () => {
+  planetExag = +input("planetExag").value;
+  set("planetExagVal", planetExag + "×");
+  paint();
+};
+$("planetOcean").onchange = () => {
+  planetOcean = input("planetOcean").checked;
+  paint();
+};
+$("exportPlanetObj").onclick = () => {
+  if (!run.data.mesh) return;
+  const mesh = planetMesh ?? buildPlanetLowPoly(run);
+  const blob = new Blob(
+    [exportPlanetLowPolyOBJ(mesh, planetExag, planetOcean)],
+    { type: "text/plain" },
+  );
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "derivia-planet-lowpoly.obj";
+  a.click();
+  URL.revokeObjectURL(url);
+};
 $("prev").onclick = () => {
   stop();
   at(step - 1);

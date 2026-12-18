@@ -3,6 +3,7 @@
 #include "Chunks.hpp"
 #include "Petrology.hpp"
 #include "Surface.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -94,4 +95,27 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk,
 
 /// Export a LowPolyTerrain mesh to standard Wavefront OBJ text (East, North, Up vertices and face normals).
 std::string ExportLowPolyOBJ(const LowPolyTerrain& terrain);
+
+/// Whole-planet faceted low-poly icosphere mesh displaced radially by isostatic elevation and ice cover.
+struct PlanetaryLowPolyMesh
+{
+  double radiusMeters = 6371200.0;
+  double radialExaggeration = 18.0;
+  std::vector<Math::Vec> vertices;
+  std::vector<std::array<int, 3>> triangles;
+  std::vector<Math::Vec> normals;
+  std::vector<BiomeClass> triangleBiomes;
+  std::vector<bool> triangleIsOcean;
+};
+
+/// Build a whole-planet 3D low-poly mesh from fixed SurfaceGrid cells and PlanetarySurface relief.
+PlanetaryLowPolyMesh BuildPlanetaryLowPolyMesh(const Math::SurfaceGrid& grid,
+                                               const PlanetarySurface& surface,
+                                               double radiusMeters,
+                                               double radialExaggeration = 18.0,
+                                               bool clampOceanToSeaLevel = true,
+                                               const BiomeCatalog* biomeCatalog = nullptr);
+
+/// Export a PlanetaryLowPolyMesh to grouped Wavefront OBJ text in kilometers (`g land`, `g ocean`).
+std::string ExportPlanetaryLowPolyOBJ(const PlanetaryLowPolyMesh& mesh);
 } // namespace Derivia::Geo

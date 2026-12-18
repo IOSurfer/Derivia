@@ -81,7 +81,17 @@ try {
     assert.match(await page.innerText("#panel"), /Initial layer/);
     await page.uncheck("#remap");
   }
-  const canvas = page.locator("canvas");
+  if (await page.isEnabled("#lowpoly3d")) {
+    await page.click("#lowpoly3d");
+    await page.locator("#planet3d").waitFor();
+    await page.locator("#exportPlanetObj").waitFor();
+    await page.uncheck("#planetOcean");
+    await page.check("#planetOcean");
+    await page.screenshot({ path: resolve(dir, "Atlas-planet3d.png") });
+    await page.click("#globe");
+    if (await page.isChecked("#remap")) await page.uncheck("#remap");
+  }
+  const canvas = page.locator("#d3canvas");
   const box = await canvas.boundingBox();
   const from = await page.inputValue("#parcel");
   await canvas.click({
