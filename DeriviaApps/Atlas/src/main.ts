@@ -1,6 +1,8 @@
 import {
   Run,
+  buildLowPolyTerrain,
   evolveLocalLandscape,
+  exportLowPolyOBJ,
   sampleDrillCore,
   stacks,
   coordinates,
@@ -20,6 +22,7 @@ import {
   type Field,
 } from "./fields.ts";
 import { AtlasMap } from "./map.ts";
+import { LowPolyView, type TerrainColorMode } from "./terrain3d.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -63,7 +66,9 @@ function options(id: string, entries: string[]) {
   );
 }
 let fixed = false,
-  evolveLocal = false;
+  evolveLocal = false,
+  terrainMode: TerrainColorMode = "elevation",
+  terrainExag = 4;
 let run: Run,
   frame: Parcel[],
   layers: ReturnType<typeof values>,
@@ -507,14 +512,24 @@ function inspect() {
         (tags ? " · " + tags : "") +
         "</small><small>" +
         (cv
-          ? cv.lithology +
+          ? cv.rockName +
             " · " +
             cv.facies +
             " (" +
             pretty(cv.temperatureC) +
             " °C, " +
             pretty(cv.pressureGPa) +
-            " GPa)"
+            " GPa)" +
+            (cv.minerals.length
+              ? " · " + cv.minerals.slice(0, 3).join(", ")
+              : "") +
+            (cv.deposit !== "UnenrichedHost"
+              ? " · " +
+                cv.depositName +
+                " (" +
+                cv.oreMinerals.slice(0, 2).join(", ") +
+                ")"
+              : "")
           : "") +
         "</small><small>" +
         pretty(c.total) +
@@ -530,6 +545,72 @@ function inspect() {
     $<HTMLInputElement>("localEvolve").onchange = () => {
       evolveLocal = $<HTMLInputElement>("localEvolve").checked;
       inspect();
+    };
+  } else if (tab === "terrain" && fixed) {
+    const terrain = buildLowPolyTerrain(run, id, 16, evolveLocal);
+    const exagLabel = terrainExag + "×";
+    panel.innerHTML =
+      "<h3>Hierarchical Low-Poly Terrain</h3>" +
+      '<label class="toggle"><input type="checkbox" id="localEvolve"' +
+      (evolveLocal ? " checked" : "") +
+      " /> Local relief &amp; outcrops</label>" +
+      '<div class="terrain-controls">' +
+      '<select id="terrainColor" aria-label="Terrain color mode">' +
+      '<option value="elevation"' +
+      (terrainMode === "elevation" ? " selected" : "") +
+      ">Elevation &amp; ice</option>" +
+      '<option value="lithology"' +
+      (terrainMode === "lithology" ? " selected" : "") +
+      ">Rock lithology</option>" +
+      '<option value="ore"' +
+      (terrainMode === "ore" ? " selected" : "") +
+      ">Metallogenic deposits</option>" +
+      "</select>" +
+      '<button id="exportObj" type="button">Export OBJ</button>' +
+      "</div>" +
+      '<label>Vertical scale (<span id="exagVal">' +
+      exagLabel +
+      '</span>)<input id="terrainExag" type="range" min="1" max="8" step="0.5" value="' +
+      terrainExag +
+      '" /></label>' +
+      '<canvas id="terrainCanvas" class="terrain-canvas" aria-label="Interactive 3D low-poly terrain"></canvas>' +
+      '<small class="local-caption">Drag to orbit · Scroll to zoom · Perimeter stitched</small>' +
+      stats({
+        Triangles: number(terrain.triangles.length),
+        "Dominant rock": terrain.dominantRock,
+        Elevation:
+          pretty(terrain.minElevationMeters) +
+          " – " +
+          pretty(terrain.maxElevationMeters) +
+          " m",
+        "Mean slope": pretty((terrain.meanSlopeRadians * 180) / Math.PI) + "°",
+      });
+    const view3d = new LowPolyView($<HTMLCanvasElement>("terrainCanvas"));
+    view3d.setData(terrain, terrainMode, terrainExag);
+    $<HTMLInputElement>("localEvolve").onchange = () => {
+      evolveLocal = $<HTMLInputElement>("localEvolve").checked;
+      inspect();
+    };
+    $<HTMLSelectElement>("terrainColor").onchange = () => {
+      terrainMode = $<HTMLSelectElement>("terrainColor")
+        .value as TerrainColorMode;
+      view3d.setData(terrain, terrainMode, terrainExag);
+    };
+    $<HTMLInputElement>("terrainExag").oninput = () => {
+      terrainExag = +$<HTMLInputElement>("terrainExag").value;
+      $("exagVal").textContent = terrainExag + "×";
+      view3d.setData(terrain, terrainMode, terrainExag);
+    };
+    $("exportObj").onclick = () => {
+      const blob = new Blob([exportLowPolyOBJ(terrain)], {
+        type: "text/plain",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cell-" + id + "-terrain.obj";
+      a.click();
+      URL.revokeObjectURL(url);
     };
   } else if (tab === "events") {
     const events = run.activity[id]
@@ -650,6 +731,8 @@ function at(i: number, reuse = false) {
   select("process").disabled = fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="local"]')!.disabled =
     !fixed;
+  document.querySelector<HTMLButtonElement>('[data-tab="terrain"]')!.disabled =
+    !fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
@@ -689,7 +772,7 @@ function at(i: number, reuse = false) {
     });
   }
   if (fixed && tab === "events") tab = "strata";
-  if (!fixed && tab === "local") tab = "strata";
+  if (!fixed && (tab === "local" || tab === "terrain")) tab = "strata";
   frame = fixed ? run.fixedFrame() : run.frame(step);
   if (!reuse) map.setFrame(frame);
   if (keepPoint && map.mesh) {

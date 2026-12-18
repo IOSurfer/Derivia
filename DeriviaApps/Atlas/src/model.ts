@@ -152,12 +152,56 @@ export type DrillCoreInterval = {
     | "Blueschist"
     | "Eclogite";
   lithology:
-    | "Sedimentary"
+    | "SedimentaryFelsic"
     | "Granitic"
-    | "Metamorphic"
+    | "MetamorphicGneiss"
     | "Basaltic"
     | "Gabbroic"
-    | "Hydrothermal";
+    | "HydrothermalVeinRock";
+  deposit:
+    | "UnenrichedHost"
+    | "PorphyryCu"
+    | "HydrothermalVein"
+    | "MagmaticNiCu"
+    | "PegmatiteRareMetal"
+    | "PlacerConcentration";
+  enrichmentFactor: number;
+  rockName: string;
+  minerals: string[];
+  depositName: string;
+  oreMinerals: string[];
+};
+export type LowPolyVertex = {
+  eastMeters: number;
+  northMeters: number;
+  elevationMeters: number;
+  boundary: boolean;
+};
+export type LowPolyTriangle = {
+  v0: number;
+  v1: number;
+  v2: number;
+  normal: Vec;
+  slopeRadians: number;
+  rockName: string;
+  lithology: DrillCoreInterval["lithology"];
+  facies: DrillCoreInterval["facies"];
+  deposit: DrillCoreInterval["deposit"];
+  depositName: string;
+  isWater: boolean;
+  isIce: boolean;
+  isOutcrop: boolean;
+  isPlateBoundary: boolean;
+};
+export type LowPolyTerrainView = {
+  cell: number;
+  resolution: number;
+  minElevationMeters: number;
+  maxElevationMeters: number;
+  meanSlopeRadians: number;
+  dominantRock: string;
+  vertices: LowPolyVertex[];
+  triangles: LowPolyTriangle[];
 };
 export type PlanetarySurfaceView = {
   timeMyr: number;
@@ -2054,7 +2098,219 @@ export function evolveLocalLandscape(
   };
 }
 
-/// Top-down drill-core P-T facies and lithology intervals aligned with subcell.strata.slice().reverse().
+const ROCK_RULES: {
+  name: string;
+  lithology: DrillCoreInterval["lithology"];
+  minerals: string[];
+  processes?: string[];
+  minUcc?: number;
+  minLcc?: number;
+  maxMorb?: number;
+  minMorb?: number;
+  minTempC?: number;
+  maxTempC?: number;
+  minPressureGPa?: number;
+  maxPressureGPa?: number;
+  priority: number;
+}[] = [
+  {
+    name: "Quartz-Sulfide Hydrothermal Vein",
+    lithology: "HydrothermalVeinRock",
+    minerals: ["Quartz", "Pyrite", "Chalcopyrite", "Calcite"],
+    processes: ["precipitation"],
+    priority: 100,
+  },
+  {
+    name: "Eclogite",
+    lithology: "MetamorphicGneiss",
+    minerals: ["Omphacite", "Pyrope Garnet", "Rutile", "Kyanite"],
+    minMorb: 0.4,
+    minTempC: 480,
+    minPressureGPa: 1.2,
+    priority: 95,
+  },
+  {
+    name: "Blueschist",
+    lithology: "MetamorphicGneiss",
+    minerals: ["Glaucophane", "Lawsonite", "Epidote", "Aragonite"],
+    minMorb: 0.4,
+    minTempC: 150,
+    maxTempC: 480,
+    minPressureGPa: 0.6,
+    priority: 90,
+  },
+  {
+    name: "Granulite Gneiss",
+    lithology: "MetamorphicGneiss",
+    minerals: [
+      "K-Feldspar",
+      "Quartz",
+      "Orthopyroxene",
+      "Sillimanite",
+      "Garnet",
+    ],
+    maxMorb: 0.6,
+    minTempC: 700,
+    minPressureGPa: 0.35,
+    priority: 85,
+  },
+  {
+    name: "Amphibolite",
+    lithology: "MetamorphicGneiss",
+    minerals: ["Hornblende", "Plagioclase", "Garnet", "Epidote"],
+    minTempC: 500,
+    maxTempC: 700,
+    minPressureGPa: 0.25,
+    priority: 80,
+  },
+  {
+    name: "Greenschist Metabasalt",
+    lithology: "MetamorphicGneiss",
+    minerals: ["Chlorite", "Actinolite", "Epidote", "Albite"],
+    minMorb: 0.45,
+    minTempC: 280,
+    maxTempC: 500,
+    minPressureGPa: 0.15,
+    maxPressureGPa: 0.6,
+    priority: 75,
+  },
+  {
+    name: "Granodiorite",
+    lithology: "Granitic",
+    minerals: ["Plagioclase", "Quartz", "Hornblende", "Biotite"],
+    processes: ["emplacement", "melting"],
+    minUcc: 0.25,
+    minLcc: 0.2,
+    maxMorb: 0.45,
+    minPressureGPa: 0.05,
+    priority: 70,
+  },
+  {
+    name: "Granite",
+    lithology: "Granitic",
+    minerals: ["Quartz", "Orthoclase", "Plagioclase", "Biotite", "Muscovite"],
+    processes: ["emplacement", "melting"],
+    minUcc: 0.45,
+    minPressureGPa: 0.05,
+    priority: 65,
+  },
+  {
+    name: "Rhyolite",
+    lithology: "Granitic",
+    minerals: ["Quartz", "Sanidine", "Plagioclase", "Volcanic Glass"],
+    processes: ["emplacement", "melting"],
+    minUcc: 0.5,
+    maxPressureGPa: 0.05,
+    priority: 60,
+  },
+  {
+    name: "Gabbro",
+    lithology: "Gabbroic",
+    minerals: ["Ca-Plagioclase", "Clinopyroxene", "Olivine", "Magnetite"],
+    minMorb: 0.5,
+    minPressureGPa: 0.05,
+    priority: 55,
+  },
+  {
+    name: "Basalt",
+    lithology: "Basaltic",
+    minerals: ["Plagioclase", "Augite", "Olivine", "Ilmenite"],
+    minMorb: 0.5,
+    maxPressureGPa: 0.05,
+    priority: 50,
+  },
+  {
+    name: "Clastic Sandstone & Shale",
+    lithology: "SedimentaryFelsic",
+    minerals: ["Quartz", "Feldspar", "Clay Minerals", "Muscovite"],
+    minUcc: 0.4,
+    maxTempC: 250,
+    priority: 20,
+  },
+];
+
+const DEPOSIT_RULES: {
+  name: string;
+  deposit: DrillCoreInterval["deposit"];
+  oreMinerals: string[];
+  processes?: string[];
+  elements: { symbol: string; minEnrichment: number }[];
+  maxTempC?: number;
+  maxPressureGPa?: number;
+  priority: number;
+}[] = [
+  {
+    name: "Porphyry Cu-Mo-Au",
+    deposit: "PorphyryCu",
+    oreMinerals: ["Chalcopyrite", "Bornite", "Molybdenite", "Pyrite"],
+    processes: ["emplacement"],
+    elements: [{ symbol: "Cu", minEnrichment: 1.3 }],
+    priority: 100,
+  },
+  {
+    name: "Hydrothermal Cu-Zn Vein",
+    deposit: "HydrothermalVein",
+    oreMinerals: ["Chalcopyrite", "Sphalerite", "Pyrite", "Galena"],
+    processes: ["precipitation"],
+    elements: [{ symbol: "Cu", minEnrichment: 1.3 }],
+    priority: 95,
+  },
+  {
+    name: "Epithermal Au-Ag Vein",
+    deposit: "HydrothermalVein",
+    oreMinerals: ["Electrum", "Native Gold", "Argentite", "Quartz"],
+    processes: ["precipitation", "leaching"],
+    elements: [{ symbol: "Au", minEnrichment: 1.5 }],
+    maxTempC: 350,
+    maxPressureGPa: 0.2,
+    priority: 90,
+  },
+  {
+    name: "Volcanogenic Massive Sulfide",
+    deposit: "HydrothermalVein",
+    oreMinerals: ["Pyrite", "Chalcopyrite", "Sphalerite", "Barite"],
+    processes: ["precipitation"],
+    elements: [
+      { symbol: "Zn", minEnrichment: 1.4 },
+      { symbol: "Cu", minEnrichment: 1.2 },
+    ],
+    maxTempC: 400,
+    priority: 85,
+  },
+  {
+    name: "Magmatic Ni-Cu-PGE",
+    deposit: "MagmaticNiCu",
+    oreMinerals: ["Pentlandite", "Pyrrhotite", "Chalcopyrite", "Sperrylite"],
+    elements: [{ symbol: "Ni", minEnrichment: 1.3 }],
+    priority: 80,
+  },
+  {
+    name: "LCT Rare-Metal Pegmatite",
+    deposit: "PegmatiteRareMetal",
+    oreMinerals: ["Spodumene", "Lepidolite", "Monazite", "Beryl"],
+    elements: [{ symbol: "La", minEnrichment: 1.5 }],
+    priority: 75,
+  },
+  {
+    name: "IOCG & Uranium Vein",
+    deposit: "PegmatiteRareMetal",
+    oreMinerals: ["Uraninite", "Hematite", "Chalcopyrite", "Magnetite"],
+    elements: [{ symbol: "U", minEnrichment: 1.5 }],
+    priority: 70,
+  },
+  {
+    name: "Heavy-Mineral Placer",
+    deposit: "PlacerConcentration",
+    oreMinerals: ["Zircon", "Rutile", "Ilmenite", "Monazite"],
+    processes: ["erosion", "diffusion"],
+    elements: [{ symbol: "Zr", minEnrichment: 1.25 }],
+    maxTempC: 150,
+    maxPressureGPa: 0.05,
+    priority: 40,
+  },
+];
+
+/// Top-down drill-core P-T facies, rock assemblage and metallogenic deposit classification.
 export function sampleDrillCore(
   subcell: LocalSubcell,
   surfaceTempC: number,
@@ -2063,6 +2319,22 @@ export function sampleDrillCore(
   const topDown = subcell.strata.slice().reverse();
   const area = Math.max(1, subcell.areaM2);
   let massAboveKg = 0;
+
+  const enrichmentRatio = (layer: Layer, sym: string) => {
+    const idx = run.data.element_order.indexOf(sym);
+    if (idx < 0) return 1;
+    const entry = run.data.elements[sym];
+    const total = sum(layer.kg);
+    if (
+      !entry ||
+      total <= 0 ||
+      dot(layer.kg, entry.known) < total * (1 - 1e-10)
+    )
+      return 1;
+    const expected = dot(layer.kg, entry.fractions);
+    return expected > 0 ? run.amount(layer, idx) / expected : 1;
+  };
+
   return topDown.map((st) => {
     const m = sum(st.layer.kg);
     const midMassKg = massAboveKg + 0.5 * m;
@@ -2080,27 +2352,114 @@ export function sampleDrillCore(
     else facies = "Granulite";
 
     const ev = run.byId.get(st.layer.origin);
-    const felsic = m > 0 ? (st.layer.kg[0] + st.layer.kg[1]) / m : 0;
-    let lithology: DrillCoreInterval["lithology"];
-    if (ev?.process === "hydrothermal") lithology = "Hydrothermal";
-    else if (
-      facies === "Amphibolite" ||
-      facies === "Granulite" ||
-      facies === "Eclogite"
-    )
-      lithology = "Metamorphic";
-    else if (felsic >= 0.6) {
-      lithology =
-        (midDepthKm < 2 && facies === "Unmetamorphosed") ||
-        ev?.process === "erosion" ||
-        ev?.process === "diffusion"
-          ? "Sedimentary"
-          : "Granitic";
-    } else {
-      lithology =
-        midDepthKm >= 2 || ev?.process === "magmatism"
-          ? "Gabbroic"
-          : "Basaltic";
+    const proc = ev?.process;
+    const fUcc = m > 0 ? st.layer.kg[0] / m : 0;
+    const fLcc = m > 0 ? st.layer.kg[1] / m : 0;
+    const fMorb = m > 0 ? st.layer.kg[2] / m : 0;
+
+    let lithology: DrillCoreInterval["lithology"] = "SedimentaryFelsic";
+    let rockName = "Mixed Crustal Rock";
+    let minerals = ["Plagioclase", "Quartz"];
+    if (proc === "precipitation") {
+      lithology = "HydrothermalVeinRock";
+      rockName = "Quartz-Sulfide Hydrothermal Vein";
+      minerals = ["Quartz", "Pyrite", "Chalcopyrite"];
+    } else if (m > 0) {
+      if (fMorb >= 0.5)
+        lithology =
+          proc === "emplacement" || facies !== "Unmetamorphosed"
+            ? "Gabbroic"
+            : "Basaltic";
+      else if (fUcc >= fLcc)
+        lithology =
+          proc === "emplacement"
+            ? "Granitic"
+            : facies === "Amphibolite" ||
+                facies === "Granulite" ||
+                facies === "Eclogite"
+              ? "MetamorphicGneiss"
+              : "SedimentaryFelsic";
+      else
+        lithology =
+          facies !== "Unmetamorphosed" ? "MetamorphicGneiss" : "Granitic";
+    }
+
+    let bestRock: (typeof ROCK_RULES)[number] | undefined;
+    for (const rule of ROCK_RULES) {
+      if (bestRock && rule.priority < bestRock.priority) continue;
+      if (rule.processes && (!proc || !rule.processes.includes(proc))) continue;
+      if (rule.minUcc !== undefined && fUcc < rule.minUcc) continue;
+      if (rule.minLcc !== undefined && fLcc < rule.minLcc) continue;
+      if (rule.minMorb !== undefined && fMorb < rule.minMorb) continue;
+      if (rule.maxMorb !== undefined && fMorb > rule.maxMorb) continue;
+      if (rule.minTempC !== undefined && temperatureC < rule.minTempC) continue;
+      if (rule.maxTempC !== undefined && temperatureC > rule.maxTempC) continue;
+      if (
+        rule.minPressureGPa !== undefined &&
+        pressureGPa < rule.minPressureGPa
+      )
+        continue;
+      if (
+        rule.maxPressureGPa !== undefined &&
+        pressureGPa > rule.maxPressureGPa
+      )
+        continue;
+      bestRock = rule;
+    }
+    if (bestRock) {
+      lithology = bestRock.lithology;
+      rockName = bestRock.name;
+      minerals = bestRock.minerals;
+    }
+
+    const rCu = enrichmentRatio(st.layer, "Cu");
+    const rNi = enrichmentRatio(st.layer, "Ni");
+    const rLa = enrichmentRatio(st.layer, "La");
+    const rU = enrichmentRatio(st.layer, "U");
+    let enrichmentFactor = Math.max(1, rCu, rNi, rLa, rU);
+    let deposit: DrillCoreInterval["deposit"] = "UnenrichedHost";
+    let depositName = "Unenriched Host";
+    let oreMinerals: string[] = [];
+
+    if (st.layer.elements_kg) {
+      let bestDep: (typeof DEPOSIT_RULES)[number] | undefined;
+      let peak = 1;
+      for (const rule of DEPOSIT_RULES) {
+        if (bestDep && rule.priority < bestDep.priority) continue;
+        if (rule.processes && (!proc || !rule.processes.includes(proc)))
+          continue;
+        if (rule.maxTempC !== undefined && temperatureC > rule.maxTempC)
+          continue;
+        if (
+          rule.maxPressureGPa !== undefined &&
+          pressureGPa > rule.maxPressureGPa
+        )
+          continue;
+        let ok = true;
+        let rulePeak = 1;
+        for (const el of rule.elements) {
+          const r = enrichmentRatio(st.layer, el.symbol);
+          if (r < el.minEnrichment) {
+            ok = false;
+            break;
+          }
+          rulePeak = Math.max(rulePeak, r);
+        }
+        if (ok) {
+          bestDep = rule;
+          peak = rulePeak;
+        }
+      }
+      if (bestDep) {
+        deposit = bestDep.deposit;
+        depositName = bestDep.name;
+        oreMinerals = bestDep.oreMinerals;
+        enrichmentFactor = Math.max(enrichmentFactor, peak);
+      } else if (enrichmentFactor >= 1.25) {
+        deposit = "PlacerConcentration";
+        depositName = "Heavy-Mineral Placer";
+        oreMinerals = ["Zircon", "Rutile", "Ilmenite"];
+      }
     }
 
     return {
@@ -2110,6 +2469,301 @@ export function sampleDrillCore(
       pressureGPa,
       facies,
       lithology,
+      deposit,
+      enrichmentFactor,
+      rockName,
+      minerals,
+      depositName,
+      oreMinerals,
     };
   });
+}
+
+function terrainHash01(
+  seed: number,
+  cell: number,
+  ix: number,
+  iy: number,
+  channel: number,
+) {
+  let x =
+    Math.imul(seed ^ (cell + 1), 0x9e3779b1) ^
+    Math.imul(ix + 17, 0x85ebca6b) ^
+    Math.imul(iy + 31, 0xc2b2ae35) ^
+    Math.imul(channel + 7, 0x27d4eb2f);
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x85ebca6b);
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35);
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
+const LITHOLOGY_ROUGHNESS: Record<DrillCoreInterval["lithology"], number> = {
+  SedimentaryFelsic: 0.35,
+  Basaltic: 0.7,
+  Gabbroic: 0.9,
+  Granitic: 1.05,
+  MetamorphicGneiss: 1.2,
+  HydrothermalVeinRock: 1.1,
+};
+
+export function buildLowPolyTerrain(
+  run: Run,
+  cell: number,
+  resolution = 16,
+  evolve = false,
+  seed = 1,
+): LowPolyTerrainView {
+  const mesh = run.data.mesh;
+  if (!mesh?.overlaps) throw Error("Missing fixed mesh for low-poly terrain.");
+  const surface = run.surface();
+  const radiusM = run.data.configuration.radius_km * 1000;
+  const c0 = mesh.centers[cell];
+  const f = localFrame(c0);
+  const coarseElev = surface.cells[cell].elevationMeters;
+  const iceThick = surface.cells[cell].iceThicknessMeters;
+
+  let xx = 0,
+    xy = 0,
+    yy = 0,
+    bx = 0,
+    by = 0;
+  for (const [a, b] of mesh.edges) {
+    const nb = a === cell ? b : b === cell ? a : -1;
+    if (nb < 0) continue;
+    const cN = mesh.centers[nb];
+    const dc: Vec = [
+      (cN[0] - c0[0]) * radiusM,
+      (cN[1] - c0[1]) * radiusM,
+      (cN[2] - c0[2]) * radiusM,
+    ];
+    const de = dot(dc, f.east),
+      dn = dot(dc, f.north);
+    const d2 = de * de + dn * dn;
+    if (!(d2 > 0)) continue;
+    const w = 1 / d2;
+    const dz = surface.cells[nb].elevationMeters - coarseElev;
+    xx += w * de * de;
+    xy += w * de * dn;
+    yy += w * dn * dn;
+    bx += w * de * dz;
+    by += w * dn * dz;
+  }
+  const det = xx * yy - xy * xy;
+  const slopeE = det > 1e-24 * (xx + yy + 1) ? (yy * bx - xy * by) / det : 0;
+  const slopeN = det > 1e-24 * (xx + yy + 1) ? (xx * by - xy * bx) / det : 0;
+
+  let chunk = run.subdivideCell(cell, 4);
+  if (evolve) {
+    chunk = evolveLocalLandscape(chunk, {
+      precipitationMetersYr: surface.cells[cell].precipitationMetersYr,
+      seaLevelMeters: 0,
+    }).chunk;
+  }
+  const subcells = chunk.subcells;
+  let minE = Infinity,
+    maxE = -Infinity,
+    minN = Infinity,
+    maxN = -Infinity,
+    meanSubSurf = 0,
+    areaSum = 0;
+  const tags = subcells.map((sub) => {
+    const eM = sub.eastKm * 1000,
+      nM = sub.northKm * 1000;
+    minE = Math.min(minE, eM);
+    maxE = Math.max(maxE, eM);
+    minN = Math.min(minN, nM);
+    maxN = Math.max(maxN, nM);
+    meanSubSurf += sub.areaM2 * (sub.surfaceKm * 1000);
+    areaSum += sub.areaM2;
+    const top = sampleDrillCore(sub, surface.cells[cell].temperatureC, run)[0];
+    return {
+      eM,
+      nM,
+      surfM: sub.surfaceKm * 1000,
+      rockName: top?.rockName ?? "Basaltic Crust",
+      lithology: top?.lithology ?? ("Basaltic" as const),
+      facies: top?.facies ?? ("Unmetamorphosed" as const),
+      deposit: top?.deposit ?? ("UnenrichedHost" as const),
+      depositName: top?.depositName ?? "Unenriched Host",
+      roughness: LITHOLOGY_ROUGHNESS[top?.lithology ?? "Basaltic"],
+      isOutcrop:
+        Boolean(sub.strata.at(-1)?.layer.origin) ||
+        top?.lithology !== "SedimentaryFelsic",
+      plateBoundary: sub.plateBoundary,
+    };
+  });
+  meanSubSurf = areaSum > 0 ? meanSubSurf / areaSum : 0;
+
+  const half = 0.5 * Math.sqrt(Math.max(1, chunk.areaM2));
+  if (!(maxE - minE > 1)) {
+    minE = (subcells[0]?.eastKm ?? 0) * 1000 - half;
+    maxE = (subcells[0]?.eastKm ?? 0) * 1000 + half;
+  }
+  if (!(maxN - minN > 1)) {
+    minN = (subcells[0]?.northKm ?? 0) * 1000 - half;
+    maxN = (subcells[0]?.northKm ?? 0) * 1000 + half;
+  }
+
+  const R = resolution;
+  const stride = R + 1;
+  const spanE = maxE - minE,
+    spanN = maxN - minN;
+  const stepE = spanE / R,
+    stepN = spanN / R;
+  const invSigma2 =
+    1 / Math.max(1, chunk.areaM2 / Math.max(1, subcells.length));
+  const vertices: LowPolyVertex[] = [];
+  let minZ = Infinity,
+    maxZ = -Infinity;
+
+  for (let iy = 0; iy <= R; iy++) {
+    for (let ix = 0; ix <= R; ix++) {
+      const boundary = ix === 0 || ix === R || iy === 0 || iy === R;
+      let e = minE + (ix / R) * spanE;
+      let n = minN + (iy / R) * spanN;
+      if (!boundary) {
+        e += (2 * terrainHash01(seed, cell, ix, iy, 1) - 1) * 0.28 * stepE;
+        n += (2 * terrainHash01(seed, cell, ix, iy, 2) - 1) * 0.28 * stepN;
+      }
+      let wSum = 0,
+        reliefSum = 0,
+        roughSum = 0;
+      for (const tg of tags) {
+        const de = e - tg.eM,
+          dn = n - tg.nM;
+        const w = Math.exp(-0.5 * (de * de + dn * dn) * invSigma2);
+        wSum += w;
+        reliefSum += w * (tg.surfM - meanSubSurf);
+        roughSum += w * tg.roughness;
+      }
+      const detail = wSum > 0 ? reliefSum / wSum : 0;
+      const rough = wSum > 0 ? roughSum / wSum : 0.6;
+      const facet = (2 * terrainHash01(seed, cell, ix, iy, 3) - 1) * 18 * rough;
+      const elev = coarseElev + slopeE * e + slopeN * n + detail + facet;
+      minZ = Math.min(minZ, elev);
+      maxZ = Math.max(maxZ, elev);
+      vertices.push({
+        eastMeters: e,
+        northMeters: n,
+        elevationMeters: elev,
+        boundary,
+      });
+    }
+  }
+
+  const triangles: LowPolyTriangle[] = [];
+  const rockCounts = new Map<string, number>();
+  let slopeSum = 0;
+  const pushTri = (a: number, b: number, c: number) => {
+    const p0 = vertices[a],
+      p1 = vertices[b],
+      p2 = vertices[c];
+    const ux = p1.eastMeters - p0.eastMeters,
+      uy = p1.northMeters - p0.northMeters,
+      uz = p1.elevationMeters - p0.elevationMeters;
+    const vx = p2.eastMeters - p0.eastMeters,
+      vy = p2.northMeters - p0.northMeters,
+      vz = p2.elevationMeters - p0.elevationMeters;
+    let nx = uy * vz - uz * vy,
+      ny = uz * vx - ux * vz,
+      nz = ux * vy - uy * vx;
+    let i1 = b,
+      i2 = c;
+    if (nz < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+      i1 = c;
+      i2 = b;
+    }
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    const normal: Vec = [nx / nLen, ny / nLen, nz / nLen];
+    const slopeRadians = Math.acos(Math.max(-1, Math.min(1, normal[2])));
+    slopeSum += slopeRadians;
+    const ce = (p0.eastMeters + p1.eastMeters + p2.eastMeters) / 3;
+    const cn = (p0.northMeters + p1.northMeters + p2.northMeters) / 3;
+    const cz =
+      (p0.elevationMeters + p1.elevationMeters + p2.elevationMeters) / 3;
+    let best = 0,
+      bestD2 = Infinity;
+    tags.forEach((tg, q) => {
+      const d2 = (ce - tg.eM) ** 2 + (cn - tg.nM) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = q;
+      }
+    });
+    const tg = tags[best];
+    rockCounts.set(tg.rockName, (rockCounts.get(tg.rockName) ?? 0) + 1);
+    const isWater = cz < 0;
+    const isIce = !isWater && iceThick > 1;
+    triangles.push({
+      v0: a,
+      v1: i1,
+      v2: i2,
+      normal,
+      slopeRadians,
+      rockName: tg.rockName,
+      lithology: tg.lithology,
+      facies: tg.facies,
+      deposit: tg.deposit,
+      depositName: tg.depositName,
+      isWater,
+      isIce,
+      isOutcrop: tg.isOutcrop && !isWater && !isIce,
+      isPlateBoundary: tg.plateBoundary,
+    });
+  };
+  for (let iy = 0; iy < R; iy++) {
+    for (let ix = 0; ix < R; ix++) {
+      const v00 = iy * stride + ix,
+        v10 = v00 + 1,
+        v01 = (iy + 1) * stride + ix,
+        v11 = v01 + 1;
+      if ((ix + iy) % 2 === 0) {
+        pushTri(v00, v10, v11);
+        pushTri(v00, v11, v01);
+      } else {
+        pushTri(v00, v10, v01);
+        pushTri(v10, v11, v01);
+      }
+    }
+  }
+  let dominantRock = "Basalt",
+    maxCount = -1;
+  for (const [name, cnt] of rockCounts) {
+    if (cnt > maxCount) {
+      maxCount = cnt;
+      dominantRock = name;
+    }
+  }
+  return {
+    cell,
+    resolution: R,
+    minElevationMeters: minZ,
+    maxElevationMeters: maxZ,
+    meanSlopeRadians: triangles.length ? slopeSum / triangles.length : 0,
+    dominantRock,
+    vertices,
+    triangles,
+  };
+}
+
+export function exportLowPolyOBJ(terrain: LowPolyTerrainView) {
+  const lines = [
+    `# Derivia Hierarchical Low-Poly Terrain (cell ${terrain.cell}, resolution ${terrain.resolution})`,
+  ];
+  for (const v of terrain.vertices)
+    lines.push(`v ${v.eastMeters} ${v.northMeters} ${v.elevationMeters}`);
+  for (const tri of terrain.triangles)
+    lines.push(`vn ${tri.normal[0]} ${tri.normal[1]} ${tri.normal[2]}`);
+  terrain.triangles.forEach((tri, i) => {
+    const nIdx = i + 1;
+    lines.push(
+      `f ${tri.v0 + 1}//${nIdx} ${tri.v1 + 1}//${nIdx} ${tri.v2 + 1}//${nIdx}`,
+    );
+  });
+  return lines.join("\n") + "\n";
 }

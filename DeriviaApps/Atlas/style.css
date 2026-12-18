@@ -523,6 +523,23 @@ select {
   stroke: var(--accent);
   stroke-width: 2;
 }
+.terrain-canvas {
+  display: block;
+  width: 100%;
+  height: 220px;
+  margin: 8px 0 6px;
+  background: #08141e;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  touch-action: none;
+  cursor: grab;
+}
+.terrain-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 dialog {
   width: min(610px, 92vw);
   background: var(--panel);

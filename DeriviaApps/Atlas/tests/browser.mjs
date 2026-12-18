@@ -58,6 +58,12 @@ try {
     await page.check("#localEvolve");
     assert.match(await page.innerText("#panel"), /Transported mass/);
     await page.screenshot({ path: resolve(dir, "Atlas-local.png") });
+    await page.click('[data-tab="terrain"]');
+    await page.locator("#terrainCanvas").waitFor();
+    await page.selectOption("#terrainColor", "lithology");
+    await page.locator("#exportObj").waitFor();
+    await page.screenshot({ path: resolve(dir, "Atlas-terrain.png") });
+    await page.click('[data-tab="local"]');
     await page.locator("[data-origin]").first().click();
     assert.match(await page.innerText("#panel"), /Initial layer/);
     await page.uncheck("#remap");

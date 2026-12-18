@@ -13,7 +13,9 @@ import { geoArea } from "d3-geo";
 import { geoVoronoi } from "d3-geo-voronoi";
 import {
   Run,
+  buildLowPolyTerrain,
   evolveLocalLandscape,
+  exportLowPolyOBJ,
   sampleDrillCore,
   stacks,
   coordinates,
@@ -313,8 +315,21 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   assert.ok(subWithStrata);
   const core = sampleDrillCore(subWithStrata, surf.cells[0].temperatureC, run);
   assert.equal(core.length, subWithStrata.strata.length);
-  for (let k = 1; k < core.length; k++) {
-    assert.ok(core[k].pressureGPa > core[k - 1].pressureGPa);
-    assert.ok(core[k].temperatureC >= core[k - 1].temperatureC);
+  for (let k = 0; k < core.length; k++) {
+    assert.ok(core[k].rockName.length > 0);
+    assert.ok(core[k].minerals.length > 0);
+    if (k > 0) {
+      assert.ok(core[k].pressureGPa > core[k - 1].pressureGPa);
+      assert.ok(core[k].temperatureC >= core[k - 1].temperatureC);
+    }
   }
+
+  const terrain = buildLowPolyTerrain(run, 0, 10, false, 3);
+  assert.equal(terrain.vertices.length, 11 * 11);
+  assert.equal(terrain.triangles.length, 10 * 10 * 2);
+  for (const tri of terrain.triangles) assert.ok(tri.normal[2] > 0);
+  const obj = exportLowPolyOBJ(terrain);
+  assert.ok(
+    obj.includes("\nv ") && obj.includes("\nvn ") && obj.includes("\nf "),
+  );
 });
