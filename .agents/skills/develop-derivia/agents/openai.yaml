@@ -1,0 +1,4 @@
+interface:
+  display_name: "Develop Derivia"
+  short_description: "Develop documented, testable planetary mechanisms"
+  default_prompt: "Use $develop-derivia to develop a planetary mechanism and verify its history in Atlas."
