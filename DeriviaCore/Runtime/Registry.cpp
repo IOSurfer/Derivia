@@ -188,6 +188,31 @@ void ApplyExpansionJson(const Json& e, Geo::ExpansionParams& out)
   out.stepEndYears = e.value("step_end_years", out.stepEndYears);
 }
 
+Geo::EventRule ParseEventRuleJson(const Json& entry)
+{
+  Geo::EventRule r;
+  r.id = entry.at("id").get<std::string>();
+  r.era = entry.value("era", std::string("*"));
+  r.category = entry.value("category", std::string("Custom"));
+  r.priority = entry.value("priority", 0);
+  r.cooldownSteps = entry.value("cooldown_steps", 1);
+  r.probability = entry.value("probability", 1.0);
+  r.summary = entry.value("summary", r.id);
+  if (entry.contains("when"))
+    r.when = ParseCondition(entry.at("when"));
+  if (entry.contains("effect"))
+  {
+    const auto& ef = entry.at("effect");
+    r.effect.tempDeltaC = ef.value("temp_delta_c", 0.0);
+    r.effect.precipScale = ef.value("precip_scale", 1.0);
+    r.effect.treasuryDelta = ef.value("treasury_delta", 0.0);
+    r.effect.cultureDelta = ef.value("culture_delta", 0.0);
+    r.effect.customMetricKey = ef.value("custom_metric", std::string{});
+    r.effect.customMetricDelta = ef.value("custom_delta", 0.0);
+  }
+  return r;
+}
+
 Geo::DepositClass ParseDepositKey(const std::string& key)
 {
   if (key == "unenriched")
@@ -305,6 +330,59 @@ Geo::CivilizationCatalog ParseCivilizationCatalog(std::string_view jsonText)
   return cat;
 }
 
+Geo::PlanetProfile ParsePlanetProfile(std::string_view jsonText)
+{
+  const auto j = Json::parse(jsonText);
+  if (!j.is_object())
+    throw std::invalid_argument("Expected planet profile JSON object");
+  Geo::PlanetProfile p = Geo::DefaultPlanetProfile();
+  if (j.contains("orbit"))
+  {
+    const auto& o = j.at("orbit");
+    p.orbit.muAU3Yr2 = o.value("mu_au3_yr2", p.orbit.muAU3Yr2);
+    if (o.contains("position_au") && o.at("position_au").is_array() && o.at("position_au").size() == 3)
+      p.orbit.positionAU = Math::Vec(o.at("position_au").at(0).get<double>(), o.at("position_au").at(1).get<double>(), o.at("position_au").at(2).get<double>());
+    if (o.contains("velocity_au_yr") && o.at("velocity_au_yr").is_array() && o.at("velocity_au_yr").size() == 3)
+      p.orbit.velocityAUYr = Math::Vec(o.at("velocity_au_yr").at(0).get<double>(), o.at("velocity_au_yr").at(1).get<double>(), o.at("velocity_au_yr").at(2).get<double>());
+    p.orbit.meanObliquityDeg = o.value("mean_obliquity_deg", p.orbit.meanObliquityDeg);
+    p.orbit.obliquityAmpDeg = o.value("obliquity_amp_deg", p.orbit.obliquityAmpDeg);
+    p.orbit.obliquityPeriodYr = o.value("obliquity_period_yr", p.orbit.obliquityPeriodYr);
+    p.orbit.precessionPeriodYr = o.value("precession_period_yr", p.orbit.precessionPeriodYr);
+    p.orbit.moonPeriodDays = o.value("moon_period_days", p.orbit.moonPeriodDays);
+    p.orbit.solarConstantWM2 = o.value("solar_constant_w_m2", p.orbit.solarConstantWM2);
+  }
+  if (j.contains("climate"))
+  {
+    const auto& c = j.at("climate");
+    p.baseTempEquatorC = c.value("base_temp_equator_c", p.baseTempEquatorC);
+    p.baseTempPoleC = c.value("base_temp_pole_c", p.baseTempPoleC);
+    p.basePrecipMYr = c.value("base_precip_m_yr", p.basePrecipMYr);
+    p.meanOceanDepthMeters = c.value("mean_ocean_depth_m", p.meanOceanDepthMeters);
+  }
+  if (j.contains("eras"))
+  {
+    const auto& e = j.at("eras");
+    p.biosphereSteps = e.value("biosphere_steps", p.biosphereSteps);
+    p.biosphereDtKyr = e.value("biosphere_dt_kyr", p.biosphereDtKyr);
+    p.civilizationSteps = e.value("civilization_steps", p.civilizationSteps);
+    p.equilibriumMonths = e.value("equilibrium_months", p.equilibriumMonths);
+  }
+  p.Validate();
+  return p;
+}
+
+Geo::EventCatalog ParseEventCatalog(std::string_view jsonText)
+{
+  const auto j = Json::parse(jsonText);
+  if (!j.is_object() || !j.contains("rules") || !j.at("rules").is_array())
+    throw std::invalid_argument("Expected event rules array");
+  Geo::EventCatalog cat;
+  for (const auto& entry : j.at("rules"))
+    cat.rules.push_back(ParseEventRuleJson(entry));
+  cat.Validate();
+  return cat;
+}
+
 void DataRegistry::Load(std::string_view configJson,
                         std::string_view compositionsJson,
                         std::string_view referenceJson,
@@ -323,14 +401,20 @@ void DataRegistry::Load(std::string_view configJson,
   items = ParseItems(itemsJson);
   ecology = Geo::DefaultEcologyCatalog();
   civilization = Geo::DefaultCivilizationCatalog();
+  planet = Geo::DefaultPlanetProfile();
+  events = Geo::DefaultEventCatalog();
 }
 
-void DataRegistry::LoadEraCatalogs(std::string_view ecologyJson, std::string_view civilizationJson)
+void DataRegistry::LoadEraCatalogs(std::string_view ecologyJson, std::string_view civilizationJson, std::string_view planetJson, std::string_view eventsJson)
 {
   if (!ecologyJson.empty())
     ecology = ParseEcologyCatalog(ecologyJson);
   if (!civilizationJson.empty())
     civilization = ParseCivilizationCatalog(civilizationJson);
+  if (!planetJson.empty())
+    planet = ParsePlanetProfile(planetJson);
+  if (!eventsJson.empty())
+    events = ParseEventCatalog(eventsJson);
 }
 
 void DataRegistry::MergeOverride(std::string_view configOverrideJson, std::string_view petrologyOverrideJson)
@@ -411,6 +495,26 @@ void DataRegistry::RegisterArchetypeRule(Geo::ArchetypeRule rule)
   UpsertRuleById(updated.archetypes, std::move(rule));
   updated.Validate();
   civilization = std::move(updated);
+}
+
+void DataRegistry::MergeEventOverride(std::string_view eventsOverrideJson)
+{
+  const auto patch = Json::parse(eventsOverrideJson);
+  if (!patch.is_object() || !patch.contains("rules") || !patch.at("rules").is_array())
+    throw std::invalid_argument("Event override must be a JSON object with a rules array");
+  Geo::EventCatalog updated = events;
+  for (const auto& entry : patch.at("rules"))
+    UpsertRuleById(updated.rules, ParseEventRuleJson(entry));
+  updated.Validate();
+  events = std::move(updated);
+}
+
+void DataRegistry::RegisterEventRule(Geo::EventRule rule)
+{
+  Geo::EventCatalog updated = events;
+  UpsertRuleById(updated.rules, std::move(rule));
+  updated.Validate();
+  events = std::move(updated);
 }
 
 const ItemTemplate* DataRegistry::FindItemForDeposit(Geo::DepositClass dep) const

@@ -203,6 +203,9 @@ struct CivState
   std::vector<CivEvent> events;
   const CivilizationCatalog* catalog = nullptr;
   std::unordered_map<std::string, double> customMetrics;
+  const EventCatalog* eventCatalog = nullptr;
+  std::unordered_map<std::string, int> ruleCooldowns;
+  std::vector<FiredEvent> customEvents;
 };
 
 using CivilizationOperator = std::function<void(CivState&, double dtYears)>;
@@ -228,7 +231,7 @@ CivilizationOperator ArtifactPrecomputeOperator();
 /// Construct the decoupled default civilization DAG: expansion_migration -> tech_culture_economy -> {diplomacy_warfare, artifact_precompute}.
 MechanismGraph<CivState> DefaultCivilizationPipeline();
 
-/// Run civilization evolution using a caller-supplied MechanismGraph<CivState> and CivilizationCatalog.
+/// Run civilization evolution using a caller-supplied MechanismGraph<CivState>, CivilizationCatalog and EventCatalog.
 CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
                             const ChunkIndex& chunks,
                             const PlanetarySurface& surface,
@@ -236,7 +239,8 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
                             int steps,
                             std::uint64_t seed,
                             const MechanismGraph<CivState>& pipeline,
-                            const CivilizationCatalog* catalog = nullptr);
+                            const CivilizationCatalog* catalog = nullptr,
+                            const EventCatalog* eventCatalog = nullptr);
 
 /// Run civilization evolution over fixed dynamic-step progression from Neolithic to EarlyModern1930s.
 CivState RunCivilizationEra(const Math::SurfaceGrid& grid,

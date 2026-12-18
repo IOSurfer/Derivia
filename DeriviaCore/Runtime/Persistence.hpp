@@ -68,4 +68,63 @@ private:
   std::vector<DeltaRecord> deltas_;
   std::unordered_map<int, std::vector<DeltaRecord>> byCell_;
 };
+
+/// Spatial metadata entry stored inside WorldDatabase's indexed manifest.json.
+struct ChunkIndexEntry
+{
+  ChunkKey key;
+  std::string filename;
+  std::uint64_t checksum = 0;
+  std::uint64_t bytes = 0;
+  int subcellCount = 0;
+  double areaM2 = 0.0;
+  double meanElevationM = 0.0;
+  std::string dominantBiomeId;
+  int ownerFactionId = -1;
+};
+
+/// Compact storage summary suitable for snapshot diagnostics and UI display.
+struct WorldDatabaseSummary
+{
+  std::string directory;
+  size_t chunkCount = 0;
+  std::uint64_t totalChunkBytes = 0;
+  size_t deltaCount = 0;
+  int resolution = 0;
+};
+
+/// Indexed spatial chunk database combining checksummed binary chunks, delta log and JSON manifest queries.
+class WorldDatabase
+{
+public:
+  explicit WorldDatabase(std::filesystem::path directory);
+
+  /// Load manifest.json and world.deltas from disk if present.
+  void Load();
+
+  /// Write manifest.json and world.deltas cleanly into the database directory.
+  void Save() const;
+
+  /// Persist one subdivided LocalChunk binary blob and index its spatial/biome/faction metadata.
+  ChunkIndexEntry PutChunk(const Geo::LocalChunk& chunk, std::uint64_t epochId, double meanElevationM, std::string dominantBiomeId, int ownerFactionId);
+
+  /// Load and verify one cached LocalChunk from the spatial store.
+  Geo::LocalChunk GetChunk(const ChunkKey& key) const;
+
+  /// Spatial and thematic queries over the indexed manifest.
+  std::vector<ChunkIndexEntry> QueryByCell(int cellId) const;
+  std::vector<ChunkIndexEntry> QueryByBiome(std::string_view biomeId) const;
+  std::vector<ChunkIndexEntry> QueryByFaction(int factionId) const;
+  std::vector<ChunkIndexEntry> QueryByElevation(double minM, double maxM) const;
+  const std::vector<ChunkIndexEntry>& Entries() const { return entries_; }
+
+  ChunkStore& Deltas() { return deltas_; }
+  const ChunkStore& Deltas() const { return deltas_; }
+  WorldDatabaseSummary Summary() const;
+
+private:
+  std::filesystem::path directory_;
+  std::vector<ChunkIndexEntry> entries_;
+  ChunkStore deltas_;
+};
 } // namespace Derivia::Runtime

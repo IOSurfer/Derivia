@@ -38,4 +38,24 @@ double TidalForcingFactor(const OrbitalState& state);
 
 /// Daily-mean top-of-atmosphere insolation (W / m^2) at latitude latRad and orbital phase slice [0, slicesPerYear).
 double SeasonalInsolation(double latRad, int seasonIndex, int slicesPerYear, const OrbitalState& state);
+
+/// Data-driven planetary orbital, climate baseline and multi-era progression envelope matching Data/planet.json.
+struct PlanetProfile
+{
+  OrbitalState orbit;
+  double baseTempEquatorC = 28.0;
+  double baseTempPoleC = -22.0;
+  double basePrecipMYr = 1.0;
+  double meanOceanDepthMeters = 3200.0;
+  int biosphereSteps = 24;
+  double biosphereDtKyr = 5.0;
+  int civilizationSteps = 32;
+  int equilibriumMonths = 120;
+
+  /// Validate finite orbital, climatic and multi-era step controls.
+  void Validate() const;
+};
+
+/// Built-in Earth-like PlanetProfile matching Data/planet.json.
+PlanetProfile DefaultPlanetProfile();
 } // namespace Derivia::Geo

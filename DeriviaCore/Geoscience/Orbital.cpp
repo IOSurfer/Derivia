@@ -145,4 +145,24 @@ double SeasonalInsolation(double latRad, int seasonIndex, int slicesPerYear, con
   const double geom = h0 * std::sin(latRad) * std::sin(decl) + std::cos(latRad) * std::cos(decl) * std::sin(h0);
   return std::max(0.0, (state.solarConstantWM2 / (std::numbers::pi * rAU * rAU)) * geom);
 }
+
+void PlanetProfile::Validate() const
+{
+  orbit.Validate();
+  if (!std::isfinite(baseTempEquatorC) || !std::isfinite(baseTempPoleC) || baseTempEquatorC < baseTempPoleC)
+    throw std::invalid_argument("planet_temp_bounds");
+  if (!std::isfinite(basePrecipMYr) || basePrecipMYr < 0.0)
+    throw std::invalid_argument("planet_precip");
+  if (!std::isfinite(meanOceanDepthMeters) || meanOceanDepthMeters < 0.0)
+    throw std::invalid_argument("planet_ocean_depth");
+  if (biosphereSteps < 1 || !std::isfinite(biosphereDtKyr) || biosphereDtKyr <= 0.0 || civilizationSteps < 1 || equilibriumMonths < 12)
+    throw std::invalid_argument("planet_era_steps");
+}
+
+PlanetProfile DefaultPlanetProfile()
+{
+  PlanetProfile p{};
+  p.Validate();
+  return p;
+}
 } // namespace Derivia::Geo

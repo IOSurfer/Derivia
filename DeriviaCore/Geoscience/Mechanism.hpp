@@ -110,6 +110,69 @@ TransitionResult StepStateMachine(const StateMachineSpec& sm, std::string_view c
 /// Non-templated deterministic topological sort (Kahn algorithm preserving registration tie-break order).
 std::vector<int> TopologicalSortNodes(const std::vector<std::string>& ids, const std::vector<std::vector<std::string>>& deps);
 
+/// Additive/multiplicative state mutation applied when an EventRule triggers.
+struct EventEffect
+{
+  double tempDeltaC = 0.0;
+  double precipScale = 1.0;
+  double treasuryDelta = 0.0;
+  double cultureDelta = 0.0;
+  std::string customMetricKey;
+  double customMetricDelta = 0.0;
+
+  /// Validate finite parameters and non-negative precipitation multiplier.
+  void Validate() const;
+};
+
+/// Data- and condition-driven custom simulation event rule evaluated across multi-era pipelines.
+struct EventRule
+{
+  std::string id;
+  std::string era = "*"; ///< Target era ("biosphere", "civilization", "equilibrium") or "*" for any.
+  std::string category = "Custom";
+  int priority = 0;         ///< Higher priority evaluates earlier; ties preserve declaration order.
+  int cooldownSteps = 1;    ///< Minimum step gap before the same rule may trigger again.
+  double probability = 1.0; ///< Fire probability in (0.0, 1.0] once condition and cooldown pass.
+  ConditionSpec when;
+  std::string summary;
+  EventEffect effect;
+};
+
+/// Validated collection of declarative EventRule triggers.
+struct EventCatalog
+{
+  std::vector<EventRule> rules;
+
+  /// Validate unique rule ids, eras, cooldowns, probabilities, conditions and effects.
+  void Validate() const;
+};
+
+/// Emitted event instance recorded when an EventRule fires during an era step.
+struct FiredEvent
+{
+  std::string ruleId;
+  std::string era;
+  std::string category;
+  double timeValue = 0.0;
+  int cell = 0;
+  int factionId = -1;
+  std::string summary;
+};
+
+/// Evaluate all enabled EventRule entries for an era step against ctx and update cooldown tracking.
+std::vector<FiredEvent> EvaluateEventRules(const EventCatalog& catalog,
+                                           std::string_view era,
+                                           double timeValue,
+                                           int stepIndex,
+                                           int cell,
+                                           int factionId,
+                                           const ConditionContext& ctx,
+                                           std::unordered_map<std::string, int>& lastFiredStep,
+                                           double randomUnit01 = 0.0);
+
+/// Built-in cross-era event catalog matching Data/events.json.
+EventCatalog DefaultEventCatalog();
+
 /// Decoupled simulation mechanism node scheduled inside MechanismGraph<StateT>.
 template <typename StateT>
 struct MechanismNode

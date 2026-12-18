@@ -57,6 +57,7 @@ struct CouplingTable
   std::vector<CouplingMonthlyRecord> monthly;
   std::vector<CellCouplingSummary> cells;
   std::vector<EquilibriumEvent> events;
+  std::vector<FiredEvent> customEvents;
 };
 
 /// Mutable monthly state stepped by MechanismGraph<EquilibriumState>.
@@ -102,12 +103,15 @@ struct EquilibriumState
   std::vector<CouplingMonthlyRecord> monthly;
   std::vector<EquilibriumEvent> events;
   std::unordered_map<std::string, double> customMetrics;
+  const EventCatalog* eventCatalog = nullptr;
+  std::unordered_map<std::string, int> ruleCooldowns;
+  std::vector<FiredEvent> customEvents;
 };
 
-/// Construct the decoupled monthly equilibrium DAG: orbital_insolation -> thermal_hydrology -> biome_harvest -> economic_balance.
+/// Construct the decoupled monthly equilibrium DAG: orbital_insolation -> thermal_hydrology -> biome_harvest -> economic_balance -> event_rules.
 MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline();
 
-/// Simulate a high-precision coupled 10-year window using a custom MechanismGraph<EquilibriumState>.
+/// Simulate a high-precision coupled 10-year window using a custom MechanismGraph<EquilibriumState> and optional EventCatalog.
 CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
                                    const PlanetarySurface& surface,
                                    const BiosphereResult& biosphere,
@@ -115,7 +119,8 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
                                    OrbitalState orbit0,
                                    double radiusMeters,
                                    int months,
-                                   const MechanismGraph<EquilibriumState>& pipeline);
+                                   const MechanismGraph<EquilibriumState>& pipeline,
+                                   const EventCatalog* eventCatalog = nullptr);
 
 /// Simulate a high-precision coupled 10-year (120-month) atmosphere-ocean-hydrology-biome-economy window.
 CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,

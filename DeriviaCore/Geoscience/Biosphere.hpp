@@ -142,6 +142,7 @@ struct BiosphereState
   double elapsedKyr = 0.0;
   double radiusMeters = 6371200.0;
   std::uint64_t seed = 42;
+  int stepIndex = 0;
   OrbitalState orbit;
   const Math::SurfaceGrid* grid = nullptr;
   const PlanetarySurface* baseSurface = nullptr;
@@ -151,6 +152,9 @@ struct BiosphereState
   std::unordered_map<std::string, double> customMetrics;
   const BiomeCatalog* biomeCatalog = nullptr;
   const EcologyCatalog* ecologyCatalog = nullptr;
+  const EventCatalog* eventCatalog = nullptr;
+  std::unordered_map<std::string, int> ruleCooldowns;
+  std::vector<FiredEvent> customEvents;
 };
 
 /// Result snapshot emitted after completing the non-geological ecosystem and orbital evolution stage.
@@ -161,6 +165,7 @@ struct BiosphereResult
   std::vector<BiosphereCellState> cells;
   std::vector<EraEvent> events;
   std::string finalRegimeState = "Interglacial";
+  std::vector<FiredEvent> customEvents;
 };
 
 using BiosphereOperator = std::function<void(BiosphereState&, double dtKyr)>;
@@ -190,7 +195,8 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
                                 std::uint64_t seed,
                                 const MechanismGraph<BiosphereState>& pipeline,
                                 const BiomeCatalog* biomeCatalog = nullptr,
-                                const EcologyCatalog* ecologyCatalog = nullptr);
+                                const EcologyCatalog* ecologyCatalog = nullptr,
+                                const EventCatalog* eventCatalog = nullptr);
 
 /// Evolve non-geological orbital-biosphere dynamics with kyr time steps and optional extra operators.
 BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,

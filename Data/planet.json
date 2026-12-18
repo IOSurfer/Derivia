@@ -1,0 +1,25 @@
+{
+  "orbit": {
+    "mu_au3_yr2": 39.47841760435743,
+    "position_au": [1.0, 0.0, 0.0],
+    "velocity_au_yr": [0.0, 6.283185307179586, 0.0],
+    "mean_obliquity_deg": 23.44,
+    "obliquity_amp_deg": 1.25,
+    "obliquity_period_yr": 41000.0,
+    "precession_period_yr": 25772.0,
+    "moon_period_days": 27.321661,
+    "solar_constant_w_m2": 1361.0
+  },
+  "climate": {
+    "base_temp_equator_c": 28.0,
+    "base_temp_pole_c": -22.0,
+    "base_precip_m_yr": 1.0,
+    "mean_ocean_depth_m": 3200.0
+  },
+  "eras": {
+    "biosphere_steps": 24,
+    "biosphere_dt_kyr": 5.0,
+    "civilization_steps": 32,
+    "equilibrium_months": 120
+  }
+}

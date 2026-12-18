@@ -149,6 +149,46 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
     },
   });
 
+  graph.Register({
+    "event_rules",
+    { "economic_balance" },
+    { "monthly", "moisture", "custom_metrics" },
+    { "temp", "custom_events", "custom_metrics" },
+    true,
+    {},
+    [](EquilibriumState& st, double)
+    {
+      if (!st.eventCatalog || st.monthly.empty() || st.temp.empty())
+        return;
+      const auto& cur = st.monthly.back();
+      MapConditionContext ctx;
+      ctx.metrics = st.customMetrics;
+      ctx.metrics["mean_temp_c"] = cur.meanTempC;
+      ctx.metrics["mean_precip_m_yr"] = cur.meanPrecipMYr;
+      ctx.metrics["mean_soil_moisture"] = cur.meanSoilMoisture;
+      ctx.metrics["economic_balance"] = cur.economicBalance;
+      ctx.metrics["month"] = static_cast<double>(st.month);
+
+      const int targetCell = (st.month * 37) % static_cast<int>(st.temp.size());
+      const double roll = 0.5 * (1.0 + std::sin(static_cast<double>(st.month) * 1.7 + st.tideFactor));
+      for (auto& fe : EvaluateEventRules(*st.eventCatalog, "equilibrium", static_cast<double>(st.month), st.month, targetCell, -1, ctx.View(), st.ruleCooldowns, roll))
+      {
+        for (const auto& r : st.eventCatalog->rules)
+        {
+          if (r.id == fe.ruleId)
+          {
+            if (r.effect.tempDeltaC != 0.0)
+              st.temp[static_cast<size_t>(targetCell)] += r.effect.tempDeltaC;
+            if (!r.effect.customMetricKey.empty())
+              st.customMetrics[r.effect.customMetricKey] += r.effect.customMetricDelta;
+            break;
+          }
+        }
+        st.customEvents.push_back(std::move(fe));
+      }
+    },
+  });
+
   graph.Validate();
   return graph;
 }
@@ -160,7 +200,8 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
                                    OrbitalState orbit0,
                                    double radiusMeters,
                                    int months,
-                                   const MechanismGraph<EquilibriumState>& pipeline)
+                                   const MechanismGraph<EquilibriumState>& pipeline,
+                                   const EventCatalog* eventCatalog)
 {
   const int n = grid.Size();
   if (static_cast<int>(surface.cells.size()) != n || static_cast<int>(biosphere.cells.size()) != n || static_cast<int>(civilization.ownerFaction.size()) != n)
@@ -169,6 +210,8 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
     throw std::invalid_argument("Equilibrium window requires at least 12 months");
   orbit0.Validate();
   pipeline.Validate();
+  if (eventCatalog)
+    eventCatalog->Validate();
 
   EquilibriumState st{};
   st.monthsTotal = months;
@@ -178,6 +221,7 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
   st.surface = &surface;
   st.biosphere = &biosphere;
   st.civilization = &civilization;
+  st.eventCatalog = eventCatalog;
   st.area.resize(n);
   st.lat.resize(n);
   st.temp.resize(n);
@@ -211,6 +255,7 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
   table.monthsSimulated = months;
   table.monthly = std::move(st.monthly);
   table.events = std::move(st.events);
+  table.customEvents = std::move(st.customEvents);
   table.meanEconomicBalance = st.econSum / static_cast<double>(months);
   if (st.year9Months > 0 && st.year10Months > 0)
     table.maxYearToYearTempDriftC = std::abs(st.year10TempSum / st.year10Months - st.year9TempSum / st.year9Months);

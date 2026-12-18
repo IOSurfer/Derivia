@@ -1,13 +1,18 @@
+#include "DeriviaCore/Geoscience/Equilibrium.hpp"
+#include "DeriviaCore/Math/Sphere/Remap.hpp"
+#include "DeriviaCore/Runtime/Persistence.hpp"
+#include "DeriviaCore/Runtime/Registry.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <CLI/CLI.hpp>
-#include "DeriviaCore/Math/Sphere/Remap.hpp"
 #include <nlohmann/json.hpp>
-#include <fstream>
 #include <spdlog/logger.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_sinks.h>
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <numbers>
 
 namespace
 {
@@ -32,6 +37,65 @@ std::string Load(const fs::path& path)
     throw std::runtime_error("Cannot read " + path.string());
   return { std::istreambuf_iterator<char>(stream), {} };
 }
+std::string LoadOptional(const fs::path& path)
+{
+  if (!fs::exists(path))
+    return {};
+  return Load(path);
+}
+const char* EraEventName(Derivia::Geo::EraEventType t)
+{
+  switch (t)
+  {
+    case Derivia::Geo::EraEventType::GlaciationOnset: return "GlaciationOnset";
+    case Derivia::Geo::EraEventType::BiomeShift: return "BiomeShift";
+    case Derivia::Geo::EraEventType::MonsoonShift: return "MonsoonShift";
+    case Derivia::Geo::EraEventType::VolcanicWinter: return "VolcanicWinter";
+    case Derivia::Geo::EraEventType::MegaFlood: return "MegaFlood";
+    case Derivia::Geo::EraEventType::ReefExpansion: return "ReefExpansion";
+  }
+  return "BiomeShift";
+}
+const char* CivEventName(Derivia::Geo::CivEventType t)
+{
+  switch (t)
+  {
+    case Derivia::Geo::CivEventType::Founding: return "Founding";
+    case Derivia::Geo::CivEventType::TechAdvance: return "TechAdvance";
+    case Derivia::Geo::CivEventType::TradeRoute: return "TradeRoute";
+    case Derivia::Geo::CivEventType::Migration: return "Migration";
+    case Derivia::Geo::CivEventType::WarDeclared: return "WarDeclared";
+    case Derivia::Geo::CivEventType::PeaceTreaty: return "PeaceTreaty";
+    case Derivia::Geo::CivEventType::Industrialization: return "Industrialization";
+    case Derivia::Geo::CivEventType::ClimateFamine: return "ClimateFamine";
+  }
+  return "Founding";
+}
+const char* EqEventName(Derivia::Geo::EquilibriumEventType t)
+{
+  switch (t)
+  {
+    case Derivia::Geo::EquilibriumEventType::Drought: return "Drought";
+    case Derivia::Geo::EquilibriumEventType::FloodPeak: return "FloodPeak";
+    case Derivia::Geo::EquilibriumEventType::Heatwave: return "Heatwave";
+    case Derivia::Geo::EquilibriumEventType::HarvestBoom: return "HarvestBoom";
+    case Derivia::Geo::EquilibriumEventType::TradeShock: return "TradeShock";
+  }
+  return "HarvestBoom";
+}
+Json FiredEventsJson(const std::vector<Derivia::Geo::FiredEvent>& items)
+{
+  Json arr = Json::array();
+  for (const auto& fe : items)
+    arr.push_back({ { "rule_id", fe.ruleId },
+                    { "era", fe.era },
+                    { "category", fe.category },
+                    { "time", fe.timeValue },
+                    { "cell", fe.cell },
+                    { "faction_id", fe.factionId },
+                    { "summary", fe.summary } });
+  return arr;
+}
 Json Vector(Derivia::Math::Vec v)
 {
   return { v.x(), v.y(), v.z() };
@@ -49,9 +113,23 @@ int main(int argc, char** argv)
   app.add_option("--log", logPath, "Append structured records to a JSON Lines file");
   bool skipRemap = false;
   app.add_flag("--no-remap", skipRemap, "Omit final fixed-cell overlaps");
+  bool exportEras = false;
+  app.add_flag("--eras", exportEras, "Run coupled planet, biosphere, civilization and equilibrium stages");
+  std::string storeDir;
+  app.add_option("--store", storeDir, "Write subdivided local chunks and manifest.json into directory");
+  int chunkResolution = 4;
+  app.add_option("--chunk-resolution", chunkResolution, "Subdivision resolution used with --store");
+  int chunkLimit = 32;
+  app.add_option("--chunk-limit", chunkLimit, "Maximum fixed cells written to --store (0 = all cells)");
   CLI11_PARSE(app, argc, argv);
   try
   {
+    if (exportEras && skipRemap)
+      throw std::invalid_argument("--eras requires fixed-cell overlaps and cannot be combined with --no-remap");
+    if (chunkResolution < 1 || chunkResolution > 16)
+      throw std::invalid_argument("--chunk-resolution must be in [1, 16]");
+    if (chunkLimit < 0)
+      throw std::invalid_argument("--chunk-limit must be >= 0");
     using namespace Derivia;
     using namespace Derivia::Runtime;
     auto input = Configure(Load(config), overridePath.empty() ? "{}" : Load(overridePath));
@@ -73,6 +151,7 @@ int main(int argc, char** argv)
     bool quiet = scenario.verbosity == Level::Quiet;
     log.set_level(quiet ? spdlog::level::off : scenario.verbosity == Level::Debug ? spdlog::level::debug : spdlog::level::info);
     auto seed = scenario.parameters.seed;
+    const double radiusMeters = scenario.parameters.radiusKm * 1000.0;
     Session run(
       std::move(scenario),
       [&](LogRecord r)
@@ -123,6 +202,193 @@ int main(int argc, char** argv)
                                      { "fractions", Vector(entry.fraction) },
                                      { "known", Vector(entry.known) } };
       ++index;
+    }
+
+    if (exportEras || !storeDir.empty())
+    {
+      DataRegistry registry;
+      const fs::path dataDir(data);
+      const auto petText = LoadOptional(dataDir / "petrology.json");
+      const auto bioText = LoadOptional(dataDir / "biomes.json");
+      const auto itemText = LoadOptional(dataDir / "items.json");
+      if (!petText.empty() && !bioText.empty() && !itemText.empty())
+      {
+        registry.Load(input, Load(dataDir / "compositions.json"), reference, petText, bioText, itemText);
+      }
+      else
+      {
+        registry.biomeCatalog = Geo::DefaultBiomeCatalog();
+        registry.biomes = registry.biomeCatalog.biomes;
+      }
+      registry.LoadEraCatalogs(
+        LoadOptional(dataDir / "ecology.json"), LoadOptional(dataDir / "civilization.json"), LoadOptional(dataDir / "planet.json"), LoadOptional(dataDir / "events.json"));
+
+      const Geo::ChunkIndex chunks(run.Grid(), run.Read(), radiusMeters);
+      Geo::SurfaceParameters surfParams = Geo::SurfaceParameters::GeologicalCoarse();
+      surfParams.equatorTempC = registry.planet.baseTempEquatorC;
+      surfParams.poleTempDropC = std::max(0.0, registry.planet.baseTempEquatorC - registry.planet.baseTempPoleC);
+      surfParams.basePrecipitationMYr = registry.planet.basePrecipMYr;
+      surfParams.meanOceanDepthMeters = registry.planet.meanOceanDepthMeters;
+      const auto surface = Geo::ComputeSurface(run.Grid(), chunks, surfParams);
+
+      Geo::BiosphereResult bio;
+      Geo::CivState civ;
+      if (exportEras)
+      {
+        const auto bioPipe = Geo::DefaultBiospherePipeline(registry.ecology);
+        bio = Geo::RunBiosphereEra(run.Grid(),
+                                   surface,
+                                   radiusMeters,
+                                   registry.planet.orbit,
+                                   registry.planet.biosphereSteps,
+                                   registry.planet.biosphereDtKyr,
+                                   seed,
+                                   bioPipe,
+                                   &registry.biomeCatalog,
+                                   &registry.ecology,
+                                   &registry.events);
+
+        const auto civPipe = Geo::DefaultCivilizationPipeline();
+        civ = Geo::RunCivilizationEra(run.Grid(), chunks, surface, bio, registry.planet.civilizationSteps, seed, civPipe, &registry.civilization, &registry.events);
+
+        const auto eqPipe = Geo::DefaultEquilibriumPipeline();
+        const auto eq = Geo::RunEquilibriumWindow(run.Grid(), surface, bio, civ, bio.finalOrbit, radiusMeters, registry.planet.equilibriumMonths, eqPipe, &registry.events);
+
+        Json erasJson;
+        erasJson["planet"] = { { "obliquity_deg", Geo::InstantaneousObliquityRad(bio.finalOrbit) * 180.0 / std::numbers::pi },
+                               { "solar_constant_w_m2", bio.finalOrbit.solarConstantWM2 },
+                               { "moon_period_days", bio.finalOrbit.moonPeriodDays },
+                               { "tidal_factor", Geo::TidalForcingFactor(bio.finalOrbit) },
+                               { "regime_state", bio.finalRegimeState },
+                               { "base_temp_equator_c", registry.planet.baseTempEquatorC },
+                               { "base_temp_pole_c", registry.planet.baseTempPoleC },
+                               { "base_precip_m_yr", registry.planet.basePrecipMYr } };
+
+        Json bioCells = Json::array();
+        for (const auto& bc : bio.cells)
+        {
+          const auto* bRule = registry.biomeCatalog.Find(bc.biomeId);
+          bioCells.push_back({ { "biome_id", bc.biomeId },
+                               { "biome_name", bRule ? bRule->name : bc.biomeId },
+                               { "mean_temp_c", bc.meanTempC },
+                               { "mean_precip_m_yr", bc.meanPrecipMYr },
+                               { "npp", bc.nppKgCM2Yr },
+                               { "biomass", bc.biomassKgCM2 },
+                               { "soil_depth_m", bc.soilDepthMeters },
+                               { "vegetation_cover", bc.vegetationCover } });
+        }
+        Json bioEvents = Json::array();
+        for (const auto& ev : bio.events)
+          bioEvents.push_back({ { "time_kyr", ev.timeKyr }, { "cell", ev.cell }, { "type", EraEventName(ev.type) }, { "summary", ev.summary } });
+        erasJson["biosphere"] = { { "elapsed_kyr", bio.elapsedKyr },
+                                  { "regime_state", bio.finalRegimeState },
+                                  { "cells", std::move(bioCells) },
+                                  { "events", std::move(bioEvents) },
+                                  { "custom_events", FiredEventsJson(bio.customEvents) } };
+
+        Json factionsJson = Json::array();
+        for (const auto& f : civ.factions)
+        {
+          factionsJson.push_back({ { "id", f.id },
+                                   { "name", f.name },
+                                   { "archetype_id", f.archetypeId },
+                                   { "era_id", f.eraId },
+                                   { "capital_cell", f.capitalCell },
+                                   { "population", f.totalPopulation },
+                                   { "treasury", f.treasury },
+                                   { "culture", f.cultureScore } });
+        }
+        Json dipJson = Json::array();
+        for (const auto& row : civ.diplomacy)
+        {
+          Json rArr = Json::array();
+          for (auto rel : row)
+            rArr.push_back(Geo::DiplomacyKey(rel));
+          dipJson.push_back(std::move(rArr));
+        }
+        Json settlesJson = Json::array();
+        for (const auto& s : civ.settlements)
+        {
+          settlesJson.push_back({ { "id", s.id },
+                                  { "cell", s.cell },
+                                  { "faction_id", s.factionId },
+                                  { "tier", s.tier },
+                                  { "name", s.name },
+                                  { "archetype_id", s.archetypeId },
+                                  { "population", s.population },
+                                  { "wealth", s.wealth },
+                                  { "coastal", s.coastal } });
+        }
+        Json roadsJson = Json::array();
+        for (const auto& r : civ.roads)
+          roadsJson.push_back({ { "from_cell", r.fromCell }, { "to_cell", r.toCell }, { "faction_id", r.factionId }, { "maritime", r.maritime }, { "traffic", r.traffic } });
+        Json artifactsJson = Json::array();
+        for (const auto& a : civ.artifactField)
+          artifactsJson.push_back({ { "cell", a.cell },
+                                    { "density", a.density },
+                                    { "cultural_depth_years", a.culturalDepthYears },
+                                    { "preservation_score", a.preservationScore },
+                                    { "dominant_era", a.dominantEra } });
+        Json civEvents = Json::array();
+        for (const auto& ev : civ.events)
+          civEvents.push_back({ { "year", ev.year }, { "faction_id", ev.factionId }, { "cell", ev.cell }, { "type", CivEventName(ev.type) }, { "summary", ev.summary } });
+        erasJson["civilization"] = { { "elapsed_years", civ.elapsedYears },   { "settled_land_fraction", civ.settledLandFraction },
+                                     { "factions", std::move(factionsJson) }, { "diplomacy", std::move(dipJson) },
+                                     { "owner_faction", civ.ownerFaction },   { "settlements", std::move(settlesJson) },
+                                     { "roads", std::move(roadsJson) },       { "artifact_field", std::move(artifactsJson) },
+                                     { "events", std::move(civEvents) },      { "custom_events", FiredEventsJson(civ.customEvents) } };
+
+        Json eqMonthly = Json::array();
+        for (const auto& m : eq.monthly)
+        {
+          eqMonthly.push_back({ { "month", m.month },
+                                { "mean_temp_c", m.meanTempC },
+                                { "mean_precip_m_yr", m.meanPrecipMYr },
+                                { "mean_soil_moisture", m.meanSoilMoisture },
+                                { "global_npp", m.globalNpp },
+                                { "economic_balance", m.economicBalance },
+                                { "temp_drift_c", m.temperatureDriftC } });
+        }
+        Json eqEvents = Json::array();
+        for (const auto& ev : eq.events)
+          eqEvents.push_back({ { "month", ev.month }, { "cell", ev.cell }, { "type", EqEventName(ev.type) }, { "summary", ev.summary } });
+        erasJson["equilibrium"] = {
+          { "months_simulated", eq.monthsSimulated },           { "is_bounded_stable", eq.isBoundedStable }, { "max_year_to_year_temp_drift_c", eq.maxYearToYearTempDriftC },
+          { "mean_economic_balance", eq.meanEconomicBalance },  { "monthly", std::move(eqMonthly) },         { "events", std::move(eqEvents) },
+          { "custom_events", FiredEventsJson(eq.customEvents) }
+        };
+        header["eras"] = std::move(erasJson);
+      }
+
+      if (!storeDir.empty())
+      {
+        WorldDatabase db(storeDir);
+        const int nCells = run.Grid().Size();
+        const int limit = chunkLimit == 0 ? nCells : std::min(nCells, chunkLimit);
+        const std::uint64_t epochId = static_cast<std::uint64_t>(std::llround(run.Read().timeMyr * 1000.0));
+        for (int c = 0; c < limit; ++c)
+        {
+          const auto local = chunks.Subdivide(c, chunkResolution);
+          std::string biomeId;
+          if (exportEras && static_cast<size_t>(c) < bio.cells.size())
+          {
+            biomeId = bio.cells[c].biomeId;
+          }
+          else if (const auto* r = registry.biomeCatalog.Classify(surface.cells[c].temperatureC, surface.cells[c].precipitationMetersYr, surface.cells[c].elevationMeters))
+          {
+            biomeId = r->id;
+          }
+          const int ownerFac = (exportEras && static_cast<size_t>(c) < civ.ownerFaction.size()) ? civ.ownerFaction[c] : -1;
+          db.PutChunk(local, epochId, surface.cells[c].elevationMeters, std::move(biomeId), ownerFac);
+        }
+        db.Save();
+        const auto sum = db.Summary();
+        header["chunk_store"] = { { "directory", sum.directory },
+                                  { "chunk_count", sum.chunkCount },
+                                  { "total_bytes", sum.totalChunkBytes },
+                                  { "delta_count", sum.deltaCount },
+                                  { "resolution", sum.resolution } };
+      }
     }
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);

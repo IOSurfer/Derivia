@@ -1,4 +1,5 @@
 #include "Persistence.hpp"
+#include <nlohmann/json.hpp>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -407,5 +408,159 @@ size_t ChunkStore::CompactDeltaLog(const std::filesystem::path& logPath)
     AppendDelta(std::move(rec));
   SaveDeltaLog(logPath);
   return before - deltas_.size();
+}
+
+WorldDatabase::WorldDatabase(std::filesystem::path directory)
+  : directory_(std::move(directory))
+{
+}
+
+void WorldDatabase::Load()
+{
+  entries_.clear();
+  const auto manifestPath = directory_ / "manifest.json";
+  if (std::filesystem::exists(manifestPath))
+  {
+    std::ifstream in(manifestPath);
+    if (!in)
+      throw std::runtime_error("Cannot open manifest.json for reading");
+    const auto j = nlohmann::json::parse(in);
+    if (j.contains("chunks") && j.at("chunks").is_array())
+    {
+      for (const auto& c : j.at("chunks"))
+      {
+        ChunkIndexEntry e{};
+        e.key.epochId = c.at("epoch").get<std::uint64_t>();
+        e.key.cellId = c.at("cell").get<int>();
+        e.key.resolution = c.at("resolution").get<int>();
+        e.filename = c.at("file").get<std::string>();
+        e.checksum = c.value("checksum", std::uint64_t{ 0 });
+        e.bytes = c.value("bytes", std::uint64_t{ 0 });
+        e.subcellCount = c.value("subcells", 0);
+        e.areaM2 = c.value("area_m2", 0.0);
+        e.meanElevationM = c.value("mean_elevation_m", 0.0);
+        e.dominantBiomeId = c.value("dominant_biome_id", std::string{});
+        e.ownerFactionId = c.value("owner_faction_id", -1);
+        entries_.push_back(std::move(e));
+      }
+    }
+  }
+  const auto deltaPath = directory_ / "world.deltas";
+  if (std::filesystem::exists(deltaPath))
+    deltas_.LoadDeltaLog(deltaPath);
+}
+
+void WorldDatabase::Save() const
+{
+  std::filesystem::create_directories(directory_);
+  nlohmann::json chunksJson = nlohmann::json::array();
+  for (const auto& e : entries_)
+  {
+    chunksJson.push_back({ { "epoch", e.key.epochId },
+                           { "cell", e.key.cellId },
+                           { "resolution", e.key.resolution },
+                           { "file", e.filename },
+                           { "checksum", e.checksum },
+                           { "bytes", e.bytes },
+                           { "subcells", e.subcellCount },
+                           { "area_m2", e.areaM2 },
+                           { "mean_elevation_m", e.meanElevationM },
+                           { "dominant_biome_id", e.dominantBiomeId },
+                           { "owner_faction_id", e.ownerFactionId } });
+  }
+  const nlohmann::json manifest{ { "format", "derivia.store.v1" }, { "chunk_count", entries_.size() }, { "delta_count", deltas_.AllDeltas().size() }, { "chunks", chunksJson } };
+  std::ofstream out(directory_ / "manifest.json", std::ios::trunc);
+  if (!out)
+    throw std::runtime_error("Cannot open manifest.json for writing");
+  out << manifest.dump(2) << '\n';
+  deltas_.SaveDeltaLog(directory_ / "world.deltas");
+}
+
+ChunkIndexEntry WorldDatabase::PutChunk(const Geo::LocalChunk& chunk, std::uint64_t epochId, double meanElevationM, std::string dominantBiomeId, int ownerFactionId)
+{
+  ChunkStore::SaveChunk(chunk, epochId, directory_);
+  const ChunkKey key{ epochId, chunk.cell, chunk.resolution };
+  const auto path = ChunkStore::ChunkPath(key, directory_);
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  const auto sz = static_cast<size_t>(in.tellg());
+  std::vector<std::uint8_t> raw(sz);
+  in.seekg(0);
+  in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(sz));
+
+  ChunkIndexEntry entry{ key,
+                         path.filename().string(),
+                         ComputeFNV1a64(raw.data(), raw.size()),
+                         static_cast<std::uint64_t>(sz),
+                         static_cast<int>(chunk.subcells.size()),
+                         chunk.areaM2,
+                         meanElevationM,
+                         std::move(dominantBiomeId),
+                         ownerFactionId };
+
+  for (auto& existing : entries_)
+  {
+    if (existing.key.epochId == key.epochId && existing.key.cellId == key.cellId && existing.key.resolution == key.resolution)
+    {
+      existing = entry;
+      return entry;
+    }
+  }
+  entries_.push_back(entry);
+  return entry;
+}
+
+Geo::LocalChunk WorldDatabase::GetChunk(const ChunkKey& key) const
+{
+  return ChunkStore::LoadChunk(key, directory_);
+}
+
+std::vector<ChunkIndexEntry> WorldDatabase::QueryByCell(int cellId) const
+{
+  std::vector<ChunkIndexEntry> out;
+  for (const auto& e : entries_)
+    if (e.key.cellId == cellId)
+      out.push_back(e);
+  return out;
+}
+
+std::vector<ChunkIndexEntry> WorldDatabase::QueryByBiome(std::string_view biomeId) const
+{
+  std::vector<ChunkIndexEntry> out;
+  for (const auto& e : entries_)
+    if (e.dominantBiomeId == biomeId)
+      out.push_back(e);
+  return out;
+}
+
+std::vector<ChunkIndexEntry> WorldDatabase::QueryByFaction(int factionId) const
+{
+  std::vector<ChunkIndexEntry> out;
+  for (const auto& e : entries_)
+    if (e.ownerFactionId == factionId)
+      out.push_back(e);
+  return out;
+}
+
+std::vector<ChunkIndexEntry> WorldDatabase::QueryByElevation(double minM, double maxM) const
+{
+  std::vector<ChunkIndexEntry> out;
+  for (const auto& e : entries_)
+    if (e.meanElevationM >= minM && e.meanElevationM <= maxM)
+      out.push_back(e);
+  return out;
+}
+
+WorldDatabaseSummary WorldDatabase::Summary() const
+{
+  WorldDatabaseSummary sum{};
+  sum.directory = directory_.string();
+  sum.chunkCount = entries_.size();
+  sum.deltaCount = deltas_.AllDeltas().size();
+  for (const auto& e : entries_)
+  {
+    sum.totalChunkBytes += e.bytes;
+    sum.resolution = std::max(sum.resolution, e.key.resolution);
+  }
+  return sum;
 }
 } // namespace Derivia::Runtime

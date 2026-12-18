@@ -584,6 +584,55 @@ MechanismGraph<CivState> DefaultCivilizationPipeline()
     {},
     [](CivState& st, double dtYears) { StepArtifactPrecompute(st, dtYears); },
   });
+  graph.Register({
+    "event_rules",
+    { "diplomacy_warfare", "artifact_precompute" },
+    { "factions", "settlements", "custom_metrics" },
+    { "factions", "custom_events", "custom_metrics" },
+    true,
+    {},
+    [](CivState& st, double)
+    {
+      if (!st.eventCatalog || st.settlements.empty() || st.factions.empty())
+        return;
+      double minP = 1e9;
+      for (const auto& s : st.settlements)
+        minP = std::min(minP, st.surface->cells[s.cell].precipitationMetersYr);
+      double sumTreas = 0.0;
+      for (const auto& f : st.factions)
+        sumTreas += f.treasury;
+
+      const double progress = static_cast<double>(st.stepIndex + 1) / static_cast<double>(std::max(1, st.totalSteps));
+      MapConditionContext ctx;
+      ctx.metrics = st.customMetrics;
+      ctx.metrics["progress"] = progress;
+      ctx.metrics["settled_fraction"] = st.settledLandFraction;
+      ctx.metrics["min_precip_m_yr"] = minP;
+      ctx.metrics["mean_treasury"] = sumTreas / static_cast<double>(st.factions.size());
+
+      const size_t sIdx = static_cast<size_t>(Math::Hash2D(st.stepIndex, 131, st.seed)) % st.settlements.size();
+      const auto& target = st.settlements[sIdx];
+      const double roll = Math::Hash01(Math::Hash2D(st.stepIndex, 59, st.seed));
+      for (auto& fe : EvaluateEventRules(*st.eventCatalog, "civilization", st.elapsedYears, st.stepIndex, target.cell, target.factionId, ctx.View(), st.ruleCooldowns, roll))
+      {
+        for (const auto& r : st.eventCatalog->rules)
+        {
+          if (r.id == fe.ruleId)
+          {
+            auto& fac = st.factions[static_cast<size_t>(target.factionId)];
+            if (r.effect.treasuryDelta != 0.0)
+              fac.treasury = std::max(0.0, fac.treasury + r.effect.treasuryDelta);
+            if (r.effect.cultureDelta != 0.0)
+              fac.cultureScore = std::max(0.0, fac.cultureScore + r.effect.cultureDelta);
+            if (!r.effect.customMetricKey.empty())
+              st.customMetrics[r.effect.customMetricKey] += r.effect.customMetricDelta;
+            break;
+          }
+        }
+        st.customEvents.push_back(std::move(fe));
+      }
+    },
+  });
   graph.Validate();
   return graph;
 }
@@ -595,7 +644,8 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
                             int steps,
                             std::uint64_t seed,
                             const MechanismGraph<CivState>& pipeline,
-                            const CivilizationCatalog* catalog)
+                            const CivilizationCatalog* catalog,
+                            const EventCatalog* eventCatalog)
 {
   const int n = grid.Size();
   if (static_cast<int>(surface.cells.size()) != n || static_cast<int>(biosphere.cells.size()) != n)
@@ -605,6 +655,8 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
   pipeline.Validate();
   if (catalog)
     catalog->Validate();
+  if (eventCatalog)
+    eventCatalog->Validate();
 
   const CivilizationCatalog defaultCat = DefaultCivilizationCatalog();
   const CivilizationCatalog& activeCat = catalog ? *catalog : defaultCat;
@@ -617,6 +669,7 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
   st.surface = &surface;
   st.biosphere = &biosphere;
   st.catalog = &activeCat;
+  st.eventCatalog = eventCatalog;
   st.landFraction = surface.landFraction;
   st.habitability.resize(n, 0.0);
   st.mineralRichness.resize(n, 0.0);
@@ -712,7 +765,7 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
   {
     const std::string nodeId = "custom_civ_op_" + std::to_string(idx);
     const CivilizationOperator op = extraOps[idx];
-    graph.Register({ nodeId, { "diplomacy_warfare", "artifact_precompute" }, {}, {}, true, {}, op });
+    graph.Register({ nodeId, { "event_rules" }, {}, {}, true, {}, op });
   }
   return RunCivilizationEra(grid, chunks, surface, biosphere, steps, seed, graph, &defaultCat);
 }

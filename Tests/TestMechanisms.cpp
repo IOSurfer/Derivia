@@ -3,9 +3,11 @@
 #include "DeriviaCore/Geoscience/Equilibrium.hpp"
 #include "DeriviaCore/Geoscience/Mechanism.hpp"
 #include "DeriviaCore/Geoscience/Terrain.hpp"
+#include "DeriviaCore/Runtime/Persistence.hpp"
 #include "DeriviaCore/Runtime/Registry.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -265,4 +267,112 @@ TEST_CASE("DataRegistry loads era catalogs and drives extensible Biosphere, Civi
     if (!tri.isWater && tri.biomeId == "volcanic_fern")
       sawTerrainCustomBiome = true;
   CHECK(sawTerrainCustomBiome);
+}
+
+TEST_CASE("Data-driven PlanetProfile, custom EventCatalog rules and WorldDatabase spatial queries work end-to-end")
+{
+  Runtime::DataRegistry reg;
+  reg.Load(LoadDataFile("example.json"),
+           LoadDataFile("compositions.json"),
+           LoadDataFile("igrf14-2025.json"),
+           LoadDataFile("petrology.json"),
+           LoadDataFile("biomes.json"),
+           LoadDataFile("items.json"));
+  reg.LoadEraCatalogs(LoadDataFile("ecology.json"), LoadDataFile("civilization.json"), LoadDataFile("planet.json"), LoadDataFile("events.json"));
+
+  CHECK(reg.planet.orbit.solarConstantWM2 == 1361.0);
+  CHECK(reg.planet.equilibriumMonths == 120);
+  CHECK(reg.events.rules.size() >= 5);
+
+  // Register a deterministic custom event across all three eras and verify firing, cooldown and effects.
+  reg.RegisterEventRule({ "custom_global_pulse",
+                          "biosphere",
+                          "Custom",
+                          100,
+                          2,
+                          1.0,
+                          { { { "elapsed_kyr", Geo::CompareOp::GreaterEqual, 5.0 } }, {}, {}, true },
+                          "Custom biosphere pulse",
+                          { -0.5, 1.0, 0.0, 0.0, "custom_bio_hits", 1.0 } });
+  reg.RegisterEventRule({ "custom_civ_charter",
+                          "civilization",
+                          "Custom",
+                          100,
+                          3,
+                          1.0,
+                          { { { "progress", Geo::CompareOp::GreaterEqual, 0.5 } }, {}, {}, true },
+                          "Custom guild charter",
+                          { 0.0, 1.0, 75.0, 12.0, "custom_civ_hits", 1.0 } });
+  reg.RegisterEventRule({ "custom_eq_probe",
+                          "equilibrium",
+                          "Custom",
+                          100,
+                          20,
+                          1.0,
+                          { { { "month", Geo::CompareOp::GreaterEqual, 0.0 } }, {}, {}, true },
+                          "Custom seasonal audit",
+                          { 0.0, 1.0, 0.0, 0.0, "custom_eq_hits", 1.0 } });
+
+  reg.baseScenario.parameters.level = 2;
+  Runtime::Session s(reg.baseScenario);
+  for (int k = 0; k < 4; ++k)
+    s.Tick();
+  const double radius = reg.baseScenario.parameters.radiusKm * 1000.0;
+  const Geo::ChunkIndex chunks(s.Grid(), s.Read(), radius);
+  const auto surface = Geo::ComputeSurface(s.Grid(), chunks, Geo::SurfaceParameters::GeologicalCoarse());
+
+  const auto bioPipe = Geo::DefaultBiospherePipeline(reg.ecology);
+  const auto bio = Geo::RunBiosphereEra(s.Grid(), surface, radius, reg.planet.orbit, 6, reg.planet.biosphereDtKyr, 42, bioPipe, &reg.biomeCatalog, &reg.ecology, &reg.events);
+  bool sawBioCustom = false;
+  for (const auto& fe : bio.customEvents)
+    if (fe.ruleId == "custom_global_pulse")
+      sawBioCustom = true;
+  CHECK(sawBioCustom);
+
+  const auto civPipe = Geo::DefaultCivilizationPipeline();
+  const auto civ = Geo::RunCivilizationEra(s.Grid(), chunks, surface, bio, 10, 42, civPipe, &reg.civilization, &reg.events);
+  bool sawCivCustom = false;
+  for (const auto& fe : civ.customEvents)
+    if (fe.ruleId == "custom_civ_charter")
+      sawCivCustom = true;
+  CHECK(sawCivCustom);
+
+  const auto eqPipe = Geo::DefaultEquilibriumPipeline();
+  const auto eq = Geo::RunEquilibriumWindow(s.Grid(), surface, bio, civ, bio.finalOrbit, radius, 60, eqPipe, &reg.events);
+  int eqHits = 0;
+  for (const auto& fe : eq.customEvents)
+    if (fe.ruleId == "custom_eq_probe")
+      ++eqHits;
+  CHECK(eqHits == 3); // Months 0, 20, 40 due to cooldown_steps = 20
+
+  // Verify WorldDatabase indexed binary persistence and spatial queries.
+  const auto dbDir = std::filesystem::temp_directory_path() / "derivia_world_db_test";
+  std::filesystem::remove_all(dbDir);
+  {
+    Runtime::WorldDatabase db(dbDir);
+    for (int cell = 0; cell < 4; ++cell)
+    {
+      const auto chunk = chunks.Subdivide(cell, 2);
+      const std::string biomeId = cell < 2 ? "temperate_forest" : "deep_ocean";
+      const int owner = cell == 0 ? 1 : -1;
+      db.PutChunk(chunk, 10, surface.cells[cell].elevationMeters, biomeId, owner);
+    }
+    db.Deltas().AppendDelta({ 0, 1, 10.0, 20.0, 5.0, Runtime::DeltaType::DrillHole, "borehole_alpha" });
+    db.Save();
+  }
+  {
+    Runtime::WorldDatabase reloaded(dbDir);
+    reloaded.Load();
+    const auto sum = reloaded.Summary();
+    CHECK(sum.chunkCount == 4);
+    CHECK(sum.totalChunkBytes > 0);
+    CHECK(sum.deltaCount == 1);
+    CHECK(reloaded.QueryByCell(2).size() == 1);
+    CHECK(reloaded.QueryByBiome("temperate_forest").size() == 2);
+    CHECK(reloaded.QueryByFaction(1).size() == 1);
+    const auto got = reloaded.GetChunk({ 10, 0, 2 });
+    CHECK(got.cell == 0);
+    CHECK(got.subcells.size() == 4);
+  }
+  std::filesystem::remove_all(dbDir);
 }

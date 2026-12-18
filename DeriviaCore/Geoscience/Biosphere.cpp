@@ -619,6 +619,53 @@ MechanismGraph<BiosphereState> DefaultBiospherePipeline(const EcologyCatalog& ec
       }
     },
   });
+  graph.Register({
+    "event_rules",
+    { "regime_state_machine" },
+    { "climate", "regime", "custom_metrics" },
+    { "climate", "custom_events", "custom_metrics" },
+    true,
+    {},
+    [](BiosphereState& st, double)
+    {
+      if (!st.eventCatalog || st.cells.empty() || !st.grid)
+        return;
+      double tSum = 0.0, pSum = 0.0, totalArea = 0.0;
+      for (int i = 0; i < st.grid->Size(); ++i)
+      {
+        const double a = st.grid->CellArea(i, st.radiusMeters);
+        totalArea += a;
+        tSum += a * st.cells[i].meanTempC;
+        pSum += a * st.cells[i].meanPrecipMYr;
+      }
+      MapConditionContext ctx;
+      ctx.metrics = st.customMetrics;
+      ctx.metrics["mean_temp_c"] = totalArea > 0.0 ? tSum / totalArea : 15.0;
+      ctx.metrics["mean_precip_m_yr"] = totalArea > 0.0 ? pSum / totalArea : 1.0;
+      ctx.metrics["elapsed_kyr"] = st.elapsedKyr;
+      ctx.tags.insert(st.regimeState);
+
+      const int targetCell = static_cast<int>(Math::Hash2D(st.stepIndex, 97, st.seed) % static_cast<std::uint64_t>(st.cells.size()));
+      const double roll = Math::Hash01(Math::Hash2D(st.stepIndex, 43, st.seed));
+      for (auto& fe : EvaluateEventRules(*st.eventCatalog, "biosphere", st.elapsedKyr, st.stepIndex, targetCell, -1, ctx.View(), st.ruleCooldowns, roll))
+      {
+        for (const auto& r : st.eventCatalog->rules)
+        {
+          if (r.id == fe.ruleId)
+          {
+            if (r.effect.tempDeltaC != 0.0)
+              st.cells[targetCell].meanTempC += r.effect.tempDeltaC;
+            if (r.effect.precipScale != 1.0)
+              st.cells[targetCell].meanPrecipMYr = std::max(0.0, st.cells[targetCell].meanPrecipMYr * r.effect.precipScale);
+            if (!r.effect.customMetricKey.empty())
+              st.customMetrics[r.effect.customMetricKey] += r.effect.customMetricDelta;
+            break;
+          }
+        }
+        st.customEvents.push_back(std::move(fe));
+      }
+    },
+  });
   graph.Validate();
   return graph;
 }
@@ -632,7 +679,8 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
                                 std::uint64_t seed,
                                 const MechanismGraph<BiosphereState>& pipeline,
                                 const BiomeCatalog* biomeCatalog,
-                                const EcologyCatalog* ecologyCatalog)
+                                const EcologyCatalog* ecologyCatalog,
+                                const EventCatalog* eventCatalog)
 {
   if (static_cast<int>(surface.cells.size()) != grid.Size())
     throw std::invalid_argument("Surface cell count mismatch in RunBiosphereEra");
@@ -643,6 +691,8 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
     biomeCatalog->Validate();
   if (ecologyCatalog)
     ecologyCatalog->Validate();
+  if (eventCatalog)
+    eventCatalog->Validate();
 
   const BiomeCatalog defaultBio = DefaultBiomeCatalog();
   const EcologyCatalog defaultEco = DefaultEcologyCatalog();
@@ -657,6 +707,7 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
   st.baseSurface = &surface;
   st.biomeCatalog = &activeBio;
   st.ecologyCatalog = &activeEco;
+  st.eventCatalog = eventCatalog;
   if (!activeEco.regimeMachine.initialState.empty())
     st.regimeState = activeEco.regimeMachine.initialState;
 
@@ -680,10 +731,11 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
 
   for (int step = 0; step < steps; ++step)
   {
+    st.stepIndex = step;
     st.elapsedKyr += dtKyr;
     pipeline.Execute(st, dtKyr);
   }
-  return { st.elapsedKyr, st.orbit, std::move(st.cells), std::move(st.events), std::move(st.regimeState) };
+  return { st.elapsedKyr, st.orbit, std::move(st.cells), std::move(st.events), std::move(st.regimeState), std::move(st.customEvents) };
 }
 
 BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
@@ -697,7 +749,7 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
 {
   const EcologyCatalog defaultEco = DefaultEcologyCatalog();
   MechanismGraph<BiosphereState> graph = DefaultBiospherePipeline(defaultEco);
-  std::string tailDep = "regime_state_machine";
+  std::string tailDep = "event_rules";
   for (size_t idx = 0; idx < extraOps.size(); ++idx)
   {
     const std::string nodeId = "custom_bio_op_" + std::to_string(idx);

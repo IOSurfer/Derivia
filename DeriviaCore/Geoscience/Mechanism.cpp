@@ -217,4 +217,121 @@ std::vector<int> TopologicalSortNodes(const std::vector<std::string>& ids, const
     throw std::invalid_argument("Cycle detected in MechanismGraph");
   return order;
 }
+
+void EventEffect::Validate() const
+{
+  if (!std::isfinite(tempDeltaC) || !std::isfinite(precipScale) || precipScale < 0.0 || !std::isfinite(treasuryDelta) || !std::isfinite(cultureDelta)
+      || !std::isfinite(customMetricDelta))
+    throw std::invalid_argument("EventEffect values must be finite and precipScale >= 0");
+}
+
+void EventCatalog::Validate() const
+{
+  std::unordered_set<std::string> seenIds;
+  for (const auto& r : rules)
+  {
+    if (r.id.empty() || r.era.empty() || r.category.empty())
+      throw std::invalid_argument("EventRule id, era and category must not be empty");
+    if (!seenIds.insert(r.id).second)
+      throw std::invalid_argument("Duplicate EventRule id: " + r.id);
+    if (r.era != "*" && r.era != "biosphere" && r.era != "civilization" && r.era != "equilibrium")
+      throw std::invalid_argument("Unsupported EventRule era '" + r.era + "' on rule: " + r.id);
+    if (r.cooldownSteps < 0)
+      throw std::invalid_argument("EventRule cooldownSteps must be >= 0 for: " + r.id);
+    if (!std::isfinite(r.probability) || r.probability <= 0.0 || r.probability > 1.0)
+      throw std::invalid_argument("EventRule probability must be in (0, 1] for: " + r.id);
+    r.when.Validate();
+    r.effect.Validate();
+  }
+}
+
+std::vector<FiredEvent> EvaluateEventRules(const EventCatalog& catalog,
+                                           std::string_view era,
+                                           double timeValue,
+                                           int stepIndex,
+                                           int cell,
+                                           int factionId,
+                                           const ConditionContext& ctx,
+                                           std::unordered_map<std::string, int>& lastFiredStep,
+                                           double randomUnit01)
+{
+  std::vector<size_t> order(catalog.rules.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return catalog.rules[a].priority > catalog.rules[b].priority; });
+
+  const double unit = std::clamp(randomUnit01, 0.0, 0.999999999999);
+  std::vector<FiredEvent> fired;
+  for (size_t idx : order)
+  {
+    const auto& r = catalog.rules[idx];
+    if (r.era != "*" && r.era != era)
+      continue;
+    if (const auto it = lastFiredStep.find(r.id); it != lastFiredStep.end())
+    {
+      if ((stepIndex - it->second) < r.cooldownSteps)
+        continue;
+    }
+    if (!EvaluateCondition(r.when, ctx))
+      continue;
+    if (r.probability < 1.0 && unit >= r.probability)
+      continue;
+    lastFiredStep[r.id] = stepIndex;
+    fired.push_back({ r.id, std::string(era), r.category, timeValue, cell, factionId, r.summary.empty() ? r.id : r.summary });
+  }
+  return fired;
+}
+
+EventCatalog DefaultEventCatalog()
+{
+  EventCatalog cat;
+  cat.rules = {
+    { "bio_volcanic_cooling",
+      "biosphere",
+      "VolcanicWinter",
+      30,
+      8,
+      0.35,
+      { { { "mean_temp_c", CompareOp::Greater, 11.0 } }, {}, {}, true },
+      "Large igneous province sulfur pulse cools surface briefly",
+      { -1.2, 1.05, 0.0, 0.0, "aerosol_pulses", 1.0 } },
+    { "bio_pluvial_surge",
+      "biosphere",
+      "MegaFlood",
+      20,
+      6,
+      0.50,
+      { { { "mean_precip_m_yr", CompareOp::GreaterEqual, 1.05 } }, {}, {}, true },
+      "Orbital monsoon surge drives basin-scale megaflooding",
+      { 0.0, 1.08, 0.0, 0.0, "pluvial_surges", 1.0 } },
+    { "civ_arid_famine",
+      "civilization",
+      "ClimateFamine",
+      25,
+      6,
+      0.55,
+      { { { "min_precip_m_yr", CompareOp::Less, 0.40 }, { "settled_fraction", CompareOp::Greater, 0.02 } }, {}, {}, true },
+      "Prolonged dry spell strains regional granaries",
+      { 0.0, 1.0, -25.0, 0.0, "famine_shocks", 1.0 } },
+    { "civ_industrial_boom",
+      "civilization",
+      "Industrialization",
+      20,
+      10,
+      1.0,
+      { { { "progress", CompareOp::GreaterEqual, 0.78 }, { "settled_fraction", CompareOp::Greater, 0.10 } }, {}, {}, true },
+      "Rail and coal metallurgy network sparks industrial expansion",
+      { 0.0, 1.0, 120.0, 15.0, "industrial_booms", 1.0 } },
+    { "eq_harvest_shock",
+      "equilibrium",
+      "TradeShock",
+      20,
+      18,
+      0.65,
+      { { { "mean_soil_moisture", CompareOp::Less, 0.55 } }, {}, {}, true },
+      "Dry-season soil moisture deficit tightens commodity trade balance",
+      { 0.0, 1.0, 0.0, 0.0, "trade_shocks", 1.0 } },
+  };
+  cat.Validate();
+  return cat;
+}
 } // namespace Derivia::Geo
