@@ -1,0 +1,116 @@
+#include "DeriviaCore/Geoscience/Biosphere.hpp"
+#include "DeriviaCore/Geoscience/Civilization.hpp"
+#include "DeriviaCore/Geoscience/Equilibrium.hpp"
+#include "DeriviaCore/Geoscience/Orbital.hpp"
+#include "DeriviaCore/Runtime/Session.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <fstream>
+#include <set>
+
+using namespace Derivia;
+namespace
+{
+std::string LoadFile(const std::string& path)
+{
+  std::ifstream in("Data/" + path);
+  if (!in)
+    throw std::runtime_error(path);
+  return { std::istreambuf_iterator<char>(in), {} };
+}
+} // namespace
+
+TEST_CASE("Symplectic orbital integration conserves energy, angular momentum and seasonal insolation")
+{
+  Geo::OrbitalState orb{};
+  orb.velocityAUYr = Math::Vec(0.0, 6.7, 0.0); // eccentric ellipse
+  const double e0 = Geo::SpecificOrbitalEnergy(orb);
+  const double l0 = Geo::SpecificAngularMomentum(orb);
+
+  for (int y = 0; y < 200; ++y)
+    orb = Geo::IntegrateOrbit(orb, 1.0, 12);
+
+  const double e1 = Geo::SpecificOrbitalEnergy(orb);
+  const double l1 = Geo::SpecificAngularMomentum(orb);
+  CHECK(std::abs(e1 - e0) <= 1.0e-6 * std::abs(e0));
+  CHECK(std::abs(l1 - l0) <= 1.0e-6 * l0);
+
+  const double tide = Geo::TidalForcingFactor(orb);
+  CHECK(tide >= 0.7);
+  CHECK(tide <= 1.4);
+
+  const double insNorthSummer = Geo::SeasonalInsolation(0.9, 1, 4, orb);
+  const double insSouthSummer = Geo::SeasonalInsolation(-0.9, 1, 4, orb);
+  CHECK(insNorthSummer > insSouthSummer);
+}
+
+TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibrium stay coupled and bounded")
+{
+  auto scenario = Runtime::Parse(LoadFile("example.json"), LoadFile("compositions.json"), LoadFile("igrf14-2025.json"));
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 4; ++k)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  const Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+  const auto surface = Geo::ComputeSurface(s.Grid(), index, Geo::SurfaceParameters::GeologicalCoarse());
+
+  const Geo::OrbitalState orbit0{};
+  const auto bio = Geo::RunBiosphereEra(s.Grid(), surface, radius, orbit0, 24, 5.0, 42);
+  REQUIRE(bio.cells.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(bio.elapsedKyr == 120.0);
+  std::set<Geo::BiomeClass> distinctBiomes;
+  for (const auto& cell : bio.cells)
+  {
+    distinctBiomes.insert(cell.biome);
+    CHECK(cell.nppKgCM2Yr >= 0.0);
+    CHECK(cell.biomassKgCM2 >= 0.0);
+    CHECK(cell.soilDepthMeters >= 0.0);
+  }
+  CHECK(distinctBiomes.size() >= 3);
+  CHECK_FALSE(bio.events.empty());
+
+  CHECK(Geo::DynamicStepYears(0.0) > Geo::DynamicStepYears(0.5));
+  CHECK(Geo::DynamicStepYears(0.5) > Geo::DynamicStepYears(1.0));
+  CHECK(Geo::DynamicStepYears(1.0) >= 2.0);
+
+  const auto civ = Geo::RunCivilizationEra(s.Grid(), index, surface, bio, 32, 42);
+  CHECK_FALSE(civ.factions.empty());
+  CHECK(civ.settlements.size() >= civ.factions.size());
+  CHECK(civ.settledLandFraction > 0.05);
+  CHECK(civ.settledLandFraction < 0.85);
+  CHECK_FALSE(civ.roads.empty());
+  CHECK_FALSE(civ.events.empty());
+  double maxArtifactDensity = 0.0;
+  for (const auto& af : civ.artifactField)
+    maxArtifactDensity = std::max(maxArtifactDensity, af.density);
+  CHECK(maxArtifactDensity > 0.0);
+  for (const auto& fac : civ.factions)
+    CHECK(static_cast<int>(fac.era) <= static_cast<int>(Geo::TechEra::EarlyModern1930s));
+
+  const auto eq = Geo::RunEquilibriumWindow(s.Grid(), surface, bio, civ, bio.finalOrbit, radius, 120);
+  CHECK(eq.monthsSimulated == 120);
+  CHECK(eq.monthly.size() == 120);
+  CHECK(eq.isBoundedStable);
+  CHECK(eq.maxYearToYearTempDriftC < 0.75);
+  CHECK(eq.meanEconomicBalance > 0.0);
+
+  double landRange = 0.0, oceanRange = 0.0;
+  int landCount = 0, oceanCount = 0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    if (surface.cells[i].waterDepthMeters > 0.0)
+    {
+      oceanRange += eq.cells[i].seasonalTempRangeC;
+      ++oceanCount;
+    }
+    else
+    {
+      landRange += eq.cells[i].seasonalTempRangeC;
+      ++landCount;
+    }
+  }
+  REQUIRE(landCount > 0);
+  REQUIRE(oceanCount > 0);
+  CHECK(landRange / landCount > oceanRange / oceanCount);
+}
