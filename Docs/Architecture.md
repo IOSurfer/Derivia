@@ -27,6 +27,32 @@ Hillslope selects samples, applies a donor budget and emits directed
 diffusion requests. The ledger preserves both endpoints and provenance.
 A parcel ID indexes its reference area even after it changes bins.
 
+## Fixed-cell generation
+
+DeriviaMath owns ConservativeRemap. It accepts unit sites and a convex
+SurfaceGrid and returns sparse target rows. ESMF and TempestRemap provide
+reference algorithms. The in-memory Eigen implementation uses the existing
+mesh directly and avoids an offline mesh conversion step. D3 provides a
+second Voronoi area calculation in the Atlas integration test.
+
+DeriviaGeo owns the immutable ChunkIndex. Build one per committed epoch
+and reuse it for requested cells. For example, given a Runtime session
+and radius in meters, use
+
+```cpp
+Derivia::Geo::ChunkIndex index(session.Grid(), session.Read(), radiusMeters);
+auto chunk = index.Generate(cellId);
+```
+
+The index copies the state once. Each generated cell owns independent
+columns with parcel and plate IDs, footprint area and four original
+stack orders. Look up each surviving origin with Session::Trace in the
+same run. Keep that event journal alongside the index. A cell may have
+several lateral columns at the same age. Local terrain generation still
+needs a rule for subcell placement. The index exports fractions, not
+subcell polygons. Cache keys should include run identity, epoch, mesh
+level and cell ID.
+
 ## Adding a process
 
 An Operator receives a read-only Step after plate rotation. It returns

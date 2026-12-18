@@ -124,6 +124,25 @@ Coverage describes the proportion of source material represented by the
 reference measurements. Missing analyses remain unknown. Only 50 of 73
 elements have complete source coverage.
 
+## Optional final remap
+
+The v3 mesh can contain overlaps, one row per fixed cell. Each entry is
+[source parcel ID, overlap in steradians, fraction of source stock].
+The rows cover the target areas. Fractions sum to one **per source**.
+This additive extension is emitted by default. Use --no-remap to omit it.
+Existing v3 files and v2 snapshots remain readable. Generate a separate
+stop to inspect the remap at another epoch.
+
+For an end-to-end comparison run the same executable with and without
+--no-remap using the timing protocol below. The measured overhead
+includes JSON writing. The last row uses an unmoved initial grid.
+
+| Level | Steps | Without (s) | With (s) | Extra bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 3 | 10 | 0.727 | 0.767 | 133775 |
+| 4 | 10 | 1.907 | 1.969 | 536000 |
+| 5 | 0 | 0.375 | 0.511 | 355022 |
+
 ## Resolution and limitations
 
 The model is designed for fictional worlds. A moving parcel carries

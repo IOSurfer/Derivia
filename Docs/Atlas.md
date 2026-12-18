@@ -90,6 +90,21 @@ masses, source coverage and the merged input settings. Reported drift
 compares the totals supplied by the writer. An independent ledger audit
 is required to verify those totals.
 
+## Compare moving and fixed inventories
+
+At the final step enable Fixed dual mesh and toggle Remap to fixed cells.
+Keep the camera still and compare crust thickness using its fixed scale.
+The inspector reports the moving thickness at the fixed cell center and
+the number of contributors. Other continuous legends can rescale. Check
+the displayed numbers before comparing colors.
+
+Plate identity uses the largest individual footprint. The layer count
+counts fragments. Layers lists their source parcels in reverse origin
+order across columns. Choose one to follow its original lineage.
+Locating an event switches to moving parcels. Speed, event frequency
+and magnetic intensity remain parcel-only. Stepping back returns to the
+moving view. Remapping requires a snapshot with final overlap rows.
+
 ## Trace one deposit
 
 1. Select a process such as precipitation. Choose a parcel with a high

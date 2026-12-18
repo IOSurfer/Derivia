@@ -504,6 +504,63 @@ $$
 Switch charts at a coordinate singularity. A unit sphere with outward
 normal gives $b=-g$ and $\Delta_g z=-2z$, used in the regression tests.
 
+## 9. Conservative remapping to game cells
+
+At a chosen epoch every moving parcel owns a nearest-site territory on
+the sphere. It carries a fixed stock even as its territory changes.
+The projection assumes uniform stock density *within that territory*.
+It follows first-order conservative regridding [12,13]. The operation
+reads the ledger and creates no new deposition events.
+
+For a fixed dual cell $C_i$ and moving unit site $\mathbf p_j$, clip the
+cell against the hemispheres that define the site's Voronoi region.
+
+$$
+\begin{aligned}
+V_j&=\bigcap_{k\ne j}\{\mathbf x\in S^2:
+ \mathbf x\cdot(\mathbf p_j-\mathbf p_k)\ge 0\},\\
+a_{ij}&=\Omega(C_i\cap V_j),\qquad
+s_j=\sum_i a_{ij},\qquad W_{ij}=a_{ij}/s_j .
+\end{aligned}
+$$
+
+The fixed cell has center $\mathbf c$ and maximum corner chord radius
+$r$. With nearest center-to-site chord distance $d$, only sites within
+$d+2r$ can win anywhere in the cell by the triangle inequality. A sorted
+Cartesian x index prunes the search. For an edge from $\mathbf a$ to
+$\mathbf b$ with opposite signs of signed plane distances $u,v$, normalize
+$|v|\mathbf a+|u|\mathbf b$ to obtain the great-circle intersection.
+Sum triangle solid angles as in section 1. Exact duplicate sites split
+their common area evenly. Drop fragments below a relative cell area of
+$10^{-13}$. Reject unresolved sources or relative target gaps above
+$10^{-9}$. This method assumes convex minor-arc cells.
+
+For each surviving batch $b$ on parcel $j$ project all three provenance
+channels and any explicit element masses with the same fraction.
+
+$$
+\mathbf m_{ijb}=W_{ij}\mathbf m_{jb},\qquad
+\sum_i W_{ij}=1,\qquad
+\sum_{i,j,b}\mathbf m_{ijb}=\sum_{j,b}\mathbf m_{jb}.
+$$
+
+Divide the projected volume by the fixed cell area for thickness.
+Recompute concentrations from projected kilograms and coverage.
+Averaging ppm would lose mass weighting. Moving thickness still uses
+the original reference area. At generation the two views agree. After
+compression or extension, a difference in thickness is expected.
+
+```mermaid
+flowchart LR
+  A[Moving parcel sites] --> B[Spherical clipping]
+  C[Fixed dual cells] --> B
+  B --> D[Check coverage and normalize by source]
+  D --> E[Sparse overlap rows]
+  E --> F[Materialize one fixed cell]
+  G[Original stacks and event IDs] --> F
+  F --> H[Source columns with weighted layers]
+```
+
 ## References and scope
 
 1. [GPlates finite rotations](https://www.gplates.org/docs/pygplates/generated/pygplates.FiniteRotation.html). Euler pole representation.
@@ -517,3 +574,5 @@ normal gives $b=-g$ and $\Delta_g z=-2z$, used in the regression tests.
 9. [SHTOOLS real spherical harmonics](https://github.com/SHTOOLS/SHTOOLS/blob/master/docs/pages/mydoc/real-spherical-harmonics.md). Normalization conventions.
 10. [D3 spherical Voronoi](https://github.com/Fil/d3-geo-voronoi). Display geometry and mesh comparison.
 11. [MPAS mesh specification](https://mpas-dev.github.io/files/documents/MPAS-MeshSpec.pdf). Reference for unstructured mesh connectivity.
+12. [ESMF first-order conservative interpolation](https://earthsystemmodeling.org/docs/release/ESMF_8_4_1/ESMF_refdoc/node5.html). Overlap-based remapping.
+13. [TempestRemap](https://github.com/ClimateGlobalChange/tempestremap). Separation of overlap geometry and mapping weights.
