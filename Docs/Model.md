@@ -739,15 +739,40 @@ V_{\text{ocean}}(z_{\text{SL}})=
 = V_{\text{H}_2\text{O}} - \frac{\rho_{\text{ice}}}{\rho_w}V_{\text{ice}}.
 $$
 
-### Zonal wind moisture advection, glaciation and Priority-Flood routing
+### 3D atmospheric overturning, Stommel ocean gyres and thermal coupling
 
-Tropospheric air temperature decreases with latitude and elevation above sea
-level ($0.0065\;^\circ\text{C}\,\text{m}^{-1}$). A continuous 3-cell
-Hadley–Ferrel–Polar wind field advects column vapor across `SurfaceGrid` edges,
-recharging over oceans and condensing on windward topographic uplift to
-create orographic rainbelts and leeward rain shadows [15,16]. Cold land cells
-below $T_{\text{thresh}}=-2\;^\circ\text{C}$ accumulate equilibrium continental
-ice $H_{\text{ice},i}$, which feeds back into the glacio-eustatic sea level.
+Baseline radiative equilibrium cools with latitude ($\sin^2\phi$) and subaerial
+elevation ($0.0065\;^\circ\text{C}\,\text{m}^{-1}$). A three-layer Hadley–Ferrel–Polar
+atmospheric circulation supplies horizontal surface winds $\mathbf{u}_{\text{surf}}$,
+jet-bearing upper-tropospheric return flow $\mathbf{u}_{\text{upper}}$ whose
+meridional velocity cancels $\mathbf{u}_{\text{surf}}\cdot\hat{\mathbf{n}}$ in
+every column, and area-balanced vertical velocity $\omega_z$ ($\text{m}\,\text{s}^{-1}$,
+ascending at the ITCZ and polar front, subsiding at subtropical highs and poles).
+
+On ocean cells ($h_i<0$), surface wind stress
+$\boldsymbol{\tau}=\rho_{\text{air}}C_d|\mathbf{u}_{\text{surf}}|\mathbf{u}_{\text{surf}}$
+enters Stokes' theorem around Voronoi edges to drive a barotropic Stommel (1948)
+vorticity balance for ocean volume transport streamfunction $\Psi$ ($\text{Sv}=10^6\;\text{m}^3\,\text{s}^{-1}$),
+with homogeneous $\Psi=0$ Dirichlet boundaries on all continental cells [19]:
+
+$$
+-\delta_S R\,\nabla^2\Psi - \cos\phi\,\partial_x\Psi
+= -\frac{10^{-6} R^2}{2\Omega\rho_w}(\nabla\times\boldsymbol{\tau})_r,
+\qquad
+\mathbf{u}_{\text{ocean}}=\frac{10^6}{H_{\text{gyre}}}\,\hat{\mathbf{r}}\times\nabla\Psi.
+$$
+
+Oceanic currents advect sea-surface temperatures across open marine paths while
+surface winds advect air temperature and subtropical subsidence adds adiabatic
+warming, yielding thermal anomalies $\Delta T_i=T_i-T_{\text{rad},i}$ (warm
+poleward western boundary currents, cool equatorward eastern boundary currents)
+that feed directly into Clausius–Clapeyron moisture recharge. Vertical motion
+simultaneously modulates precipitation via `subsidenceDryness` to form subtropical
+arid belts and humid convergence zones before equilibrating land ice $H_{\text{ice},i}$
+and glacio-eustatic sea level. Two solver presets govern the scale transition:
+`SurfaceParameters::GeologicalCoarse()` (`climateIterations = 12`, broader
+$\delta_S/R=0.12$) for fast deep-time feedback, and `RegionalFine()`
+(`climateIterations = 40`, $\delta_S/R=0.05$) for sharper boundary currents.
 Depression filling uses the Barnes et al. (2014) Priority-Flood min-heap
 seeded at ocean cells [17], yielding strictly acyclic `downstreamCell` drainage
 so land runoff conservation matches $\sum_{\text{ocean}}Q_j=\sum_{\text{land}}A_i P_i$.
@@ -756,12 +781,12 @@ for comparison with Earth ETOPO statistics [18].
 
 ```mermaid
 flowchart LR
-  A[Remapped ChunkIndex columns] --> B[Airy isostasy + GDH1 subsidence]
-  B --> C[O(N log N) glacio-eustatic sea level]
-  C --> D[3-cell wind & orographic precipitation]
-  D --> E[Equilibrium land ice & sea-level feedback]
-  E --> F[Barnes 2014 Priority-Flood routing]
-  F --> G[Hypsometry & Tier-2 climate coupling]
+  A["Remapped ChunkIndex columns"] --> B["Airy isostasy + GDH1 subsidence"]
+  B --> C["O(N log N) glacio-eustatic sea level"]
+  C --> D["3-cell wind + Stommel ocean gyres"]
+  D --> E["Coupled SST & air thermal advection"]
+  E --> F["Orographic moisture, subsidence & land ice"]
+  F --> G["Barnes 2014 Priority-Flood routing"]
 ```
 
 ## 11. Petrology, P-T metamorphism, drill cores and special surface processes
@@ -831,7 +856,42 @@ flowchart LR
   C --> D[Solute advection & undersaturation C_eq - C]
   D --> E[Matrix dissolution & porosity growth d phi]
   E --> F[Flow focusing & spring travertine]
-  F -->|Next hydrogeologic step| B
+F -->|Next hydrogeologic step| B
+```
+
+## 13. Hierarchical low-poly terrain synthesis
+
+`Derivia::Geo::MakeLowPolyParameters` and `BuildLowPolyTerrain` decouple
+low-frequency planetary relief from high-frequency local geomorphology when
+constructing watertight faceted terrain patches for a `LocalChunk`. From the
+global `PlanetarySurface` solve, `MakeLowPolyParameters` extracts the parent
+cell elevation $z_{\text{coarse},i}$ ($\text{m}$) and weighted least-squares
+planetary gradient $(\nabla_e z,\nabla_n z)$ across its Voronoi neighbors. On
+the fine `(resolution + 1) x (resolution + 1)` lattice $(e,n)$ ($\text{m}$),
+interior vertices receive deterministic jitter bounded by `vertexJitterFraction <= 0.45`
+while perimeter boundary vertices remain unjittered for seamless tile stitching:
+
+$$
+z(e,n) = z_{\text{coarse},i} + \nabla_e z\,e + \nabla_n z\,n
++ \alpha_{\text{detail}}\left(h_{\text{IDW}}(e,n)-\bar h_i\right)
++ r_{\text{litho}}(e,n)\,\eta_{\text{facet}}(e,n).
+$$
+
+Here $h_{\text{IDW}}(e,n)$ smoothly blends refined `Subcell` elevations around
+the chunk's area-weighted mean $\bar h_i$, and $r_{\text{litho}}$ scales
+faceted relief by the surficial outcrop lithology sampled via `SampleCore`.
+Every triangle stores upward normal $\hat{\mathbf n}$, inclination slope
+$\arccos(n_z)$ ($\text{rad}$), surficial lithology, metamorphic facies, and
+water/ice/outcrop/plate-boundary tags, and `ExportLowPolyOBJ` emits indexed
+Wavefront OBJ geometry.
+
+```mermaid
+flowchart LR
+  S["Global PlanetarySurface cell & neighbors"] -->|Least-squares plane fit| P["Coarse datum & low-frequency slope"]
+  C["LocalChunk subcells & strata"] -->|SampleCore & IDW relief| D["High-frequency outcrops & fault scarps"]
+  P --> B["BuildLowPolyTerrain faceted lattice"]
+  D --> B
+  B --> O["TerrainTriangle tags & ExportLowPolyOBJ"]
 ```
 
 ## References and scope
@@ -854,3 +914,4 @@ flowchart LR
 16. [Roe, 2005, Orographic precipitation](https://doi.org/10.1146/annurev.earth.33.092203.122541). Moisture advection–topography coupling.
 17. [Barnes et al., 2014, Priority-Flood: An optimal depression-filling and watershed-labeling algorithm](https://doi.org/10.1016/j.cageo.2013.04.024). Acyclic global drainage routing.
 18. [NOAA ETOPO 2022 Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model). Earth bimodal hypsometry reference.
+19. [Stommel, 1948, The westward intensification of wind-driven ocean currents](https://doi.org/10.1029/TR029i002p00202). Barotropic ocean gyres and western boundary currents.

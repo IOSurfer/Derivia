@@ -25,9 +25,25 @@ global cells down to regional drill-core specimens:
 | Tier | Owns | Time and Spatial Scale |
 | --- | --- | --- |
 | Tier 0 · Planetary Tectonics &amp; Ledger | Plate rotation, boundary/mantle-plume fluxes, 73-element conservation (`Evolution`, `Geodynamics`) | Coarse icosphere parcels, Myr steps |
-| Tier 1 · Planetary Surface Physics | Airy isostasy, GDH1 thermal subsidence, glacio-eustatic sea level, climate, Priority-Flood, reefs/dunes, hypsometry (`Surface`, `SurfaceProcesses`) | Fixed dual cells after conservative remap |
-| Tier 2 · Local Chunk &amp; Regolith Geomorphology | Gnomonic subcell placement, depth-ordered columns, local relief, outcrops, aeolian/impact redistribution (`Chunks`, `Landscape`, `SurfaceProcesses`) | Fine subcell grid inside one fixed cell |
-| Tier 3 · Regional 3D Structure &amp; Hydrogeology | Stratigraphic-column-hosted faults/folds/intrusions/collapse (`Structure`), Darcy/Kozeny–Carman karst conduits (`Hydrogeology`), P–T facies &amp; drill cores (`Petrology`) | Regional play/sampling volume |
+| Tier 1 · Planetary Surface Physics | Airy isostasy, GDH1 thermal subsidence, glacio-eustatic sea level, 3D three-cell wind, Stommel ocean gyres, coupled thermal advection, Priority-Flood, reefs/dunes, hypsometry (`Surface`, `SurfaceProcesses`) | Fixed dual cells after conservative remap; `GeologicalCoarse` vs `RegionalFine` presets |
+| Tier 2 · Local Chunk &amp; Regolith Geomorphology | Gnomonic subcell placement, depth-ordered columns, local relief, outcrops, aeolian/impact redistribution (`Chunks`, `Landscape`, `SurfaceProcesses`) | Fine subcell grid inside one fixed cell, shorter geomorphologic sub-steps |
+| Tier 3 · Regional 3D Structure, Hydrogeology &amp; Low-Poly Terrain | Stratigraphic-column-hosted faults/folds/intrusions/collapse (`Structure`), Darcy/Kozeny–Carman karst conduits (`Hydrogeology`), P–T facies &amp; drill cores (`Petrology`), hierarchical low-poly surface synthesis (`Terrain`) | Regional sampling volume &amp; watertight faceted mesh |
+
+```mermaid
+flowchart LR
+  T0["Tier 0: Coarse Myr Tectonics & Ledger"] -->|Conservative Remap| T1C["Tier 1: Coarse Geological Climate & Ocean Gyres"]
+  T1C -->|Finer steps & sharper Stommel boundary| T1F["Tier 1: Fine Hydro-Climatic Equilibrium"]
+  T1C -->|Low-frequency datum & neighbor slope| LP["Tier 3: Hierarchical Low-Poly Terrain"]
+  T1F -->|Rainfall, runoff & sea level| T2["Tier 2: Local Subcell Landscape Evolution"]
+  T2 -->|Faulted & eroded strata relief| T3["Tier 3: Column Structure, Karst & Drill Cores"]
+  T3 -->|High-frequency subcell surface & outcrops| LP
+```
+
+In this layered architecture, coarse planetary stages establish global sea level,
+low-frequency topographic gradients, and continental-scale climate belts without
+fine-grid overhead, while local stages refine subcell drainage, fault offsets,
+and rock-hardness outcrops that combine into faceted `LowPolyTerrain` patches
+with watertight shared patch boundaries.
 
 ## Spatial ownership
 

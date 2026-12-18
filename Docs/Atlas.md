@@ -75,8 +75,11 @@ Use the flat view and inspector for quantitative comparisons.
 | --- | --- |
 | Crust thickness | Channel mass divided by density and initial area. Fixed palette from 0 to 48 km. Higher values retain the top color. |
 | Isostatic elevation | Water-loaded Airy + GDH1 bathymetry and land relief relative to solved sea level in meters (fixed-cell mode only). |
-| Precipitation | Mean annual rainfall from 3-cell wind moisture advection and orographic uplift in m/yr (fixed-cell mode only). |
-| Surface temperature | Latitude and lapse-rate surface air temperature in °C (fixed-cell mode only). |
+| Precipitation | Mean annual rainfall from 3-cell wind moisture advection, subsidence modulation and orographic uplift in m/yr (fixed-cell mode only). |
+| Surface temperature | Coupled ocean–atmosphere air temperature including gyre heat transport and adiabatic subsidence warming in °C (fixed-cell mode only). |
+| Thermal anomaly | Departure $T - T_{\text{rad}}$ from uncoupled radiative equilibrium on a symmetric blue–white–red scale in °C (fixed-cell mode only). |
+| Ocean currents | Barotropic Stommel ocean gyre speed in m/s over ocean cells (zero streamfunction on land; fixed-cell mode only). |
+| 3-cell vertical air | Area-balanced Hadley–Ferrel–Polar vertical velocity in mm/s (+ ascent, − subsidence; fixed-cell mode only). |
 | River discharge | Priority-Flood routed continental runoff in $\text{m}^3/\text{s}$, displayed on a logarithmic scale (fixed-cell mode only). |
 | Plate identity | Persistent zero-based plate ID. Colors are categorical. |
 | Plate speed | Magnitude of the cross product of angular velocity and normal, multiplied by radius in km and divided by 10. Units are cm/yr. |
@@ -89,8 +92,12 @@ Use the flat view and inspector for quantitative comparisons.
 Continuous fields other than thickness use the current frame's range.
 Compare numerical values when switching steps. Gray means empty or
 partially covered on the abundance map. Zero with full coverage is a
-measurement. Use Run details to see global initial and final element
-masses, source coverage and the merged input settings. Reported drift
+measurement. Use **Currents &amp; wind** when remapped to fixed cells to
+overlay cyan Stommel ocean current arrows on oceans and gold surface trade/westerly
+wind arrows on continents. Use Run details to see planetary surface diagnostics
+(sea level, land fraction, bimodal hypsometric separation, mean precipitation and
+ocean/ice volumes) alongside global initial and final element masses, source
+coverage and the merged input settings. Reported drift
 compares the totals supplied by the writer. An independent ledger audit
 is required to verify those totals.
 
@@ -117,7 +124,9 @@ its local elevation relative to the 12 km datum and depth-ordered crustal
 strata from surface outcrop down to the base. A West–East stratigraphic
 cross-section below the plan view slices the active row by physical base
 and surface elevation (coloring upper, lower, oceanic crust and
-gold-highlighted differentiated layers). Toggle **Local relief &amp; outcrops**
+gold-highlighted differentiated layers), while each stratum card reports its
+top-down drill-core lithology, P–T metamorphic facies, temperature and pressure.
+Toggle **Local relief &amp; outcrops**
 to run closed-chunk hillslope diffusion, D8 incision and outcrop stripping in
 place and inspect net thickness change and drainage area. Selecting a stratum
 opens its **Origin** event chain.
