@@ -35,23 +35,28 @@ reference algorithms. The in-memory Eigen implementation uses the existing
 mesh directly and avoids an offline mesh conversion step. D3 provides a
 second Voronoi area calculation in the Atlas integration test.
 
+DeriviaMath also exposes `LocalFrame`, `TangentOffset`, `CellPolygons` and `SubdivideCell` to build a local East-North-Up tangent chart on convex cells and intersect a uniform gnomonic grid with the cell's contributing moving Voronoi regions.
+
 DeriviaGeo owns the immutable ChunkIndex. Build one per committed epoch
-and reuse it for requested cells. For example, given a Runtime session
-and radius in meters, use
+and reuse it for requested cells. For example, given a Runtime session,
+radius in meters and local subcell resolution, use
 
 ```cpp
 Derivia::Geo::ChunkIndex index(session.Grid(), session.Read(), radiusMeters);
 auto chunk = index.Generate(cellId);
+auto local = index.Subdivide(cellId, 4);
 ```
 
-The index copies the state once. Each generated cell owns independent
-columns with parcel and plate IDs, footprint area and four original
-stack orders. Look up each surviving origin with Session::Trace in the
-same run. Keep that event journal alongside the index. A cell may have
-several lateral columns at the same age. Local terrain generation still
-needs a rule for subcell placement. The index exports fractions, not
-subcell polygons. Cache keys should include run identity, epoch, mesh
-level and cell ID.
+The index copies the state once. `Generate` builds independent columns with
+parcel and plate IDs, footprint area and four original stack orders.
+`Subdivide` partitions the fixed cell into spatially ordered `Subcell` tiles
+using `LocalFrame` and `SubdivideCell`, computes depth-ordered crustal
+`Stratum` thicknesses from the reference densities, tracks elevation relative
+to the 12 km datum, flags multi-plate `plateBoundary` contacts and indexes
+traceable differentiated `DepositSite` records in the crust, fluid and melt
+stacks. Look up each surviving origin with `Session::Trace` in the same run.
+Keep that event journal alongside the index. Cache keys should include run
+identity, epoch, mesh level, subcell resolution and cell ID.
 
 ## Adding a process
 

@@ -105,6 +105,14 @@ Locating an event switches to moving parcels. Speed, event frequency
 and magnetic intensity remain parcel-only. Stepping back returns to the
 moving view. Remapping requires a snapshot with final overlap rows.
 
+Open the **Subcells** tab while remapped to fixed cells to inspect a $4 \times 4$
+gnomonic East-North partition of the selected cell. Colors follow the
+active map field using each tile's physical area, dashed borders mark
+subcells crossed by a plate contact, and selecting any polygon displays
+its local elevation relative to the 12 km datum and depth-ordered crustal
+strata from surface outcrop down to the base. Selecting a stratum opens
+its **Origin** event chain.
+
 ## Trace one deposit
 
 1. Select a process such as precipitation. Choose a parcel with a high

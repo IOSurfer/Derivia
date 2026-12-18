@@ -550,15 +550,80 @@ Averaging ppm would lose mass weighting. Moving thickness still uses
 the original reference area. At generation the two views agree. After
 compression or extension, a difference in thickness is expected.
 
+### Gnomonic subcell refinement and local stratigraphy
+
+When a fixed cell $C_i$ spans multiple parcels or plate boundaries, a
+coarse column sum mixes separated tectonic domains. To resolve local
+topography and outcrops without inventing mass, construct a right-handed
+East-North-Up basis $(\mathbf e_i,\mathbf n_i,\mathbf c_i)$ at the cell
+center $\mathbf c_i$:
+
+$$
+\mathbf e_i=\begin{cases}
+\dfrac{(-c_{i,y},c_{i,x},0)}{\sqrt{c_{i,x}^2+c_{i,y}^2}}, & c_{i,x}^2+c_{i,y}^2>0,\\[6pt]
+(0,1,0), & c_{i,x}^2+c_{i,y}^2=0,
+\end{cases}
+\qquad
+\mathbf n_i=\mathbf c_i\times\mathbf e_i .
+$$
+
+Project any unit point $\mathbf x$ in the open hemisphere $\mathbf x\cdot\mathbf c_i>0$
+onto the gnomonic tangent plane and subdivide the cell's bounding rectangle
+$[\xi_{\min},\xi_{\max}]\times[\eta_{\min},\eta_{\max}]$ into an
+$R\times R$ grid ($1\le R\le 32$, units of meters when scaled by planetary
+radius $r_{\text{m}}$):
+
+$$
+(\xi,\eta)=\left(\frac{\mathbf x\cdot\mathbf e_i}{\mathbf x\cdot\mathbf c_i},
+\frac{\mathbf x\cdot\mathbf n_i}{\mathbf x\cdot\mathbf c_i}\right),
+\qquad
+(x_{\text{east}},y_{\text{north}})=r_{\text{m}}(\xi,\eta).
+$$
+
+Each subcell $q=(r,s)$ is obtained by clipping the convex cell polygon
+$C_i$ against the four great-circle half-spaces $\mathbf x\cdot(\mathbf e_i-\xi_r\mathbf c_i)\ge 0$,
+$\mathbf x\cdot(\xi_{r+1}\mathbf c_i-\mathbf e_i)\ge 0$,
+$\mathbf x\cdot(\mathbf n_i-\eta_s\mathbf c_i)\ge 0$ and
+$\mathbf x\cdot(\eta_{s+1}\mathbf c_i-\mathbf n_i)\ge 0$; exterior tiles with
+relative area $\le 10^{-13}$ are omitted. Because only contributing parcels
+$J_i=\{j:a_{ij}>0\}$ intersect $C_i$, clipping each subcell boundary $T_{iq}$
+against the Voronoi half-spaces of $J_i$ recovers the exact overlap solid
+angles $a_{iqj}=\Omega(T_{iq}\cap V_j)$ and preserves cell totals:
+
+$$
+W_{iqj}=W_{ij}\frac{a_{iqj}}{\sum_{q'} a_{iq'j}},\qquad
+\sum_q W_{iqj}=W_{ij},\qquad
+A_{iq}=r_{\text{m}}^2\Omega(T_{iq}).
+$$
+
+A subcell is marked as a plate contact when its contributing parcels belong
+to more than one plate ID, and takes its dominant parcel from the largest
+local footprint $a_{iqj}$. Crustal layers are sorted by ascending origin ID
+(oldest at the base, youngest at the surface), converted to thickness in
+meters using the reference densities $(2700,2900,3000)\;\text{kg}\,\text{m}^{-3}$,
+and summed relative to the $12000\;\text{m}$ oceanic datum:
+
+$$
+h_{iqb}=\frac{\mathbf m_{iqb}\cdot(1/2700,1/2900,1/3000)}{A_{iq}},\qquad
+H_{iq}=\sum_b h_{iqb},\qquad
+z_{iq}=H_{iq}-12000\;\text{m}.
+$$
+
+Any crustal, fluid or melt layer carrying explicit element vectors is
+indexed as a traceable local deposit site (`outcrop` when exposed at zero
+burial depth). This subdivision assumes uniform column density within each
+moving parcel Voronoi territory and rejects resolutions outside $[1,32]$ or
+cells with incomplete target coverage.
+
 ```mermaid
 flowchart LR
-  A[Moving parcel sites] --> B[Spherical clipping]
+  A[Moving parcel sites] --> B[Spherical Voronoi clipping]
   C[Fixed dual cells] --> B
   B --> D[Check coverage and normalize by source]
   D --> E[Sparse overlap rows]
-  E --> F[Materialize one fixed cell]
+  E --> F[Gnomonic R x R subcell clipping]
   G[Original stacks and event IDs] --> F
-  F --> H[Source columns with weighted layers]
+  F --> H[Subcell columns, elevation, strata and outcrops]
 ```
 
 ## References and scope

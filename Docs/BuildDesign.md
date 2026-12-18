@@ -18,8 +18,9 @@ ctest --test-dir build/DeriviaProduct-build --output-on-failure
 
 The configure script accepts --disable-cgal, --disable-ceres,
 --disable-python and repeatable --cmake-arg options. Set --http-proxy and
---https-proxy to match your network. The script defaults to localhost
-port 7890. Rebuild product code directly in a developer shell with
+--https-proxy when a network proxy is required; both default to the
+`HTTP_PROXY` and `HTTPS_PROXY` environment variables (empty when unset).
+Rebuild product code directly in a developer shell with
 `cmake --build build/DeriviaProduct-build`.
 
 ## Dependency maintenance
