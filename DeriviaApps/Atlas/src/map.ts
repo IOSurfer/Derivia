@@ -28,6 +28,9 @@ export class AtlasMap {
     tip: [number, number];
     isOcean: boolean;
   }[];
+  showRoads = false;
+  roads?: { a: [number, number]; b: [number, number] }[];
+  cities?: { site: [number, number]; tier: number }[];
   reference?: GeoJSON.MultiLineString;
   showReference = false;
   private radius = 0;
@@ -228,6 +231,45 @@ export class AtlasMap {
           p1[1] - head * Math.sin(ang + 0.48),
         );
         ctx.stroke();
+      }
+    }
+    if (this.showRoads && this.roads?.length) {
+      ctx.strokeStyle = "#f49d52cc";
+      ctx.lineWidth = 1.4;
+      for (const rd of this.roads) {
+        if (
+          !this.flat &&
+          (geoDistance(rd.a, [this.lon, this.lat]) >= Math.PI / 2 - 0.05 ||
+            geoDistance(rd.b, [this.lon, this.lat]) >= Math.PI / 2 - 0.05)
+        )
+          continue;
+        const p0 = project(rd.a),
+          p1 = project(rd.b);
+        if (!p0 || !p1) continue;
+        if (this.flat && Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > w * 0.25)
+          continue;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+      }
+      if (this.cities?.length) {
+        for (const c of this.cities) {
+          if (
+            !this.flat &&
+            geoDistance(c.site, [this.lon, this.lat]) >= Math.PI / 2 - 0.04
+          )
+            continue;
+          const pt = project(c.site);
+          if (!pt) continue;
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 1.8 + 0.5 * c.tier, 0, 2 * Math.PI);
+          ctx.fillStyle = c.tier >= 3 ? "#ffe8a2" : "#f49d52";
+          ctx.fill();
+          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = "#081420";
+          ctx.stroke();
+        }
       }
     }
     const point = this.sites[this.selected];

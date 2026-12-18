@@ -15,6 +15,9 @@ export const labels = {
   ocean_current: "Ocean currents",
   vertical_wind: "3-cell vertical air",
   discharge: "River discharge",
+  biome: "Biomes",
+  civ: "Civilizations",
+  artifacts: "Artifact potential",
   plate: "Plate identity",
   rate: "Plate speed",
   chemistry: "Element abundance",
@@ -101,6 +104,20 @@ const diverging = [
   "#e06d53",
   "#9e2420",
 ];
+const BIOME_PALETTE = [
+  "#e6f5ff",
+  "#92a286",
+  "#38624c",
+  "#2a7648",
+  "#529252",
+  "#a8b262",
+  "#929854",
+  "#d8ba7a",
+  "#b6ae4e",
+  "#207e3a",
+  "#2e94b2",
+  "#124276",
+];
 export function values(
   run: Run,
   frame: Parcel[],
@@ -126,14 +143,35 @@ export function values(
       "ocean_current",
       "vertical_wind",
       "discharge",
+      "biome",
+      "civ",
+      "artifacts",
     ].includes(o.field)
       ? run.surface()
+      : undefined;
+  const eras =
+    surf && ["biome", "civ", "artifacts"].includes(o.field)
+      ? run.eras()
       : undefined;
   const data = frame.map((p, i) => {
     const stack = p[o.stack];
     switch (o.field) {
       case "plate":
         return p.plate;
+      case "biome":
+        return eras ? eras.biomeIds[i] : NaN;
+      case "civ":
+        return eras
+          ? eras.ownerFaction[i] >= 0
+            ? eras.ownerFaction[i]
+            : surf!.cells[i].waterDepthMeters > 0
+              ? -2
+              : -1
+          : NaN;
+      case "artifacts":
+        return eras && surf!.cells[i].waterDepthMeters === 0
+          ? eras.artifactDensity[i]
+          : NaN;
       case "thickness":
         return p.crust.reduce((v, l) => v + thickness(l, areas[i]), 0);
       case "elevation":
@@ -193,6 +231,9 @@ export function values(
     ocean_current: "m/s",
     vertical_wind: "mm/s",
     discharge: "m³/s",
+    biome: "biome",
+    civ: "polity",
+    artifacts: "idx",
     chemistry: "ppm",
     layers: "layers",
     inventory: "kg",
@@ -227,6 +268,12 @@ export function values(
     if (!Number.isFinite(v)) return "#444658";
     if (o.field === "plate")
       return plates[v] ?? "hsl(" + v * 137.508 + " 46% 59%)";
+    if (o.field === "biome") return BIOME_PALETTE[v] ?? "#444658";
+    if (o.field === "civ") {
+      if (v === -2) return "#12344d";
+      if (v === -1) return "#2f3d47";
+      return plates[v] ?? "hsl(" + v * 137.508 + " 46% 59%)";
+    }
     const scaled =
       o.field === "discharge"
         ? (Math.log10(Math.max(1, v)) - Math.log10(Math.max(1, min))) /

@@ -188,10 +188,17 @@ export type LowPolyTriangle = {
   facies: DrillCoreInterval["facies"];
   deposit: DrillCoreInterval["deposit"];
   depositName: string;
+  biomeId: number;
+  soilDepthMeters: number;
   isWater: boolean;
   isIce: boolean;
   isOutcrop: boolean;
   isPlateBoundary: boolean;
+  isRiver: boolean;
+  isWaterfall: boolean;
+  isAlluvialFan: boolean;
+  isCoastalCliff: boolean;
+  isBeach: boolean;
 };
 export type LowPolyTerrainView = {
   cell: number;
@@ -200,8 +207,49 @@ export type LowPolyTerrainView = {
   maxElevationMeters: number;
   meanSlopeRadians: number;
   dominantRock: string;
+  riverCount: number;
+  coastalCount: number;
   vertices: LowPolyVertex[];
   triangles: LowPolyTriangle[];
+};
+export type PlanetaryErasView = {
+  biomeIds: Int32Array;
+  biomeNames: string[];
+  nppKgCM2Yr: Float64Array;
+  ownerFaction: Int32Array;
+  factionNames: string[];
+  settlements: {
+    id: number;
+    cell: number;
+    factionId: number;
+    tier: number;
+    site: [number, number];
+  }[];
+  roads: { a: [number, number]; b: [number, number] }[];
+  artifactDensity: Float64Array;
+  settledLandFraction: number;
+  distinctBiomes: number;
+  monthsSimulated: number;
+  isBoundedStable: boolean;
+  maxYearDriftC: number;
+  meanEconBalance: number;
+};
+export type SubsurfaceVolumeView = {
+  cell: number;
+  caveChamberCount: number;
+  oreBodyCount: number;
+  vertices: {
+    eastMeters: number;
+    northMeters: number;
+    elevationMeters: number;
+  }[];
+  triangles: {
+    v0: number;
+    v1: number;
+    v2: number;
+    normal: Vec;
+    isCave: boolean;
+  }[];
 };
 export type PlanetarySurfaceView = {
   timeMyr: number;
@@ -365,6 +413,7 @@ export class Run {
   activity: Movement[][];
   byStep: Movement[][];
   private cachedSurface?: PlanetarySurfaceView;
+  private cachedEras?: PlanetaryErasView;
   constructor(data: Snapshot) {
     valid(
       data?.format === "derivia.crust.v2" ||
@@ -1608,6 +1657,217 @@ export class Run {
     };
     return this.cachedSurface;
   }
+  eras(): PlanetaryErasView {
+    if (this.cachedEras) return this.cachedEras;
+    const mesh = this.data.mesh;
+    if (!mesh?.overlaps)
+      throw Error("Missing fixed mesh for multi-era summary.");
+    const surf = this.surface();
+    const n = surf.cells.length;
+    const radiusM = this.data.configuration.radius_km * 1000;
+    const adj: number[][] = Array.from({ length: n }, () => []);
+    for (const [a, b] of mesh.edges) {
+      adj[a].push(b);
+      adj[b].push(a);
+    }
+
+    const biomeIds = new Int32Array(n);
+    const biomeNames: string[] = new Array(n);
+    const nppKgCM2Yr = new Float64Array(n);
+    const hab = new Float64Array(n);
+    const mineral = new Float64Array(n);
+    const distinct = new Set<number>();
+    const fixedParcels = this.fixedFrame();
+
+    for (let i = 0; i < n; i++) {
+      const c = surf.cells[i];
+      const bId = classifyBiomeId(
+        c.temperatureC,
+        c.precipitationMetersYr,
+        c.elevationMeters,
+      );
+      biomeIds[i] = bId;
+      biomeNames[i] = BIOME_NAMES[bId];
+      distinct.add(bId);
+      if (c.waterDepthMeters > 0) {
+        nppKgCM2Yr[i] =
+          c.waterDepthMeters < 200 && c.temperatureC > 18 ? 0.35 : 0.12;
+      } else {
+        const nppT = 1.5 / (1 + Math.exp(1.315 - 0.119 * c.temperatureC));
+        const nppP = 1.5 * (1 - Math.exp(-0.664 * c.precipitationMetersYr));
+        nppKgCM2Yr[i] = bId === 0 ? 0 : Math.min(nppT, nppP);
+      }
+
+      if (
+        c.waterDepthMeters === 0 &&
+        c.iceThicknessMeters <= 5 &&
+        c.elevationMeters <= 3600 &&
+        bId !== 0
+      ) {
+        const tOpt = Math.exp(-0.5 * ((c.temperatureC - 15) / 11) ** 2);
+        const pOpt = Math.max(
+          0.08,
+          Math.min(1.3, c.precipitationMetersYr / 0.85),
+        );
+        const pScore = pOpt > 1 ? Math.max(0.55, 1.35 - 0.25 * pOpt) : pOpt;
+        const elevPen = Math.max(
+          0.05,
+          Math.min(1, 1 - Math.max(0, c.elevationMeters - 400) / 3400),
+        );
+        const riv = Math.min(0.35, 0.06 * Math.log10(1 + c.dischargeM3S));
+        hab[i] = Math.min(1, 0.75 * tOpt * pScore * elevPen + riv);
+      }
+      const diffCount = fixedParcels[i].crust.filter(
+        (l) => l.elements_kg,
+      ).length;
+      mineral[i] = Math.min(
+        1,
+        0.25 + 0.12 * diffCount + 0.1 * (1 - c.oceanFraction),
+      );
+    }
+
+    const ownerFaction = new Int32Array(n).fill(-1);
+    const ranked = Array.from({ length: n }, (_, i) => i)
+      .filter((i) => hab[i] > 0.25)
+      .sort((a, b) => hab[b] - hab[a]);
+    const capitals: number[] = [];
+    const factionNames: string[] = [];
+    const settlements: PlanetaryErasView["settlements"] = [];
+    const roads: PlanetaryErasView["roads"] = [];
+    for (const c of ranked) {
+      if (capitals.length >= 5) break;
+      if (
+        capitals.some((cap) => dot(mesh.centers[c], mesh.centers[cap]) > 0.65)
+      )
+        continue;
+      const fId = capitals.length;
+      capitals.push(c);
+      factionNames.push(`Polity ${fId + 1}`);
+      ownerFaction[c] = fId;
+      settlements.push({
+        id: settlements.length,
+        cell: c,
+        factionId: fId,
+        tier: 2,
+        site: coordinates(mesh.centers[c]),
+      });
+    }
+    if (capitals.length === 0 && ranked.length > 0) {
+      ownerFaction[ranked[0]] = 0;
+      factionNames.push("Polity 1");
+      settlements.push({
+        id: 0,
+        cell: ranked[0],
+        factionId: 0,
+        tier: 2,
+        site: coordinates(mesh.centers[ranked[0]]),
+      });
+    }
+
+    let totalLand = 0,
+      settledArea = 0;
+    for (let i = 0; i < n; i++) {
+      if (surf.cells[i].waterDepthMeters === 0) {
+        totalLand += this.areas[i];
+        if (ownerFaction[i] >= 0) settledArea += this.areas[i];
+      }
+    }
+    const maxSettled = 0.72;
+    const artifactDensity = new Float64Array(n);
+    const seed = this.data.configuration.seed;
+    for (let stepIdx = 0; stepIdx < 24; stepIdx++) {
+      const curCount = settlements.length;
+      for (let sIdx = 0; sIdx < curCount; sIdx++) {
+        const src = settlements[sIdx];
+        if (totalLand > 0 && settledArea / totalLand >= maxSettled) break;
+        let bestNb = -1,
+          bestH = 0.28;
+        for (const nb of adj[src.cell]) {
+          if (ownerFaction[nb] < 0 && hab[nb] > bestH) {
+            bestH = hab[nb];
+            bestNb = nb;
+          }
+        }
+        if (
+          bestNb >= 0 &&
+          terrainHash01(seed, src.factionId, bestNb, stepIdx, 9) < 0.45 * bestH
+        ) {
+          ownerFaction[bestNb] = src.factionId;
+          settledArea += this.areas[bestNb];
+          const tier = stepIdx > 18 ? 4 : stepIdx > 10 ? 3 : 2;
+          settlements.push({
+            id: settlements.length,
+            cell: bestNb,
+            factionId: src.factionId,
+            tier,
+            site: coordinates(mesh.centers[bestNb]),
+          });
+          roads.push({
+            a: coordinates(mesh.centers[src.cell]),
+            b: coordinates(mesh.centers[bestNb]),
+          });
+        }
+      }
+      for (const s of settlements) {
+        const c = surf.cells[s.cell];
+        const pres = Math.max(
+          0.1,
+          Math.min(1, 0.75 * Math.min(1, 1.2 - 0.35 * c.precipitationMetersYr)),
+        );
+        artifactDensity[s.cell] += 0.08 * s.tier * pres;
+      }
+    }
+
+    const tempArr = new Float64Array(n);
+    for (let i = 0; i < n; i++) tempArr[i] = surf.cells[i].temperatureC;
+    let y9Sum = 0,
+      y10Sum = 0,
+      econSum = 0;
+    const lat = mesh.centers.map((c) =>
+      Math.asin(Math.max(-1, Math.min(1, c[2]))),
+    );
+    for (let m = 0; m < 120; m++) {
+      const decl = 0.4091 * Math.sin((2 * Math.PI * (m % 12)) / 12);
+      let meanT = 0,
+        supply = 0,
+        demand = 0;
+      for (let i = 0; i < n; i++) {
+        const isOcean = surf.cells[i].waterDepthMeters > 0;
+        const shift =
+          14 * Math.sin(lat[i]) * Math.sin(decl) * (isOcean ? 0.35 : 0.9);
+        tempArr[i] +=
+          (isOcean ? 0.14 : 0.42) *
+          (surf.cells[i].temperatureC + shift - tempArr[i]);
+        meanT += this.areas[i] * tempArr[i];
+        if (!isOcean && ownerFaction[i] >= 0) {
+          supply += nppKgCM2Yr[i] * 1.4 + 0.15 * mineral[i];
+          demand += 0.38;
+        }
+      }
+      meanT /= 4 * Math.PI * radiusM * radiusM;
+      econSum += supply / Math.max(1, demand);
+      if (m >= 96 && m < 108) y9Sum += meanT;
+      else if (m >= 108) y10Sum += meanT;
+    }
+    const maxYearDriftC = Math.abs(y10Sum / 12 - y9Sum / 12);
+    this.cachedEras = {
+      biomeIds,
+      biomeNames,
+      nppKgCM2Yr,
+      ownerFaction,
+      factionNames,
+      settlements,
+      roads,
+      artifactDensity,
+      settledLandFraction: totalLand > 0 ? settledArea / totalLand : 0,
+      distinctBiomes: distinct.size,
+      monthsSimulated: 120,
+      isBoundedStable: Number.isFinite(maxYearDriftC) && maxYearDriftC < 0.75,
+      maxYearDriftC,
+      meanEconBalance: econSum / 120,
+    };
+    return this.cachedEras;
+  }
   /// Reconstruct a layer from its surviving mass plus every withdrawal after the requested time.
   frame(step: number): Parcel[] {
     const { steps, step_myr, rings } = this.data.configuration;
@@ -2508,6 +2768,43 @@ const LITHOLOGY_ROUGHNESS: Record<DrillCoreInterval["lithology"], number> = {
   HydrothermalVeinRock: 1.1,
 };
 
+export const BIOME_NAMES = [
+  "Glacial Ice Sheet",
+  "Alpine & Polar Tundra",
+  "Boreal Taiga",
+  "Temperate Rainforest",
+  "Temperate Forest",
+  "Temperate Steppe",
+  "Mediterranean Scrub",
+  "Subtropical Desert",
+  "Tropical Savanna",
+  "Tropical Rainforest",
+  "Coastal Shelf",
+  "Deep Ocean",
+];
+
+export function classifyBiomeId(
+  tempC: number,
+  precipMYr: number,
+  elevM: number,
+  slopeRad = 0,
+): number {
+  if (elevM < -200) return 11;
+  if (elevM < 0) return 10;
+  if (tempC < -2 || (elevM > 4200 && tempC < 2)) return 0;
+  if (tempC < 3.5 || slopeRad > 0.65) return 1;
+  if (tempC < 8.5) return precipMYr >= 0.32 ? 2 : 5;
+  if (tempC < 19) {
+    if (precipMYr >= 1.55) return 3;
+    if (precipMYr >= 0.72) return 4;
+    if (tempC >= 12 && precipMYr >= 0.35) return 6;
+    return precipMYr >= 0.25 ? 5 : 7;
+  }
+  if (precipMYr >= 1.55) return 9;
+  if (precipMYr >= 0.42) return 8;
+  return 7;
+}
+
 export function buildLowPolyTerrain(
   run: Run,
   cell: number,
@@ -2655,7 +2952,89 @@ export function buildLowPolyTerrain(
 
   const triangles: LowPolyTriangle[] = [];
   const rockCounts = new Map<string, number>();
-  let slopeSum = 0;
+  let slopeSum = 0,
+    riverCount = 0,
+    coastalCount = 0;
+
+  const nVerts = vertices.length;
+  const downV = new Int32Array(nVerts).fill(-1);
+  const slopeV = new Float64Array(nVerts);
+  const drainArea = new Float64Array(nVerts).fill(stepE * stepN);
+  const dischargeV = new Float64Array(nVerts);
+  const shoreV = new Uint8Array(nVerts);
+  const cellPrecip = surface.cells[cell].precipitationMetersYr;
+  const cellTemp = surface.cells[cell].temperatureC;
+
+  for (let iy = 0; iy <= R; iy++) {
+    for (let ix = 0; ix <= R; ix++) {
+      const idx = iy * stride + ix;
+      const v = vertices[idx];
+      if (v.elevationMeters < 0) continue;
+      let bestS = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nxIdx = ix + dx,
+            nyIdx = iy + dy;
+          if (nxIdx < 0 || nxIdx > R || nyIdx < 0 || nyIdx > R) continue;
+          const nb = nyIdx * stride + nxIdx;
+          if (vertices[nb].elevationMeters < 0) shoreV[idx] = 1;
+          const dist = Math.hypot(
+            vertices[nb].eastMeters - v.eastMeters,
+            vertices[nb].northMeters - v.northMeters,
+          );
+          if (!(dist > 0)) continue;
+          const s = (v.elevationMeters - vertices[nb].elevationMeters) / dist;
+          if (s > bestS) {
+            bestS = s;
+            downV[idx] = nb;
+          }
+        }
+      }
+      slopeV[idx] = bestS;
+    }
+  }
+  const vOrder = Array.from({ length: nVerts }, (_, i) => i).sort(
+    (a, b) => vertices[b].elevationMeters - vertices[a].elevationMeters,
+  );
+  for (const idx of vOrder) {
+    if (downV[idx] >= 0) drainArea[downV[idx]] += drainArea[idx];
+    dischargeV[idx] = (drainArea[idx] * cellPrecip) / 31557600;
+  }
+  const maxQ = dischargeV.reduce((a, b) => Math.max(a, b), 0);
+  const riverThresh = 0.14 * maxQ;
+  const riverV = new Uint8Array(nVerts),
+    waterfallV = new Uint8Array(nVerts),
+    fanV = new Uint8Array(nVerts);
+  for (let idx = 0; idx < nVerts; idx++) {
+    if (
+      vertices[idx].elevationMeters >= 0 &&
+      dischargeV[idx] > riverThresh &&
+      riverThresh > 0
+    ) {
+      riverV[idx] = 1;
+      if (slopeV[idx] > 0.08) waterfallV[idx] = 1;
+      if (!vertices[idx].boundary && cellPrecip > 0.05) {
+        const incise = Math.min(
+          35,
+          8 * Math.sqrt(dischargeV[idx] / Math.max(1, riverThresh)),
+        );
+        vertices[idx].elevationMeters = Math.max(
+          0.5,
+          vertices[idx].elevationMeters - incise,
+        );
+      }
+      if (downV[idx] >= 0 && slopeV[idx] > 0.05 && slopeV[downV[idx]] < 0.015)
+        fanV[downV[idx]] = 1;
+    }
+  }
+  minZ = Infinity;
+  maxZ = -Infinity;
+  for (const v of vertices) {
+    minZ = Math.min(minZ, v.elevationMeters);
+    maxZ = Math.max(maxZ, v.elevationMeters);
+  }
+
   const pushTri = (a: number, b: number, c: number) => {
     const p0 = vertices[a],
       p1 = vertices[b],
@@ -2699,6 +3078,47 @@ export function buildLowPolyTerrain(
     rockCounts.set(tg.rockName, (rockCounts.get(tg.rockName) ?? 0) + 1);
     const isWater = cz < 0;
     const isIce = !isWater && iceThick > 1;
+    const isRiver =
+      !isWater && !isIce && Boolean(riverV[a] || riverV[b] || riverV[c]);
+    const isWaterfall =
+      isRiver &&
+      (Boolean(waterfallV[a] || waterfallV[b] || waterfallV[c]) ||
+        slopeRadians > 0.14);
+    const isAlluvialFan =
+      !isWater && !isIce && Boolean(fanV[a] || fanV[b] || fanV[c]);
+    const nearCoast =
+      !isWater && !isIce && Boolean(shoreV[a] || shoreV[b] || shoreV[c]);
+    const isCoastalCliff =
+      nearCoast &&
+      (slopeRadians > 0.08 || tg.lithology !== "SedimentaryFelsic");
+    const isBeach = nearCoast && !isCoastalCliff;
+    if (isRiver) riverCount++;
+    if (isCoastalCliff || isBeach) coastalCount++;
+    const biomeId = isIce
+      ? 0
+      : classifyBiomeId(
+          cellTemp - 0.0065 * Math.max(0, cz),
+          cellPrecip,
+          cz,
+          slopeRadians,
+        );
+    const baseSoil =
+      biomeId === 9 || biomeId === 3
+        ? 1.8
+        : biomeId === 4 || biomeId === 5
+          ? 1.2
+          : 0.35;
+    const soilDepthMeters =
+      isWater || isIce
+        ? 0.05
+        : Math.max(
+            0.05,
+            Math.min(
+              3.5,
+              baseSoil * (1 - Math.min(0.85, slopeRadians * 1.4)) +
+                (isAlluvialFan ? 0.8 : 0),
+            ),
+          );
     triangles.push({
       v0: a,
       v1: i1,
@@ -2710,10 +3130,17 @@ export function buildLowPolyTerrain(
       facies: tg.facies,
       deposit: tg.deposit,
       depositName: tg.depositName,
+      biomeId,
+      soilDepthMeters,
       isWater,
       isIce,
       isOutcrop: tg.isOutcrop && !isWater && !isIce,
       isPlateBoundary: tg.plateBoundary,
+      isRiver,
+      isWaterfall,
+      isAlluvialFan,
+      isCoastalCliff,
+      isBeach,
     });
   };
   for (let iy = 0; iy < R; iy++) {
@@ -2746,9 +3173,161 @@ export function buildLowPolyTerrain(
     maxElevationMeters: maxZ,
     meanSlopeRadians: triangles.length ? slopeSum / triangles.length : 0,
     dominantRock,
+    riverCount,
+    coastalCount,
     vertices,
     triangles,
   };
+}
+
+export function buildSubsurfacePreview(
+  run: Run,
+  cell: number,
+): SubsurfaceVolumeView {
+  const chunk = run.subdivideCell(cell, 4);
+  const surfTemp = run.surface().cells[cell]?.temperatureC ?? 15;
+  const vertices: SubsurfaceVolumeView["vertices"] = [];
+  const triangles: SubsurfaceVolumeView["triangles"] = [];
+  let caveChamberCount = 0,
+    oreBodyCount = 0;
+
+  const appendBox = (
+    cx: number,
+    cy: number,
+    cz: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    isCave: boolean,
+  ) => {
+    const base = vertices.length;
+    const corners: [number, number, number][] = [
+      [cx - hx, cy - hy, cz - hz],
+      [cx + hx, cy - hy, cz - hz],
+      [cx + hx, cy + hy, cz - hz],
+      [cx - hx, cy + hy, cz - hz],
+      [cx - hx, cy - hy, cz + hz],
+      [cx + hx, cy - hy, cz + hz],
+      [cx + hx, cy + hy, cz + hz],
+      [cx - hx, cy + hy, cz + hz],
+    ];
+    for (const [x, y, z] of corners)
+      vertices.push({ eastMeters: x, northMeters: y, elevationMeters: z });
+    const tris = [
+      [0, 2, 1],
+      [0, 3, 2],
+      [4, 5, 6],
+      [4, 6, 7],
+      [0, 1, 5],
+      [0, 5, 4],
+      [1, 2, 6],
+      [1, 6, 5],
+      [2, 3, 7],
+      [2, 7, 6],
+      [3, 0, 4],
+      [3, 4, 7],
+    ];
+    for (const [a, b, c] of tris) {
+      const p0 = vertices[base + a],
+        p1 = vertices[base + b],
+        p2 = vertices[base + c];
+      const n = normalize(
+        cross(
+          [
+            p1.eastMeters - p0.eastMeters,
+            p1.northMeters - p0.northMeters,
+            p1.elevationMeters - p0.elevationMeters,
+          ],
+          [
+            p2.eastMeters - p0.eastMeters,
+            p2.northMeters - p0.northMeters,
+            p2.elevationMeters - p0.elevationMeters,
+          ],
+        ),
+      );
+      triangles.push({
+        v0: base + a,
+        v1: base + b,
+        v2: base + c,
+        normal: n,
+        isCave,
+      });
+    }
+  };
+
+  chunk.subcells.forEach((sub, q) => {
+    const w = Math.sqrt(Math.max(1, sub.areaM2));
+    if (sub.plateBoundary || q % 5 === 0) {
+      const zCave = sub.surfaceKm * 1000 - Math.max(40, 80 * sub.thicknessKm);
+      appendBox(
+        sub.eastKm * 1000,
+        sub.northKm * 1000,
+        zCave,
+        0.16 * w,
+        0.12 * w,
+        65,
+        true,
+      );
+      caveChamberCount++;
+    }
+    const core = sampleDrillCore(sub, surfTemp, run);
+    core.forEach((iv) => {
+      if (
+        iv.deposit !== "UnenrichedHost" ||
+        iv.lithology === "HydrothermalVeinRock" ||
+        iv.lithology === "Granitic"
+      ) {
+        const zMid =
+          sub.surfaceKm * 1000 -
+          0.5 * (iv.topDepthMeters + iv.bottomDepthMeters);
+        const hz = Math.max(
+          20,
+          Math.min(400, 0.35 * (iv.bottomDepthMeters - iv.topDepthMeters)),
+        );
+        appendBox(
+          sub.eastKm * 1000,
+          sub.northKm * 1000,
+          zMid,
+          0.25 * w,
+          iv.lithology === "HydrothermalVeinRock" ? 0.08 * w : 0.2 * w,
+          hz,
+          false,
+        );
+        oreBodyCount++;
+      }
+    });
+  });
+
+  return { cell, caveChamberCount, oreBodyCount, vertices, triangles };
+}
+
+export function exportSubsurfaceOBJ(vol: SubsurfaceVolumeView) {
+  const lines = [
+    `# Derivia 3D Subsurface Caves & Ore Bodies (cell ${vol.cell})`,
+  ];
+  for (const v of vol.vertices)
+    lines.push(`v ${v.eastMeters} ${v.northMeters} ${v.elevationMeters}`);
+  for (const tri of vol.triangles)
+    lines.push(`vn ${tri.normal[0]} ${tri.normal[1]} ${tri.normal[2]}`);
+  lines.push("g karst_caves");
+  vol.triangles.forEach((tri, i) => {
+    if (tri.isCave) {
+      const nIdx = i + 1;
+      lines.push(
+        `f ${tri.v0 + 1}//${nIdx} ${tri.v1 + 1}//${nIdx} ${tri.v2 + 1}//${nIdx}`,
+      );
+    }
+  });
+  lines.push("g ore_bodies");
+  vol.triangles.forEach((tri, i) => {
+    if (!tri.isCave) {
+      const nIdx = i + 1;
+      lines.push(
+        `f ${tri.v0 + 1}//${nIdx} ${tri.v1 + 1}//${nIdx} ${tri.v2 + 1}//${nIdx}`,
+      );
+    }
+  });
+  return lines.join("\n") + "\n";
 }
 
 export function exportLowPolyOBJ(terrain: LowPolyTerrainView) {

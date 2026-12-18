@@ -1,6 +1,21 @@
 import type { LowPolyTerrainView, LowPolyTriangle, Vec } from "./model.ts";
 
-export type TerrainColorMode = "elevation" | "lithology" | "ore";
+export type TerrainColorMode = "elevation" | "lithology" | "ore" | "biome";
+
+const BIOME_COLORS: [number, number, number][] = [
+  [230, 245, 255],
+  [146, 162, 134],
+  [56, 98, 76],
+  [42, 118, 72],
+  [82, 146, 82],
+  [168, 178, 98],
+  [146, 152, 84],
+  [216, 186, 122],
+  [182, 174, 78],
+  [32, 126, 58],
+  [46, 148, 178],
+  [18, 66, 118],
+];
 
 const LITHOLOGY_COLORS: Record<string, [number, number, number]> = {
   SedimentaryFelsic: [214, 190, 126],
@@ -88,6 +103,16 @@ function triangleBaseColor(
         ]
       : [88, 98, 108];
   }
+  if (mode === "biome") {
+    if (tri.isWaterfall) return [214, 245, 255];
+    if (tri.isRiver) return [76, 168, 232];
+    if (tri.isBeach) return [232, 216, 156];
+    if (tri.isCoastalCliff) return [139, 122, 107];
+    if (tri.isAlluvialFan) return [158, 184, 120];
+    return BIOME_COLORS[tri.biomeId] ?? [120, 140, 110];
+  }
+  if (tri.isWaterfall) return [205, 240, 255];
+  if (tri.isRiver) return [64, 148, 212];
   return elevationColor(cz, minZ, maxZ, tri.isWater, tri.isIce);
 }
 

@@ -43,7 +43,11 @@ try {
     await page.click('[data-field="temp_anomaly"]');
     await page.click('[data-field="ocean_current"]');
     await page.click('[data-field="vertical_wind"]');
+    await page.click('[data-field="biome"]');
+    await page.click('[data-field="civ"]');
+    await page.click('[data-field="artifacts"]');
     await page.check("#vectors");
+    await page.check("#roads");
     await page.click('[data-field="thickness"]');
     assert.match(await page.innerText("#panel"), /Parcel #/);
     await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });
@@ -60,8 +64,10 @@ try {
     await page.screenshot({ path: resolve(dir, "Atlas-local.png") });
     await page.click('[data-tab="terrain"]');
     await page.locator("#terrainCanvas").waitFor();
+    await page.selectOption("#terrainColor", "biome");
     await page.selectOption("#terrainColor", "lithology");
     await page.locator("#exportObj").waitFor();
+    await page.locator("#exportSubsurfaceObj").waitFor();
     await page.screenshot({ path: resolve(dir, "Atlas-terrain.png") });
     await page.click('[data-tab="local"]');
     await page.locator("[data-origin]").first().click();

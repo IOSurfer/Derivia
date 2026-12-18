@@ -14,8 +14,10 @@ import { geoVoronoi } from "d3-geo-voronoi";
 import {
   Run,
   buildLowPolyTerrain,
+  buildSubsurfacePreview,
   evolveLocalLandscape,
   exportLowPolyOBJ,
+  exportSubsurfaceOBJ,
   sampleDrillCore,
   stacks,
   coordinates,
@@ -331,5 +333,18 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   const obj = exportLowPolyOBJ(terrain);
   assert.ok(
     obj.includes("\nv ") && obj.includes("\nvn ") && obj.includes("\nf "),
+  );
+
+  const eras = run.eras();
+  assert.ok(eras.distinctBiomes >= 3);
+  assert.ok(eras.settledLandFraction > 0.05 && eras.settledLandFraction < 0.85);
+  assert.ok(eras.isBoundedStable);
+  assert.equal(eras.monthsSimulated, 120);
+
+  const subVol = buildSubsurfacePreview(run, 0);
+  assert.ok(subVol.caveChamberCount > 0 || subVol.oreBodyCount > 0);
+  const subObj = exportSubsurfaceOBJ(subVol);
+  assert.ok(
+    subObj.includes("g karst_caves") && subObj.includes("g ore_bodies"),
   );
 });

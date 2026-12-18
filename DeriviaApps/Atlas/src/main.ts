@@ -1,8 +1,10 @@
 import {
   Run,
   buildLowPolyTerrain,
+  buildSubsurfacePreview,
   evolveLocalLandscape,
   exportLowPolyOBJ,
+  exportSubsurfaceOBJ,
   sampleDrillCore,
   stacks,
   coordinates,
@@ -39,6 +41,9 @@ const surfaceFields = [
   "ocean_current",
   "vertical_wind",
   "discharge",
+  "biome",
+  "civ",
+  "artifacts",
 ];
 const coord = (p: Parcel) => {
   const [lon, lat] = coordinates(p.normal);
@@ -164,6 +169,8 @@ function inspect() {
     const row = run.data.mesh!.overlaps![id];
     const source = mapSource(id);
     const cellSurf = run.surface().cells[id];
+    const eras = run.eras();
+    const owner = eras.ownerFaction[id];
     $("summary").insertAdjacentHTML(
       "beforeend",
       stats({
@@ -181,6 +188,11 @@ function inspect() {
           " °C · " +
           pretty(cellSurf.precipitationMetersYr) +
           " m/yr",
+        Biome: eras.biomeNames[id],
+        "Civilization & rel.":
+          (owner >= 0 ? eras.factionNames[owner] : "Unsettled") +
+          " · Art. " +
+          pretty(eras.artifactDensity[id]),
         "Thermal anomaly":
           (cellSurf.temperatureAnomalyC >= 0 ? "+" : "") +
           pretty(cellSurf.temperatureAnomalyC) +
@@ -548,6 +560,7 @@ function inspect() {
     };
   } else if (tab === "terrain" && fixed) {
     const terrain = buildLowPolyTerrain(run, id, 16, evolveLocal);
+    const subsurface = buildSubsurfacePreview(run, id);
     const exagLabel = terrainExag + "×";
     panel.innerHTML =
       "<h3>Hierarchical Low-Poly Terrain</h3>" +
@@ -559,6 +572,9 @@ function inspect() {
       '<option value="elevation"' +
       (terrainMode === "elevation" ? " selected" : "") +
       ">Elevation &amp; ice</option>" +
+      '<option value="biome"' +
+      (terrainMode === "biome" ? " selected" : "") +
+      ">Biomes &amp; coast</option>" +
       '<option value="lithology"' +
       (terrainMode === "lithology" ? " selected" : "") +
       ">Rock lithology</option>" +
@@ -583,8 +599,16 @@ function inspect() {
           " – " +
           pretty(terrain.maxElevationMeters) +
           " m",
+        "Fluvial / coast":
+          terrain.riverCount + " rivers · " + terrain.coastalCount + " coast",
         "Mean slope": pretty((terrain.meanSlopeRadians * 180) / Math.PI) + "°",
-      });
+      }) +
+      "<h3>Subsurface Caves &amp; Ore</h3>" +
+      stats({
+        "Karst chambers": String(subsurface.caveChamberCount),
+        "Ore / vein bodies": String(subsurface.oreBodyCount),
+      }) +
+      '<button id="exportSubsurfaceObj" type="button">Export Caves &amp; Ore OBJ</button>';
     const view3d = new LowPolyView($<HTMLCanvasElement>("terrainCanvas"));
     view3d.setData(terrain, terrainMode, terrainExag);
     $<HTMLInputElement>("localEvolve").onchange = () => {
@@ -609,6 +633,17 @@ function inspect() {
       const a = document.createElement("a");
       a.href = url;
       a.download = "cell-" + id + "-terrain.obj";
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+    $("exportSubsurfaceObj").onclick = () => {
+      const blob = new Blob([exportSubsurfaceOBJ(subsurface)], {
+        type: "text/plain",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cell-" + id + "-subsurface.obj";
       a.click();
       URL.revokeObjectURL(url);
     };
@@ -706,16 +741,20 @@ function paint() {
   $("legend").innerHTML =
     o.field === "plate"
       ? new Set(frame.map((p) => p.plate)).size + " plates · categorical"
-      : missing === frame.length
-        ? "No measured values in this reservoir"
-        : pretty(min) +
-          '<span class="ramp" style="background:linear-gradient(90deg,' +
-          palette.join(",") +
-          ')"></span>' +
-          pretty(max) +
-          " " +
-          unit +
-          (missing ? " · " + number(missing) + " unavailable" : "");
+      : o.field === "biome"
+        ? "12 Whittaker & marine biomes · categorical"
+        : o.field === "civ"
+          ? "Polities & settlements · pre-1930s frontier"
+          : missing === frame.length
+            ? "No measured values in this reservoir"
+            : pretty(min) +
+              '<span class="ramp" style="background:linear-gradient(90deg,' +
+              palette.join(",") +
+              ')"></span>' +
+              pretty(max) +
+              " " +
+              unit +
+              (missing ? " · " + number(missing) + " unavailable" : "");
   inspect();
 }
 function at(i: number, reuse = false) {
@@ -739,11 +778,18 @@ function at(i: number, reuse = false) {
     o.field = "thickness";
   if (!fixed && surfaceFields.includes(o.field)) o.field = "thickness";
   input("vectors").disabled = !fixed;
+  input("roads").disabled = !fixed;
   if (!fixed) {
     input("vectors").checked = map.showVectors = false;
     map.vectors = undefined;
+    input("roads").checked = map.showRoads = false;
+    map.roads = undefined;
+    map.cities = undefined;
   } else if (run.data.mesh) {
     const surf = run.surface();
+    const eras = run.eras();
+    map.roads = eras.roads;
+    map.cities = eras.settlements.map((s) => ({ site: s.site, tier: s.tier }));
     map.vectors = surf.cells.map((cell, cellIdx) => {
       const isOcean = cell.waterDepthMeters > 0;
       const v = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
@@ -833,6 +879,10 @@ function load(data: unknown) {
   input("vectors").disabled = !geometry?.overlaps;
   input("vectors").checked = map.showVectors = false;
   map.vectors = undefined;
+  input("roads").disabled = !geometry?.overlaps;
+  input("roads").checked = map.showRoads = false;
+  map.roads = undefined;
+  map.cities = undefined;
   document.querySelector(".badge")!.textContent = geometry
     ? "ICO L" + run.data.configuration.mesh_level
     : "V2";
@@ -945,6 +995,10 @@ $("vectors").onchange = () => {
   map.showVectors = input("vectors").checked;
   map.request();
 };
+$("roads").onchange = () => {
+  map.showRoads = input("roads").checked;
+  map.request();
+};
 $("globe").onclick = () => view(false);
 $("flat").onclick = () => view(true);
 $("plus").onclick = () => map.magnify(1.3);
@@ -1021,6 +1075,7 @@ $("details").onclick = () => {
   const surfStats = run.data.mesh?.overlaps
     ? (() => {
         const s = run.surface();
+        const e = run.eras();
         return (
           "<h3>Planetary surface</h3>" +
           stats({
@@ -1030,6 +1085,22 @@ $("details").onclick = () => {
             "Mean precip": pretty(s.meanPrecipitationMetersYr) + " m/yr",
             "Ocean volume": pretty(s.oceanVolumeM3) + " m³",
             "Land ice volume": pretty(s.iceVolumeM3) + " m³",
+          }) +
+          "<h3>Multi-Era &amp; Equilibrium</h3>" +
+          stats({
+            "Biomes active": String(e.distinctBiomes) + " / 12",
+            Polities: String(e.factionNames.length),
+            Settlements:
+              String(e.settlements.length) +
+              " (" +
+              pretty(e.settledLandFraction * 100) +
+              "% land)",
+            "Roads & links": String(e.roads.length),
+            "10-yr equilibrium": e.isBoundedStable
+              ? "Bounded stable"
+              : "Drifting",
+            "Year 9–10 drift": pretty(e.maxYearDriftC) + " °C",
+            "Econ supply/demand": pretty(e.meanEconBalance),
           })
         );
       })()
