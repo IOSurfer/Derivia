@@ -1,8 +1,10 @@
 import {
   Run,
+  evolveLocalLandscape,
   stacks,
   coordinates,
   sum,
+  type LocalLandscapeView,
   type Parcel,
   type Stack,
   type Movement,
@@ -50,7 +52,8 @@ function options(id: string, entries: string[]) {
     ...entries.map((v) => new Option(v || "All processes", v)),
   );
 }
-let fixed = false;
+let fixed = false,
+  evolveLocal = false;
 let run: Run,
   frame: Parcel[],
   layers: ReturnType<typeof values>,
@@ -207,7 +210,17 @@ function inspect() {
     });
     panel.insertAdjacentHTML("beforeend", cards);
   } else if (tab === "local" && fixed) {
-    const local = run.subdivideCell(id, 4);
+    const baseLocal = run.subdivideCell(id, 4);
+    const evolvedView: LocalLandscapeView | undefined = evolveLocal
+      ? evolveLocalLandscape(baseLocal, {
+          steps: 16,
+          dtMyr: 0.05,
+          diffusivityKm2Myr: 0.15,
+          streamPowerMyr: 0.3,
+          upliftMetersMyr: 150,
+        })
+      : undefined;
+    const local = evolvedView ? evolvedView.chunk : baseLocal;
     subcell = Math.min(subcell, Math.max(0, local.subcells.length - 1));
     const tileValues = values(
       run,
@@ -228,19 +241,116 @@ function inspect() {
       .join(" ");
     const boundaries = local.subcells.filter((s) => s.plateBoundary).length;
     const active = local.subcells[subcell];
+    const activeMetric = evolvedView?.metrics[subcell];
     const diffCount = active.strata.filter((s) => s.layer.elements_kg).length;
+
+    const slice = local.subcells
+      .map((s, q) => ({ s, q, m: evolvedView?.metrics[q] }))
+      .filter(({ s }) => s.northIndex === active.northIndex)
+      .sort((a, b) => a.s.eastIndex - b.s.eastIndex);
+    const colWidths = slice.map(({ s }) => Math.sqrt(s.areaM2) / 1000);
+    const colLefts = slice.map(({ s }, k) => s.eastKm - 0.5 * colWidths[k]);
+    const colRights = slice.map(({ s }, k) => s.eastKm + 0.5 * colWidths[k]);
+    const secMinX = Math.min(...colLefts),
+      secMaxX = Math.max(...colRights),
+      secSpanX = Math.max(secMaxX - secMinX, 1);
+    const secMinZ = Math.min(
+        ...slice.map(({ s, m }) =>
+          m ? m.baseElevationKm : s.surfaceKm - s.thicknessKm,
+        ),
+      ),
+      secMaxZ = Math.max(...slice.map(({ s }) => s.surfaceKm)),
+      secSpanZ = Math.max(secMaxZ - secMinZ, 1);
+    const mapX = (xKm: number) => 8 + ((xKm - secMinX) / secSpanX) * 264;
+    const mapY = (zKm: number) => 112 - ((zKm - secMinZ) / secSpanZ) * 100;
+    const layerColor = (st: (typeof active.strata)[number]) => {
+      if (st.layer.elements_kg) return "#e3c977";
+      const [ucc, lcc, nmorb] = st.layer.kg;
+      return ucc >= lcc && ucc >= nmorb
+        ? "#d69257"
+        : lcc >= nmorb
+          ? "#809dd9"
+          : "#278ba0";
+    };
+    const sectionSvg = slice
+      .map(({ s, q }, k) => {
+        const x = mapX(colLefts[k]);
+        const w = Math.max(2, mapX(colRights[k]) - x);
+        const topY = mapY(s.surfaceKm);
+        const bottomY = mapY(s.surfaceKm - s.thicknessKm);
+        const rects = s.strata
+          .map((st) => {
+            const zTop = s.surfaceKm - st.topDepthKm;
+            const zBot = s.surfaceKm - st.bottomDepthKm;
+            const y = mapY(zTop);
+            const h = Math.max(0.8, mapY(zBot) - y);
+            return (
+              '<rect x="' +
+              x.toFixed(2) +
+              '" y="' +
+              y.toFixed(2) +
+              '" width="' +
+              w.toFixed(2) +
+              '" height="' +
+              h.toFixed(2) +
+              '" fill="' +
+              layerColor(st) +
+              '"></rect>'
+            );
+          })
+          .join("");
+        const outline =
+          '<rect class="col-outline" x="' +
+          x.toFixed(2) +
+          '" y="' +
+          topY.toFixed(2) +
+          '" width="' +
+          w.toFixed(2) +
+          '" height="' +
+          Math.max(1, bottomY - topY).toFixed(2) +
+          '" fill="none" stroke="#08131c" stroke-width="0.8"></rect>';
+        return (
+          '<g data-subcell="' +
+          q +
+          '"' +
+          (q === subcell ? ' class="selected"' : "") +
+          ">" +
+          rects +
+          outline +
+          "</g>"
+        );
+      })
+      .join("");
+
     panel.innerHTML =
       "<h3>Local tangent grid · 4 × 4</h3>" +
-      stats({
-        Subcells: String(local.subcells.length),
-        "Surface relief":
-          pretty(local.minSurfaceKm) +
-          " – " +
-          pretty(local.maxSurfaceKm) +
-          " km",
-        "Boundary tiles": String(boundaries),
-        "Diff. in tile": String(diffCount),
-      }) +
+      '<label class="toggle"><input type="checkbox" id="localEvolve"' +
+      (evolveLocal ? " checked" : "") +
+      " /> Local relief &amp; outcrops</label>" +
+      stats(
+        evolvedView
+          ? {
+              Subcells: String(local.subcells.length),
+              "Surface relief":
+                pretty(local.minSurfaceKm) +
+                " – " +
+                pretty(local.maxSurfaceKm) +
+                " km",
+              "Transported mass":
+                pretty(evolvedView.totalTransportedKg) + " kg",
+              "Exposed outcrops": String(evolvedView.exposedOutcropCount),
+            }
+          : {
+              Subcells: String(local.subcells.length),
+              "Surface relief":
+                pretty(local.minSurfaceKm) +
+                " – " +
+                pretty(local.maxSurfaceKm) +
+                " km",
+              "Boundary tiles": String(boundaries),
+              "Diff. in tile": String(diffCount),
+            },
+      ) +
       '<svg class="local-map" viewBox="' +
       viewBox +
       '" aria-label="Subcell layout">' +
@@ -269,6 +379,16 @@ function inspect() {
         })
         .join("") +
       '</svg><small class="local-caption">N ↑ · E → · Dashed border marks plate contact</small>' +
+      "<h3>West–East section · Row " +
+      active.northIndex +
+      "</h3>" +
+      '<svg class="cross-section" viewBox="0 0 280 124" aria-label="West-East stratigraphic cross-section">' +
+      sectionSvg +
+      '</svg><small class="local-caption">W → E · ' +
+      pretty(secMinZ) +
+      " to " +
+      pretty(secMaxZ) +
+      " km · Gold = differentiated</small>" +
       "<h3>Tile (" +
       active.eastIndex +
       ", " +
@@ -282,13 +402,37 @@ function inspect() {
       " km " +
       (active.northKm < 0 ? "S" : "N") +
       "</h3>" +
-      stats({
-        "Dominant plate":
-          "Plate " + active.dominantPlate + " (#" + active.dominantParcel + ")",
-        Setting: active.plateBoundary ? "Plate contact" : "Plate interior",
-        "Surface elevation": pretty(active.surfaceKm) + " km",
-        "Crust thickness": pretty(active.thicknessKm) + " km",
-      });
+      stats(
+        activeMetric
+          ? {
+              "Dominant plate":
+                "Plate " +
+                active.dominantPlate +
+                " (#" +
+                active.dominantParcel +
+                ")",
+              "Thickness Δ":
+                (activeMetric.netThicknessChangeKm >= 0 ? "+" : "") +
+                pretty(activeMetric.netThicknessChangeKm * 1000) +
+                " m",
+              "Surface elevation": pretty(active.surfaceKm) + " km",
+              "Drainage area":
+                pretty(activeMetric.drainageAreaM2 / 1e6) + " km²",
+            }
+          : {
+              "Dominant plate":
+                "Plate " +
+                active.dominantPlate +
+                " (#" +
+                active.dominantParcel +
+                ")",
+              Setting: active.plateBoundary
+                ? "Plate contact"
+                : "Plate interior",
+              "Surface elevation": pretty(active.surfaceKm) + " km",
+              "Crust thickness": pretty(active.thicknessKm) + " km",
+            },
+      );
     const list = active.strata.slice().reverse();
     let cards = "";
     list.forEach((st, idx) => {
@@ -330,6 +474,10 @@ function inspect() {
         "</small></button>";
     });
     panel.insertAdjacentHTML("beforeend", cards);
+    $<HTMLInputElement>("localEvolve").onchange = () => {
+      evolveLocal = $<HTMLInputElement>("localEvolve").checked;
+      inspect();
+    };
   } else if (tab === "events") {
     const events = run.activity[id]
       .filter(
@@ -550,6 +698,7 @@ function load(data: unknown) {
   );
   id = map.selected = Math.max(0, candidate);
   subcell = 0;
+  evolveLocal = false;
   map.zoom = 1;
   map.focus(id);
   at(steps, true);

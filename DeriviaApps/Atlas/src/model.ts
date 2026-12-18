@@ -89,6 +89,30 @@ export type LocalCellView = {
   maxSurfaceKm: number;
   subcells: LocalSubcell[];
 };
+export type LocalLandscapeOptions = {
+  steps: number;
+  dtMyr: number;
+  diffusivityKm2Myr: number;
+  streamPowerMyr: number;
+  incisionCapMetersMyr: number;
+  upliftMetersMyr: number;
+  erodibility: Vec;
+};
+export type LocalSubcellMetric = {
+  baseElevationKm: number;
+  drainageAreaM2: number;
+  netElevationChangeKm: number;
+  netThicknessChangeKm: number;
+  downstreamIndex: number;
+  newlyExposedOutcrop: boolean;
+};
+export type LocalLandscapeView = {
+  chunk: LocalCellView;
+  metrics: LocalSubcellMetric[];
+  elapsedMyr: number;
+  totalTransportedKg: number;
+  exposedOutcropCount: number;
+};
 export const dot = (v: Vec, w: Vec) => v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
 export const sum = (v: Vec) => v[0] + v[1] + v[2];
 export function add(a: Vec, b: Vec): Vec {
@@ -805,4 +829,423 @@ export class Run {
       for (const r of stacks) p[r].sort((a, b) => a.origin - b.origin);
     return result;
   }
+}
+
+export function evolveLocalLandscape(
+  initial: LocalCellView,
+  options: Partial<LocalLandscapeOptions> = {},
+): LocalLandscapeView {
+  const cfg: LocalLandscapeOptions = {
+    steps: options.steps ?? 12,
+    dtMyr: options.dtMyr ?? 0.05,
+    diffusivityKm2Myr: options.diffusivityKm2Myr ?? 0.08,
+    streamPowerMyr: options.streamPowerMyr ?? 0.15,
+    incisionCapMetersMyr: options.incisionCapMetersMyr ?? 120,
+    upliftMetersMyr: options.upliftMetersMyr ?? 0,
+    erodibility: options.erodibility ?? [1.0, 0.55, 0.35],
+  };
+  valid(
+    Number.isInteger(cfg.steps) && cfg.steps >= 0 && cfg.steps <= 10000,
+    "Invalid local step count.",
+  );
+  valid(cfg.dtMyr > 0 && cfg.dtMyr <= 10, "Invalid local time step.");
+  const specificVolume: Vec = [1 / 2700, 1 / 2900, 1 / 3000];
+  const n = initial.subcells.length;
+  const res = initial.resolution;
+
+  const subcells: LocalSubcell[] = initial.subcells.map((s) => {
+    const strata: LocalStratum[] = s.strata.map((st) => ({
+      ...st,
+      layer: {
+        ...st.layer,
+        kg: [...st.layer.kg] as Vec,
+        elements_kg: st.layer.elements_kg
+          ? [...st.layer.elements_kg]
+          : undefined,
+      },
+    }));
+    const parcel: Parcel = {
+      ...s.parcel,
+      normal: [...s.parcel.normal] as Vec,
+      field_nT: [...s.parcel.field_nT] as Vec,
+      crust: strata.map((st) => st.layer),
+      mantle: s.parcel.mantle.map((l) => ({
+        ...l,
+        kg: [...l.kg] as Vec,
+        elements_kg: l.elements_kg ? [...l.elements_kg] : undefined,
+      })),
+      melt: s.parcel.melt.map((l) => ({
+        ...l,
+        kg: [...l.kg] as Vec,
+        elements_kg: l.elements_kg ? [...l.elements_kg] : undefined,
+      })),
+      fluid: s.parcel.fluid.map((l) => ({
+        ...l,
+        kg: [...l.kg] as Vec,
+        elements_kg: l.elements_kg ? [...l.elements_kg] : undefined,
+      })),
+    };
+    return {
+      ...s,
+      polygonKm: s.polygonKm.map(([x, y]) => [x, y]),
+      parcel,
+      strata,
+    };
+  });
+
+  const eastM = subcells.map((s) => s.eastKm * 1000);
+  const northM = subcells.map((s) => s.northKm * 1000);
+  const initialSurfaceM = subcells.map((s) => s.surfaceKm * 1000);
+  const initialThicknessM = subcells.map((s) => s.thicknessKm * 1000);
+  const initialTopOrigin = subcells.map(
+    (s) => s.strata.at(-1)?.layer.origin ?? 0,
+  );
+  const baseElevationM = subcells.map(
+    (s, q) => initialSurfaceM[q] - initialThicknessM[q],
+  );
+  const surfaceM = [...initialSurfaceM];
+  const thicknessM = [...initialThicknessM];
+
+  const grid = new Int32Array(res * res).fill(-1);
+  subcells.forEach((s, q) => {
+    grid[s.northIndex * res + s.eastIndex] = q;
+  });
+
+  const edges4: { a: number; b: number; dist: number; width: number }[] = [];
+  const neighbors8: { index: number; dist: number }[][] = Array.from(
+    { length: n },
+    () => [],
+  );
+  for (let q = 0; q < n; q++) {
+    const s = subcells[q];
+    for (let dn = -1; dn <= 1; dn++) {
+      for (let de = -1; de <= 1; de++) {
+        if (de === 0 && dn === 0) continue;
+        const ne = s.eastIndex + de,
+          nn = s.northIndex + dn;
+        if (ne < 0 || ne >= res || nn < 0 || nn >= res) continue;
+        const other = grid[nn * res + ne];
+        if (other < 0) continue;
+        const dist = Math.hypot(
+          eastM[q] - eastM[other],
+          northM[q] - northM[other],
+        );
+        if (!(dist > 0)) continue;
+        neighbors8[q].push({ index: other, dist });
+        if (Math.abs(de) + Math.abs(dn) === 1 && q < other) {
+          const width =
+            0.5 * (Math.sqrt(s.areaM2) + Math.sqrt(subcells[other].areaM2));
+          edges4.push({ a: q, b: other, dist, width });
+        }
+      }
+    }
+  }
+
+  const upliftRate = new Float64Array(n);
+  if (cfg.upliftMetersMyr > 0) {
+    const plates = new Set(subcells.map((s) => s.dominantPlate));
+    if (plates.size > 1) {
+      let highPlate = subcells[0].dominantPlate,
+        highest = -Infinity;
+      for (const s of subcells) {
+        if (
+          s.surfaceKm > highest ||
+          (s.surfaceKm === highest && s.dominantPlate < highPlate)
+        ) {
+          highest = s.surfaceKm;
+          highPlate = s.dominantPlate;
+        }
+      }
+      for (let q = 0; q < n; q++)
+        if (subcells[q].dominantPlate === highPlate)
+          upliftRate[q] = cfg.upliftMetersMyr;
+    } else {
+      const maxR = Math.max(
+        0,
+        ...subcells.map((s, q) => Math.hypot(eastM[q], northM[q])),
+      );
+      if (maxR > 0) {
+        for (let q = 0; q < n; q++) {
+          const r = Math.hypot(eastM[q], northM[q]);
+          upliftRate[q] =
+            cfg.upliftMetersMyr * Math.max(0, 1 - r / (maxR * 1.05));
+        }
+      }
+    }
+  }
+
+  const topProps = (q: number) => {
+    const top = subcells[q].strata.at(-1);
+    if (!top) return { density: 2700, erodibility: 0 };
+    const kg = top.layer.kg;
+    const mass = sum(kg);
+    if (!(mass > 0)) return { density: 2700, erodibility: 0 };
+    const vol = dot(kg, specificVolume);
+    return {
+      density: vol > 0 ? mass / vol : 2700,
+      erodibility: dot(kg, cfg.erodibility) / mass,
+    };
+  };
+
+  const computeDrainage = () => {
+    const drainage = new Float64Array(n);
+    const downstream = new Int32Array(n).fill(-1);
+    const slopeDist = new Float64Array(n);
+    const order = Array.from({ length: n }, (_, i) => i);
+    for (let q = 0; q < n; q++) {
+      drainage[q] = subcells[q].areaM2;
+      const h = surfaceM[q];
+      let bestSlope = 0,
+        bestSinkH = Infinity,
+        bestSink = -1,
+        bestDist = 0;
+      for (const link of neighbors8[q]) {
+        const nh = surfaceM[link.index];
+        if (!(nh < h)) continue;
+        const slope = (h - nh) / link.dist;
+        if (
+          slope > bestSlope ||
+          (slope === bestSlope &&
+            (nh < bestSinkH || (nh === bestSinkH && link.index < bestSink)))
+        ) {
+          bestSlope = slope;
+          bestSinkH = nh;
+          bestSink = link.index;
+          bestDist = link.dist;
+        }
+      }
+      downstream[q] = bestSink;
+      slopeDist[q] = bestDist;
+    }
+    order.sort((a, b) => surfaceM[b] - surfaceM[a]);
+    for (const q of order) {
+      const sink = downstream[q];
+      if (sink >= 0) drainage[sink] += drainage[q];
+    }
+    return { drainage, downstream, slopeDist, order };
+  };
+
+  const recomputeStrata = (q: number) => {
+    const s = subcells[q];
+    let depthM = 0;
+    for (let i = s.strata.length - 1; i >= 0; i--) {
+      const st = s.strata[i];
+      const hM = dot(st.layer.kg, specificVolume) / s.areaM2;
+      st.thicknessKm = hM / 1000;
+      st.topDepthKm = depthM / 1000;
+      depthM += hM;
+      st.bottomDepthKm = depthM / 1000;
+    }
+    thicknessM[q] = depthM;
+    surfaceM[q] = baseElevationM[q] + depthM;
+    s.thicknessKm = depthM / 1000;
+    s.surfaceKm = surfaceM[q] / 1000;
+  };
+
+  let totalTransportedKg = 0;
+  for (let step = 0; step < cfg.steps; step++) {
+    for (let q = 0; q < n; q++) {
+      baseElevationM[q] += upliftRate[q] * cfg.dtMyr;
+      surfaceM[q] = baseElevationM[q] + thicknessM[q];
+    }
+    const requests: { from: number; to: number; kg: number }[] = [];
+    if (cfg.diffusivityKm2Myr > 0) {
+      const diffM2Myr = cfg.diffusivityKm2Myr * 1e6;
+      for (const e of edges4) {
+        const slope = (surfaceM[e.a] - surfaceM[e.b]) / e.dist;
+        if (slope === 0) continue;
+        const from = slope > 0 ? e.a : e.b,
+          to = slope > 0 ? e.b : e.a;
+        const props = topProps(from);
+        if (!(props.erodibility > 0)) continue;
+        const kg =
+          diffM2Myr *
+          Math.abs(slope) *
+          e.width *
+          props.erodibility *
+          props.density *
+          cfg.dtMyr;
+        if (kg > 0) requests.push({ from, to, kg });
+      }
+    }
+    const { drainage, downstream, slopeDist, order } = computeDrainage();
+    if (cfg.streamPowerMyr > 0 && cfg.incisionCapMetersMyr > 0) {
+      for (const q of order) {
+        const sink = downstream[q];
+        if (sink < 0) continue;
+        const props = topProps(q);
+        if (!(props.erodibility > 0) || !(thicknessM[q] > 0)) continue;
+        const relief = surfaceM[q] - surfaceM[sink];
+        const kf = cfg.streamPowerMyr * props.erodibility;
+        let depth =
+          -relief *
+          Math.expm1((-kf * cfg.dtMyr * Math.sqrt(drainage[q])) / slopeDist[q]);
+        depth = Math.min(
+          depth,
+          cfg.incisionCapMetersMyr * props.erodibility * cfg.dtMyr,
+          0.25 * relief,
+          thicknessM[q],
+        );
+        if (depth > 0)
+          requests.push({
+            from: q,
+            to: sink,
+            kg: depth * subcells[q].areaM2 * props.density,
+          });
+      }
+    }
+
+    const outKg = new Float64Array(n),
+      donorMass = new Float64Array(n),
+      scale = new Float64Array(n);
+    for (let q = 0; q < n; q++)
+      for (const st of subcells[q].strata) donorMass[q] += sum(st.layer.kg);
+    for (const req of requests) outKg[req.from] += req.kg;
+    for (let q = 0; q < n; q++)
+      if (outKg[q] > 0 && donorMass[q] > 0)
+        scale[q] = Math.min(1, (0.15 * donorMass[q]) / outKg[q]);
+
+    const depositsQueue: { to: number; stratum: LocalStratum }[] = [];
+    for (const req of requests) {
+      let kg = req.kg * scale[req.from];
+      if (!(kg > 0)) continue;
+      const strata = subcells[req.from].strata;
+      while (kg > 0 && strata.length > 0) {
+        const top = strata.at(-1)!;
+        const available = sum(top.layer.kg);
+        if (!(available > 0)) {
+          strata.pop();
+          continue;
+        }
+        const amount = Math.min(kg, available);
+        const fraction = amount / available;
+        const remainder = (available - amount) / available;
+        const residual = remainder < fraction;
+        const small = residual ? remainder : fraction;
+
+        let movedKg: Vec;
+        if (remainder === 0) {
+          movedKg = top.layer.kg;
+        } else if (residual) {
+          const remainKg = top.layer.kg.map((v) => v * small) as Vec;
+          movedKg = [
+            top.layer.kg[0] - remainKg[0],
+            top.layer.kg[1] - remainKg[1],
+            top.layer.kg[2] - remainKg[2],
+          ];
+          top.layer.kg = remainKg;
+        } else {
+          movedKg = top.layer.kg.map((v) => v * small) as Vec;
+          top.layer.kg = [
+            top.layer.kg[0] - movedKg[0],
+            top.layer.kg[1] - movedKg[1],
+            top.layer.kg[2] - movedKg[2],
+          ];
+        }
+
+        let movedElems: number[] | undefined;
+        if (top.layer.elements_kg) {
+          if (remainder === 0) {
+            movedElems = top.layer.elements_kg;
+          } else if (residual) {
+            const remainElems = top.layer.elements_kg.map((v) => v * small);
+            movedElems = top.layer.elements_kg.map(
+              (v, idx) => v - remainElems[idx],
+            );
+            top.layer.elements_kg = remainElems;
+          } else {
+            movedElems = top.layer.elements_kg.map((v) => v * small);
+            top.layer.elements_kg = top.layer.elements_kg.map(
+              (v, idx) => v - movedElems![idx],
+            );
+          }
+        }
+
+        totalTransportedKg += sum(movedKg);
+        depositsQueue.push({
+          to: req.to,
+          stratum: {
+            parcel: top.parcel,
+            plate: top.plate,
+            thicknessKm: 0,
+            topDepthKm: 0,
+            bottomDepthKm: 0,
+            layer: {
+              ...top.layer,
+              kg: movedKg,
+              elements_kg: movedElems,
+            },
+          },
+        });
+        if (remainder === 0) strata.pop();
+        kg -= amount;
+      }
+    }
+
+    for (const pkt of depositsQueue) {
+      const dst = subcells[pkt.to].strata;
+      const top = dst.at(-1);
+      if (
+        top &&
+        top.parcel === pkt.stratum.parcel &&
+        top.plate === pkt.stratum.plate &&
+        top.layer.origin === pkt.stratum.layer.origin &&
+        top.layer.time_myr === pkt.stratum.layer.time_myr &&
+        Boolean(top.layer.elements_kg) ===
+          Boolean(pkt.stratum.layer.elements_kg)
+      ) {
+        top.layer.kg = add(top.layer.kg, pkt.stratum.layer.kg);
+        if (pkt.stratum.layer.elements_kg && top.layer.elements_kg)
+          top.layer.elements_kg = top.layer.elements_kg.map(
+            (v, idx) => v + pkt.stratum.layer.elements_kg![idx],
+          );
+      } else {
+        dst.push(pkt.stratum);
+      }
+    }
+    for (let q = 0; q < n; q++) recomputeStrata(q);
+  }
+
+  const finalDrain = computeDrainage();
+  let minSurfaceKm = Infinity,
+    maxSurfaceKm = -Infinity,
+    exposedOutcropCount = 0;
+  const metrics: LocalSubcellMetric[] = subcells.map((s, q) => {
+    recomputeStrata(q);
+    s.parcel.crust = s.strata.map((st) => st.layer);
+    minSurfaceKm = Math.min(minSurfaceKm, s.surfaceKm);
+    maxSurfaceKm = Math.max(maxSurfaceKm, s.surfaceKm);
+    const netElevationChangeKm = (surfaceM[q] - initialSurfaceM[q]) / 1000;
+    const netThicknessChangeKm = (thicknessM[q] - initialThicknessM[q]) / 1000;
+    const topOrigin = s.strata.at(-1)?.layer.origin ?? 0;
+    const newlyExposedOutcrop =
+      topOrigin !== 0 &&
+      initialTopOrigin[q] !== 0 &&
+      topOrigin !== initialTopOrigin[q] &&
+      netThicknessChangeKm < -1e-9;
+    if (newlyExposedOutcrop) exposedOutcropCount++;
+    return {
+      baseElevationKm: baseElevationM[q] / 1000,
+      drainageAreaM2: finalDrain.drainage[q],
+      netElevationChangeKm,
+      netThicknessChangeKm,
+      downstreamIndex: finalDrain.downstream[q],
+      newlyExposedOutcrop,
+    };
+  });
+
+  return {
+    chunk: {
+      cell: initial.cell,
+      resolution: initial.resolution,
+      areaM2: initial.areaM2,
+      minSurfaceKm,
+      maxSurfaceKm,
+      subcells,
+    },
+    metrics,
+    elapsedMyr: cfg.steps * cfg.dtMyr,
+    totalTransportedKg,
+    exposedOutcropCount,
+  };
 }

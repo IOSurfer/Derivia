@@ -506,6 +506,23 @@ select {
   text-align: center;
   margin-bottom: 10px;
 }
+.cross-section {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  height: auto;
+  margin: 8px auto 4px;
+  background: #08131c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.cross-section g {
+  cursor: pointer;
+}
+.cross-section g.selected rect.col-outline {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
 dialog {
   width: min(610px, 92vw);
   background: var(--panel);

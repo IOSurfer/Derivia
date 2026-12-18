@@ -11,7 +11,12 @@ import {
 import { resolve, join } from "node:path";
 import { geoArea } from "d3-geo";
 import { geoVoronoi } from "d3-geo-voronoi";
-import { Run, stacks, coordinates } from "../src/model.ts";
+import {
+  Run,
+  evolveLocalLandscape,
+  stacks,
+  coordinates,
+} from "../src/model.ts";
 import { composition, values } from "../src/fields.ts";
 const root = resolve("../..");
 const exe =
@@ -187,4 +192,54 @@ test("Local cell subdivision in Atlas conserves areas, stratigraphy and element 
   }
   assert.throws(() => run.subdivideCell(-1, 4));
   assert.throws(() => run.subdivideCell(0, 0));
+});
+
+test("Local landscape evolution in Atlas conserves strata channels and element totals", () => {
+  const data = generate(6),
+    run = new Run(data);
+  let targetCell = 0;
+  for (let cell = 0; cell < data.parcels.length; cell++) {
+    const local = run.subdivideCell(cell, 4);
+    if (new Set(local.subcells.map((s) => s.dominantPlate)).size > 1) {
+      targetCell = cell;
+      break;
+    }
+  }
+  const initial = run.subdivideCell(targetCell, 4);
+  const expectedElems = new Float64Array(data.element_order.length);
+  for (const s of initial.subcells)
+    for (const st of s.strata)
+      for (let j = 0; j < data.element_order.length; j++)
+        expectedElems[j] += run.amount(st.layer, j);
+
+  const evolved = evolveLocalLandscape(initial, {
+    steps: 16,
+    dtMyr: 0.05,
+    diffusivityKm2Myr: 0.25,
+    streamPowerMyr: 0.35,
+    upliftMetersMyr: 200,
+  });
+  assert.ok(evolved.totalTransportedKg > 0);
+  const actualElems = new Float64Array(data.element_order.length);
+  for (const s of evolved.chunk.subcells) {
+    let depth = 0;
+    for (let k = s.strata.length - 1; k >= 0; k--) {
+      const st = s.strata[k];
+      assert.ok(Math.abs(st.topDepthKm - depth) < 1e-10);
+      depth += st.thicknessKm;
+      assert.ok(Math.abs(st.bottomDepthKm - depth) < 1e-10);
+      if (st.layer.time_myr > 0)
+        assert.ok(run.trace(st.layer.origin).length >= 1);
+      for (let j = 0; j < data.element_order.length; j++)
+        actualElems[j] += run.amount(st.layer, j);
+    }
+    assert.ok(Math.abs(depth - s.thicknessKm) < 1e-10);
+  }
+  data.element_order.forEach((name, j) => {
+    assert.ok(
+      Math.abs(actualElems[j] - expectedElems[j]) <=
+        1e-10 * Math.max(1, expectedElems[j]),
+      name,
+    );
+  });
 });
