@@ -1,9 +1,10 @@
 #include "DeriviaCore/Geoscience/Chunks.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <fstream>
 #include <numbers>
-#include <algorithm>
+#include <set>
 
 using namespace Derivia;
 namespace
@@ -343,4 +344,125 @@ TEST_CASE("Fixed chunks partition every surviving batch without losing ancestry"
   s.Tick();
   CHECK(index.Generate(0).timeMyr < s.Read().timeMyr);
   CHECK_THROWS(index.Generate(-1));
+}
+
+TEST_CASE("Subdivided local chunks conserve strata, elements and provenance across plate contacts")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  scenario.parameters.plateSpeedCmYr = 20;
+  Runtime::Session s(scenario);
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+
+  Geo::ChunkIndex initial(s.Grid(), s.Read(), radius);
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    auto local = initial.Subdivide(i, 4);
+    double area = 0;
+    for (const auto& subcell : local.subcells)
+    {
+      area += subcell.areaM2;
+      CHECK_FALSE(subcell.plateBoundary);
+      CHECK(std::abs(subcell.surfaceMeters - s.Read().parcels[i].Height(initial.Generate(i).areaM2)) < 1e-8);
+    }
+    CHECK(std::abs(area / local.areaM2 - 1.0) < 1e-10);
+  }
+
+  for (int step = 0; step < 6; ++step)
+    s.Tick();
+  const auto before = s.Read().Elements(s.Catalog());
+  const auto inventory = s.Read().Inventory();
+  Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+
+  Geo::State collected;
+  bool foundBoundary = false;
+  bool foundSplitSidePlates = false;
+  bool foundDeposit = false;
+  bool checkedEquivalence = false;
+
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    auto coarse = index.Generate(i);
+    auto one = index.Subdivide(i, 1);
+    REQUIRE(one.subcells.size() == 1);
+    CHECK(std::abs(one.subcells[0].areaM2 / coarse.areaM2 - 1.0) < 1e-10);
+    REQUIRE(one.subcells[0].columns.size() == coarse.columns.size());
+    if (!checkedEquivalence && coarse.columns.size() > 1)
+    {
+      for (size_t k = 0; k < coarse.columns.size(); ++k)
+      {
+        CHECK(one.subcells[0].columns[k].parcel == coarse.columns[k].parcel);
+        CHECK(one.subcells[0].columns[k].crust.size() == coarse.columns[k].crust.size());
+        for (size_t l = 0; l < coarse.columns[k].crust.size(); ++l)
+          CHECK(one.subcells[0].columns[k].crust[l].kg.isApprox(coarse.columns[k].crust[l].kg, 1e-11));
+      }
+      checkedEquivalence = true;
+    }
+
+    auto local = index.Subdivide(i, 4);
+    CHECK(local.cell == i);
+    CHECK(local.resolution == 4);
+    CHECK(std::abs(local.frame.east.cross(local.frame.north).dot(local.frame.up) - 1.0) < 1e-12);
+
+    double area = 0;
+    std::set<int> interiorPlates;
+    bool cellHasBoundary = false;
+    for (const auto& subcell : local.subcells)
+    {
+      area += subcell.areaM2;
+      CHECK(subcell.surfaceMeters >= local.minSurfaceMeters - 1e-9);
+      CHECK(subcell.surfaceMeters <= local.maxSurfaceMeters + 1e-9);
+      CHECK(std::abs((subcell.thicknessMeters - 12000.0) - subcell.surfaceMeters) < 1e-9);
+
+      if (subcell.plateBoundary)
+      {
+        foundBoundary = true;
+        cellHasBoundary = true;
+      }
+      else
+        interiorPlates.insert(subcell.dominantPlate);
+
+      if (!subcell.strata.empty())
+      {
+        CHECK(subcell.strata.back().topDepthMeters == 0.0);
+        double expectedDepth = 0.0;
+        for (size_t k = subcell.strata.size(); k > 0; --k)
+        {
+          const auto& st = subcell.strata[k - 1];
+          CHECK(std::abs(st.topDepthMeters - expectedDepth) < 1e-9);
+          expectedDepth += st.thicknessMeters;
+          CHECK(std::abs(st.bottomDepthMeters - expectedDepth) < 1e-9);
+        }
+        CHECK(std::abs(expectedDepth - subcell.thicknessMeters) < 1e-9);
+      }
+
+      for (const auto& site : subcell.deposits)
+      {
+        CHECK(site.layer.elements.size() == static_cast<Eigen::Index>(s.Catalog().size()));
+        CHECK(s.Mass(site.layer, "Cu") > 0.0);
+        CHECK(s.Trace(site.layer.origin).size() >= 2);
+        foundDeposit = true;
+      }
+
+      for (const auto& col : subcell.columns)
+        collected.parcels.push_back({ col.plate, subcell.center, col.crust, col.mantle, col.melt, col.fluid });
+    }
+    if (cellHasBoundary && interiorPlates.size() >= 2)
+      foundSplitSidePlates = true;
+    REQUIRE(std::abs(area / local.areaM2 - 1.0) < 1e-10);
+  }
+
+  CHECK(checkedEquivalence);
+  CHECK(foundBoundary);
+  CHECK(foundSplitSidePlates);
+  CHECK(foundDeposit);
+  CHECK(collected.Inventory().isApprox(inventory, 1e-10));
+  const auto after = collected.Elements(s.Catalog());
+  for (int j = 0; j < after.size(); ++j)
+    CHECK(std::abs(after[j] - before[j]) <= 1e-10 * std::max(1.0, before[j]));
+
+  CHECK_THROWS(index.Subdivide(-1, 4));
+  CHECK_THROWS(index.Subdivide(s.Grid().Size(), 4));
+  CHECK_THROWS(index.Subdivide(0, 0));
+  CHECK_THROWS(index.Subdivide(0, 33));
 }
