@@ -183,3 +183,64 @@ Geometry and per-layer history both contribute to file size. Different
 seeds, resolutions and stack depths can change these ratios. These runs
 cannot isolate the cost of point location. Leave hillslope diffusion
 off for a compact baseline. Enable it explicitly when studying transport.
+
+## Multi-era catalogs, custom events and chunk database
+
+Beyond the tectonic baseline in [example.json](../Data/example.json), post-tectonic
+planetary properties, ecological regimes, civilization rules, custom event
+triggers and spatial chunk persistence are all configured externally in `Data/`:
+
+| Catalog file | Controls | Key extensible structures |
+| --- | --- | --- |
+| [planet.json](../Data/planet.json) | Orbit, solar flux, climate baseline & era step counts | `orbit` (`mean_obliquity_deg`, `solar_constant_w_m2`, `moon_period_days`), `climate` (`base_temp_equator_c`, `base_temp_pole_c`, `base_precip_m_yr`, `mean_ocean_depth_m`), `eras` (`biosphere_steps`, `biosphere_dt_kyr`, `civilization_steps`, `equilibrium_months`) |
+| [biomes.json](../Data/biomes.json) | Biome classification, vegetation & soil templates | `biomes` (`id`, `priority`, `legacy_class`, `min_temp_c`..`max_elev_m`, `max_slope_rad`, `extra_conditions`, `soil_depth_m`, `canopy`, `shrub`, `grass`, `npp_scale`, `rgb`) and optional `succession` FSM |
+| [ecology.json](../Data/ecology.json) | Orbital-biosphere dynamics & climate regime FSM | Relaxation rates, `veg_albedo_feedback_c`, `monsoon_amplitude`, `npp_max_kg_c_m2_yr`, `regime_machine` (`Interglacial`, `Glacial`, `Pluvial`) |
+| [civilization.json](../Data/civilization.json) | Habitability, polity archetypes & historical FSMs | `habitability`, `expansion` (`target_factions`, `max_global_settled_fraction`, `step_start_years`..`step_end_years`), `archetypes` (`when` conditions & bonuses), `tech_progression` and `diplomacy_machine` |
+| [events.json](../Data/events.json) | Cross-era rule-driven custom simulation events | `rules` (`id`, `era`, `category`, `priority`, `cooldown_steps`, `probability`, `when` predicates, `effect`: `temp_delta_c`, `precip_scale`, `treasury_delta`, `culture_delta`, `custom_metric`, `custom_delta`) |
+
+### Multi-era & spatial database CLI options
+
+Pass `--eras` and `--store` to `DeriviaSim` alongside the standard snapshot flags
+to run the C++ multi-era pipelines (`Biosphere`, `Civilization`, `Equilibrium`),
+embed their outputs under `"eras"` in the exported JSON snapshot, and materialize
+an indexed binary chunk store (`manifest.json`, `.dvc` blobs, and `world.deltas`):
+
+```sh
+build/world/Geoscience/DeriviaSim --config Data/example.json --data Data --eras --store Workspace/world_db --chunk-resolution 4 --chunk-limit 32 --output Workspace/world-eras.json
+```
+
+| CLI flag | Default | Meaning |
+| --- | --- | --- |
+| `--eras` | off | Load `planet.json`, `biomes.json`, `ecology.json`, `civilization.json` and `events.json`, execute all multi-era DAG pipelines, and embed `"eras"` into the snapshot (cannot combine with `--no-remap`). |
+| `--store` | empty | Directory path where `WorldDatabase` writes checksummed binary `LocalChunk` files (`.dvc`), append-only delta log (`world.deltas`), and spatial `manifest.json` index. |
+| `--chunk-resolution` | `4` | Per-axis gnomonic subdivision resolution in `[1, 16]` for stored chunks. |
+| `--chunk-limit` | `32` | Maximum fixed cells written to `--store` (`0` materializes every cell on the grid). |
+
+### Adding a custom event rule in `Data/events.json`
+
+Every rule in `rules` is checked deterministically per era step against current
+metrics (`mean_temp_c`, `mean_precip_m_yr`, `settled_fraction`, `progress`,
+`mean_soil_moisture`, or any custom metric) and discrete tags (`Interglacial`,
+`Glacial`, `Pluvial`, `coastal`):
+
+```json
+{
+  "id": "custom_ice_bloom",
+  "era": "biosphere",
+  "category": "Custom",
+  "priority": 40,
+  "cooldown_steps": 5,
+  "probability": 1.0,
+  "summary": "Cool orbital phase accelerates boreal carbon storage",
+  "when": {
+    "match_all": true,
+    "metrics": [{ "metric": "mean_temp_c", "op": "lt", "value": 14.0 }]
+  },
+  "effect": {
+    "temp_delta_c": -0.4,
+    "precip_scale": 1.02,
+    "custom_metric": "boreal_pulse",
+    "custom_delta": 1.0
+  }
+}
+```
