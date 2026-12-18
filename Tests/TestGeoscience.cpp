@@ -1,7 +1,11 @@
 #include "DeriviaCore/Geoscience/Chunks.hpp"
 #include "DeriviaCore/Geoscience/Geodynamics.hpp"
+#include "DeriviaCore/Geoscience/Hydrogeology.hpp"
 #include "DeriviaCore/Geoscience/Landscape.hpp"
+#include "DeriviaCore/Geoscience/Petrology.hpp"
+#include "DeriviaCore/Geoscience/Structure.hpp"
 #include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/Geoscience/SurfaceProcesses.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -865,4 +869,195 @@ TEST_CASE("Priority-Flood hydrology is acyclic and climate couples into local la
   glacial.glacierErosionMetersMyr = 80.0;
   const auto glacialRes = Geo::EvolveLandscape(chunk, glacial);
   CHECK(glacialRes.totalTransportedKg > humidRes.totalTransportedKg);
+}
+
+TEST_CASE("Petrology classifies P-T metamorphic facies, mineral deposits and drill cores")
+{
+  CHECK(Geo::ClassifyFacies(100.0, 0.2) == Geo::MetamorphicFacies::Unmetamorphosed);
+  CHECK(Geo::ClassifyFacies(220.0, 0.2) == Geo::MetamorphicFacies::Zeolite);
+  CHECK(Geo::ClassifyFacies(380.0, 0.35) == Geo::MetamorphicFacies::Greenschist);
+  CHECK(Geo::ClassifyFacies(580.0, 0.6) == Geo::MetamorphicFacies::Amphibolite);
+  CHECK(Geo::ClassifyFacies(780.0, 0.8) == Geo::MetamorphicFacies::Granulite);
+  CHECK(Geo::ClassifyFacies(380.0, 0.9) == Geo::MetamorphicFacies::Blueschist);
+  CHECK(Geo::ClassifyFacies(620.0, 1.5) == Geo::MetamorphicFacies::Eclogite);
+  CHECK_THROWS(Geo::ClassifyFacies(300.0, -0.1));
+
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 5; ++k)
+    s.Tick();
+  Geo::ChunkIndex index(s.Grid(), s.Read(), scenario.parameters.radiusKm * 1000.0);
+
+  const Geo::Subcell* target = nullptr;
+  Geo::LocalChunk holder;
+  for (int cell = 0; cell < s.Grid().Size() && !target; ++cell)
+  {
+    holder = index.Subdivide(cell, 4);
+    for (const auto& sub : holder.subcells)
+      if (!sub.deposits.empty() && sub.thicknessMeters > 5000.0)
+      {
+        target = &sub;
+        break;
+      }
+  }
+  REQUIRE(target != nullptr);
+
+  const double coreDepth = std::min(15000.0, 0.75 * target->thicknessMeters);
+  const auto core = Geo::SampleCore(*target, coreDepth, s.Catalog(), s.Events());
+  CHECK(std::abs(core.totalDepthMeters - coreDepth) < 1e-9);
+  REQUIRE_FALSE(core.intervals.empty());
+
+  double prevTemp = -1e9, prevPress = -1e9;
+  for (const auto& iv : core.intervals)
+  {
+    CHECK(iv.bottomDepthMeters > iv.topDepthMeters);
+    CHECK(iv.temperatureC > prevTemp);
+    CHECK(iv.pressureGPa > prevPress);
+    prevTemp = iv.temperatureC;
+    prevPress = iv.pressureGPa;
+  }
+  CHECK_THROWS(Geo::SampleCore(*target, 0.0, s.Catalog(), s.Events()));
+}
+
+TEST_CASE("Special surface processes evaluate reefs, arid dunes and mass-conserving impact craters")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 4; ++k)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+
+  auto reefParams = Geo::SurfaceParameters{};
+  reefParams.meanOceanDepthMeters = 2200.0;
+  auto surf = Geo::ComputeSurface(s.Grid(), index, reefParams);
+  surf.cells[0].waterDepthMeters = 15.0;
+  surf.cells[0].temperatureC = 26.0;
+  const auto reefRates = Geo::EvaluateReefGrowth(surf);
+  CHECK(reefRates[0] > 100.0);
+
+  surf.cells[1].waterDepthMeters = 0.0;
+  surf.cells[1].iceThicknessMeters = 0.0;
+  surf.cells[1].precipitationMetersYr = 0.05;
+  const auto aeolianPot = Geo::EvaluateAeolianPotential(surf);
+  CHECK(aeolianPot[1] > 5.0);
+
+  int richCell = 0;
+  for (int cell = 0; cell < s.Grid().Size(); ++cell)
+    if (index.Subdivide(cell, 4).subcells.size() >= 8)
+    {
+      richCell = cell;
+      break;
+    }
+  const auto chunk = index.Subdivide(richCell, 4);
+  Geo::State beforeState;
+  for (const auto& sub : chunk.subcells)
+    for (const auto& col : sub.columns)
+      beforeState.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+  const auto beforeInv = beforeState.Inventory();
+  const auto beforeElems = beforeState.Elements(s.Catalog());
+
+  const auto dunes = Geo::ApplyAeolianTransport(chunk, { 0.25, 40.0, 0.2 }, 8, 0.05);
+  CHECK(dunes.totalTransportedKg > 0.0);
+  Geo::State afterDunes;
+  for (const auto& sub : dunes.chunk.subcells)
+    for (const auto& col : sub.columns)
+      afterDunes.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+  CHECK(afterDunes.Inventory().isApprox(beforeInv, 1e-10));
+  const auto duneElems = afterDunes.Elements(s.Catalog());
+  for (Eigen::Index j = 0; j < duneElems.size(); ++j)
+    CHECK(std::abs(duneElems[j] - beforeElems[j]) <= 1e-10 * std::max(1.0, beforeElems[j]));
+
+  const auto crater = Geo::ApplyImpactCrater(chunk, { chunk.subcells[0].eastMeters, chunk.subcells[0].northMeters, 400000.0, 800.0 });
+  CHECK(crater.totalTransportedKg > 0.0);
+  Geo::State afterCrater;
+  for (const auto& sub : crater.chunk.subcells)
+    for (const auto& col : sub.columns)
+      afterCrater.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+  CHECK(afterCrater.Inventory().isApprox(beforeInv, 1e-10));
+  const auto craterElems = afterCrater.Elements(s.Catalog());
+  for (Eigen::Index j = 0; j < craterElems.size(); ++j)
+    CHECK(std::abs(craterElems[j] - beforeElems[j]) <= 1e-10 * std::max(1.0, beforeElems[j]));
+}
+
+TEST_CASE("Column-integrated 3D folds, faults, intrusions and slope collapse preserve stratigraphy")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 4; ++k)
+    s.Tick();
+  Geo::ChunkIndex index(s.Grid(), s.Read(), scenario.parameters.radiusKm * 1000.0);
+
+  int multiCell = 0;
+  for (int cell = 0; cell < s.Grid().Size(); ++cell)
+    if (index.Subdivide(cell, 4).subcells.size() >= 8)
+    {
+      multiCell = cell;
+      break;
+    }
+  const auto initial = index.Subdivide(multiCell, 4);
+  const auto folded = Geo::ApplyFold(initial, { 0.4, 250000.0, 500.0, 0.0 });
+  const auto faulted = Geo::ApplyFault(folded, { 0.0, 0.0, 0.0, 1.0472, 220000.0 });
+  CHECK(faulted.maxSurfaceMeters - faulted.minSurfaceMeters > 100000.0);
+
+  const auto collapsed = Geo::ApplySlopeCollapse(faulted, { 0.25, 16 });
+  CHECK(collapsed.totalTransportedKg > 0.0);
+
+  Geo::State beforeState, afterCollapse;
+  for (const auto& sub : initial.subcells)
+    for (const auto& col : sub.columns)
+      beforeState.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+  for (const auto& sub : collapsed.chunk.subcells)
+    for (const auto& col : sub.columns)
+      afterCollapse.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+  CHECK(afterCollapse.Inventory().isApprox(beforeState.Inventory(), 1e-10));
+
+  const auto& cSub = initial.subcells[0];
+  Geo::IntrusionParameters intr;
+  intr.centerEastMeters = cSub.eastMeters;
+  intr.centerNorthMeters = cSub.northMeters;
+  intr.centerDepthMeters = 0.4 * cSub.thicknessMeters;
+  intr.radiusEastMeters = 250000.0;
+  intr.radiusNorthMeters = 250000.0;
+  intr.halfHeightMeters = 400.0;
+  intr.originId = 999999;
+  const auto intruded = Geo::ApplyIntrusion(initial, intr);
+  const auto core = Geo::SampleCore(intruded.subcells[0], intruded.subcells[0].thicknessMeters, s.Catalog(), s.Events());
+  bool foundIntrusion = false;
+  for (const auto& iv : core.intervals)
+    if (iv.stratum.layer.origin == 999999)
+      foundIntrusion = true;
+  CHECK(foundIntrusion);
+  CHECK(intruded.subcells[0].thicknessMeters > cSub.thicknessMeters);
+}
+
+TEST_CASE("Darcy and Kozeny-Carman karst evolution focuses flow into high-permeability conduits")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  Geo::ChunkIndex index(s.Grid(), s.Read(), scenario.parameters.radiusKm * 1000.0);
+  const auto chunk = Geo::ApplyFold(index.Subdivide(0, 4), { 0.0, 400000.0, 300.0, 0.0 });
+
+  const auto karst = Geo::EvolveAquifer(chunk, { .steps = 25, .dtYr = 500.0, .initialPorosity = 0.08, .dissolutionRateS = 2.0e-4, .carbonateFraction = 1.0 });
+  CHECK(karst.totalDissolvedKg > 0.0);
+  CHECK(karst.maxPermeabilityGain > 1.2);
+  CHECK(karst.breakthroughCount > 0);
+  bool hasSpringTravertine = false;
+  for (const auto& sub : karst.subcells)
+  {
+    CHECK(std::isfinite(sub.headMeters));
+    CHECK(sub.porosity >= 0.01);
+    CHECK(sub.permeabilityM2 > 0.0);
+    if (sub.travertineMeters > 0.0)
+      hasSpringTravertine = true;
+  }
+  CHECK(hasSpringTravertine);
+
+  const auto insoluble = Geo::EvolveAquifer(chunk, { .steps = 10, .carbonateFraction = 0.0 });
+  CHECK(insoluble.totalDissolvedKg == 0.0);
+  CHECK(insoluble.breakthroughCount == 0);
 }
