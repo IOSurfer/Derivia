@@ -955,8 +955,16 @@ flowchart LR
   drill-core intervals to provenance chains, `OreGrade`, and 73-element ppm;
   `RefineOreItem` converts ore specimens into processable metallurgical items.
 - **Unified registry** (`Registry.hpp`): `DataRegistry` loads and validates
-  configuration, `compositions.json`, IGRF, `petrology.json`, `biomes.json`, and
-  `items.json` with deterministic JSON override merging.
+  configuration, `compositions.json`, IGRF, `petrology.json`, `biomes.json`,
+  `ecology.json`, `civilization.json`, and `items.json`, with JSON patch overrides
+  (`MergeOverride`, `MergeBiomeOverride`, `MergeCivilizationOverride`) and
+  runtime rule hooks (`RegisterBiomeRule`, `RegisterArchetypeRule`).
+- **Decoupled mechanism DAGs & state machines** (`Mechanism.hpp`): multi-condition
+  metric/tag evaluators (`ConditionSpec`), priority-ordered probabilistic finite
+  state machines (`StateMachineSpec`), and Kahn topologically sorted task graphs
+  (`MechanismGraph<StateT>`) allow ecological regimes, biome classification,
+  civilization archetypes, tech/diplomacy transitions, and equilibrium probes to
+  be modified or extended independently without coupling mechanism internals.
 - **Hybrid chunk cache & spatial delta log** (`Persistence.hpp`): `ChunkStore`
   writes FNV-1a checksummed binary `LocalChunk` blobs alongside an append-only,
   spatially indexed binary delta log with log compaction.

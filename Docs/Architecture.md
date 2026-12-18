@@ -121,6 +121,40 @@ and the serializer, and update the independent audit. Every material
 movement has a unique source layer and a unique deposit ID. A transfer
 that crosses layers produces multiple journal entries.
 
+### Decoupled multi-era DAGs and state machines
+
+Post-tectonic eras (`Biosphere`, `Civilization`, `Equilibrium`) decouple
+individual physical, ecological, and socioeconomic rules into explicit nodes
+scheduled by `MechanismGraph<StateT>` (`Mechanism.hpp`). Each node declares
+its `id`, `dependsOn` edges, optional `guard` predicate, and `execute` step,
+and runs in deterministic topological order with runtime `Register`, `Replace`,
+`Remove`, and `SetEnabled` hooks.
+
+```mermaid
+flowchart LR
+  subgraph BioDAG["DefaultBiospherePipeline (kyr)"]
+    BO["orbital_climate"] --> BP["geological_pulse"]
+    BO --> BS["biome_succession (BiomeCatalog + FSM)"]
+    BP --> BS
+    BS --> BR["regime_state_machine (EcologyCatalog FSM)"]
+  end
+  subgraph CivDAG["DefaultCivilizationPipeline (dynamic yr)"]
+    CE["expansion_migration"] --> CT["tech_culture_economy (Tech FSM)"]
+    CE --> CD["diplomacy_warfare (Diplomacy FSM)"]
+    CT --> CD
+    CT --> CA["artifact_precompute"]
+  end
+  subgraph EqDAG["DefaultEquilibriumPipeline (monthly)"]
+    EO["orbital_insolation"] --> ET["thermal_hydrology"] --> EB["biome_harvest"] --> EE["economic_balance"]
+  end
+```
+
+All biome envelopes, climate regime transitions, civilization archetypes, tech
+eras, and diplomacy transitions are parsed inside `DeriviaRuntime` (`Registry.hpp`)
+from JSON catalogs (`Data/biomes.json`, `Data/ecology.json`, `Data/civilization.json`)
+and validated as pure-value structs in `DeriviaGeo` without introducing JSON
+dependencies across the `DeriviaGeo` target boundary.
+
 ## Host boundary
 
 The CLI demonstrates a host. It loads configuration and reference text
