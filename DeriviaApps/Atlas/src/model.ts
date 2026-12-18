@@ -96,6 +96,8 @@ export type LocalLandscapeOptions = {
   streamPowerMyr: number;
   incisionCapMetersMyr: number;
   upliftMetersMyr: number;
+  precipitationMetersYr: number;
+  seaLevelMeters: number;
   erodibility: Vec;
 };
 export type LocalSubcellMetric = {
@@ -112,6 +114,36 @@ export type LocalLandscapeView = {
   elapsedMyr: number;
   totalTransportedKg: number;
   exposedOutcropCount: number;
+};
+export type CellSurfaceView = {
+  airLoadedElevationMeters: number;
+  elevationMeters: number;
+  waterDepthMeters: number;
+  thermalSubsidenceMeters: number;
+  crustalAgeMyr: number;
+  oceanFraction: number;
+  temperatureC: number;
+  precipitationMetersYr: number;
+  iceThicknessMeters: number;
+  filledElevationMeters: number;
+  lakeDepthMeters: number;
+  downstreamCell: number;
+  drainageAreaM2: number;
+  dischargeM3S: number;
+};
+export type PlanetarySurfaceView = {
+  timeMyr: number;
+  seaLevelMeters: number;
+  oceanVolumeM3: number;
+  iceVolumeM3: number;
+  landFraction: number;
+  meanLandElevationMeters: number;
+  meanOceanDepthMeters: number;
+  meanPrecipitationMetersYr: number;
+  continentalModeMeters: number;
+  oceanicModeMeters: number;
+  bimodalSeparationMeters: number;
+  cells: CellSurfaceView[];
 };
 export const dot = (v: Vec, w: Vec) => v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
 export const sum = (v: Vec) => v[0] + v[1] + v[2];
@@ -260,6 +292,7 @@ export class Run {
   byId = new Map<number, Movement>();
   activity: Movement[][];
   byStep: Movement[][];
+  private cachedSurface?: PlanetarySurfaceView;
   constructor(data: Snapshot) {
     valid(
       data?.format === "derivia.crust.v2" ||
@@ -767,6 +800,442 @@ export class Run {
     }
     return chain;
   }
+  surface(): PlanetarySurfaceView {
+    if (this.cachedSurface) return this.cachedSurface;
+    const mesh = this.data.mesh;
+    if (!mesh?.overlaps) throw Error("Missing final remap.");
+    const n = this.data.parcels.length;
+    const radiusMeters = this.data.configuration.radius_km * 1000;
+    const areaScale = radiusMeters * radiusMeters;
+    const mantleDensity = 3330,
+      waterDensity = 1030,
+      iceDensity = 917;
+    const loadFactor = mantleDensity / (mantleDensity - waterDensity);
+    const zRef =
+      (7000 * (mantleDensity - 3000)) / mantleDensity + 2500 / loadFactor;
+    const tauMyr = (95000 * 95000) / (Math.PI * Math.PI * 1e-6 * 3.15576e13);
+    const gdh1 = (age: number) => {
+      if (age <= 0) return 0;
+      let sumSeries = 0;
+      for (let k = 0; k < 16; k++) {
+        const m = 2 * k + 1;
+        sumSeries += Math.exp((-m * m * age) / tauMyr) / (m * m);
+      }
+      return (
+        3151 *
+        Math.min(1, Math.max(0, 1 - (8 / (Math.PI * Math.PI)) * sumSeries))
+      );
+    };
+    const area = new Float64Array(n),
+      airElev = new Float64Array(n),
+      oceanFrac = new Float64Array(n),
+      crustalAge = new Float64Array(n),
+      thermalSub = new Float64Array(n);
+    let totalArea = 0;
+    for (let i = 0; i < n; i++) {
+      area[i] = mesh.solid_angles[i] * areaScale;
+      totalArea += area[i];
+      let k0 = 0,
+        k1 = 0,
+        k2 = 0,
+        ageSum = 0;
+      for (const [j, , w] of mesh.overlaps[i]) {
+        for (const layer of this.data.parcels[j].crust) {
+          k0 += layer.kg[0] * w;
+          k1 += layer.kg[1] * w;
+          k2 += layer.kg[2] * w;
+          const m = (layer.kg[0] + layer.kg[1] + layer.kg[2]) * w;
+          const age =
+            Math.max(0, this.data.elapsed_myr - layer.time_myr) +
+            (layer.time_myr === 0 ? 45 : 0);
+          ageSum += m * age;
+        }
+      }
+      const totalMass = k0 + k1 + k2;
+      const H = (k0 / 2700 + k1 / 2900 + k2 / 3000) / area[i];
+      const rhoC = H > 0 ? totalMass / (H * area[i]) : 3000;
+      oceanFrac[i] = totalMass > 0 ? k2 / totalMass : 1;
+      crustalAge[i] = totalMass > 0 ? ageSum / totalMass : 0;
+      thermalSub[i] = oceanFrac[i] * gdh1(crustalAge[i]);
+      airElev[i] =
+        (H * (mantleDensity - rhoC)) / mantleDensity -
+        zRef -
+        thermalSub[i] / loadFactor;
+    }
+
+    const solveSeaLevel = (targetVol: number) => {
+      if (!(targetVol > 0)) return Math.min(...airElev) - 1;
+      const order = Array.from({ length: n }, (_, i) => i).sort(
+        (a, b) => airElev[a] - airElev[b],
+      );
+      let submerged = 0,
+        cumVol = 0;
+      for (let k = 0; k < n; k++) {
+        const i = order[k];
+        submerged += area[i];
+        if (k + 1 < n) {
+          const dz = airElev[order[k + 1]] - airElev[i];
+          const nextVol = cumVol + loadFactor * submerged * dz;
+          if (nextVol >= targetVol)
+            return airElev[i] + (targetVol - cumVol) / (loadFactor * submerged);
+          cumVol = nextVol;
+        }
+      }
+      return (
+        airElev[order[n - 1]] + (targetVol - cumVol) / (loadFactor * submerged)
+      );
+    };
+
+    const neighbors: number[][] = Array.from({ length: n }, () => []);
+    const upwind: { from: number; weight: number }[][] = Array.from(
+      { length: n },
+      () => [],
+    );
+    const upwindSum = new Float64Array(n);
+    const windAt = (c: Vec): Vec => {
+      const f = localFrame(c);
+      const lat = Math.asin(Math.max(-1, Math.min(1, c[2])));
+      const absLat = Math.abs(lat),
+        signLat = lat >= 0 ? 1 : -1;
+      const d30 = Math.PI / 6,
+        d60 = Math.PI / 3;
+      let uE = 0,
+        uN = 0;
+      if (absLat < d30) {
+        uE = -Math.cos(3 * absLat);
+        uN = -0.25 * signLat * Math.sin(6 * absLat);
+      } else if (absLat < d60) {
+        const u = (absLat - d30) / d30;
+        uE = Math.sin(Math.PI * u);
+        uN = 0.25 * signLat * Math.sin(Math.PI * u);
+      } else {
+        const u = (absLat - d60) / d30;
+        uE = -0.6 * Math.sin(Math.PI * u);
+        uN = -0.2 * signLat * Math.sin(Math.PI * u);
+      }
+      return [
+        uE * f.east[0] + uN * f.north[0],
+        uE * f.east[1] + uN * f.north[1],
+        uE * f.east[2] + uN * f.north[2],
+      ];
+    };
+    for (const [a, b, u, v] of mesh.edges) {
+      neighbors[a].push(b);
+      neighbors[b].push(a);
+      const cA = mesh.centers[a],
+        cB = mesh.centers[b];
+      const arc = Math.atan2(Math.hypot(...cross(u, v)), dot(u, v));
+      const mid = normalize(add(cA, cB));
+      const d = dot(cB, mid);
+      const tang = normalize([
+        cB[0] - d * mid[0],
+        cB[1] - d * mid[1],
+        cB[2] - d * mid[2],
+      ]);
+      const flux = dot(windAt(mid), tang) * arc;
+      if (flux > 0) {
+        upwind[b].push({ from: a, weight: flux });
+        upwindSum[b] += flux;
+      } else if (flux < 0) {
+        upwind[a].push({ from: b, weight: -flux });
+        upwindSum[a] += -flux;
+      }
+    }
+
+    const satQ = (tC: number) => {
+      const t = Math.max(-60, Math.min(60, tC));
+      return (
+        Math.exp((17.67 * t) / (t + 243.5)) / Math.exp((17.67 * 15) / 258.5)
+      );
+    };
+    const lat = mesh.centers.map((c) =>
+      Math.asin(Math.max(-1, Math.min(1, c[2]))),
+    );
+    const elevRelSL = new Float64Array(n),
+      waterDepth = new Float64Array(n),
+      tempC = new Float64Array(n),
+      precip = new Float64Array(n),
+      ice = new Float64Array(n);
+
+    const evaluateClimate = (sl: number) => {
+      for (let i = 0; i < n; i++) {
+        if (airElev[i] >= sl) {
+          waterDepth[i] = 0;
+          elevRelSL[i] = airElev[i] - sl;
+        } else {
+          waterDepth[i] = loadFactor * (sl - airElev[i]);
+          elevRelSL[i] = -waterDepth[i];
+        }
+        const sLat = Math.sin(lat[i]);
+        tempC[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
+      }
+      let q = new Float64Array(n),
+        qNext = new Float64Array(n);
+      for (let i = 0; i < n; i++)
+        q[i] = satQ(tempC[i]) * (waterDepth[i] > 0 ? 0.85 : 0.45);
+      for (let iter = 0; iter < 28; iter++) {
+        for (let i = 0; i < n; i++) {
+          let qIn = q[i],
+            hUp = Math.max(0, elevRelSL[i]);
+          if (upwindSum[i] > 0) {
+            let wQ = 0,
+              wH = 0;
+            for (const link of upwind[i]) {
+              wQ += link.weight * q[link.from];
+              wH += link.weight * Math.max(0, elevRelSL[link.from]);
+            }
+            qIn = wQ / upwindSum[i];
+            hUp = wH / upwindSum[i];
+          }
+          const qs = satQ(tempC[i]);
+          if (waterDepth[i] > 0) {
+            const recharged = 0.65 * qIn + 0.35 * (0.9 * qs);
+            precip[i] =
+              1.1 * (0.45 * recharged + 0.55 * Math.max(0, recharged - qs));
+            qNext[i] = Math.min(recharged, qs);
+          } else {
+            const liftKm = Math.max(0, elevRelSL[i] - hUp) / 1000;
+            const cond = Math.max(0, qIn - qs) + 1.8 * 0.22 * liftKm * qIn;
+            const loss = Math.min(0.85 * qIn, cond + 0.12 * qIn);
+            precip[i] = 1.1 * (loss / 0.25);
+            qNext[i] = Math.max(0, qIn - loss);
+          }
+        }
+        const tmp = q;
+        q = qNext;
+        qNext = tmp;
+      }
+      let rawIce = 0;
+      for (let i = 0; i < n; i++) {
+        if (waterDepth[i] === 0 && tempC[i] < -2 && precip[i] > 0) {
+          ice[i] = Math.min(
+            3000,
+            900 * Math.sqrt(Math.max(0, (precip[i] * (-2 - tempC[i])) / 10)),
+          );
+        } else ice[i] = 0;
+        rawIce += area[i] * ice[i];
+      }
+      return rawIce;
+    };
+
+    const targetWater = 2686 * totalArea;
+    let seaLevel = solveSeaLevel(targetWater);
+    let rawIce = evaluateClimate(seaLevel);
+    let iceVolume = 0;
+    if (targetWater > 0 && rawIce > 0) {
+      let equiv = (rawIce * iceDensity) / waterDensity;
+      const maxIce = 0.85 * targetWater;
+      let scale = equiv > maxIce ? maxIce / equiv : 1;
+      seaLevel = solveSeaLevel(targetWater - equiv * scale);
+      rawIce = evaluateClimate(seaLevel);
+      equiv = (rawIce * iceDensity) / waterDensity;
+      scale = equiv > maxIce ? maxIce / equiv : 1;
+      for (let i = 0; i < n; i++) {
+        ice[i] *= scale;
+        iceVolume += area[i] * ice[i];
+      }
+      seaLevel = solveSeaLevel(
+        Math.max(0, targetWater - (iceVolume * iceDensity) / waterDensity),
+      );
+      for (let i = 0; i < n; i++) {
+        if (airElev[i] >= seaLevel) {
+          waterDepth[i] = 0;
+          elevRelSL[i] = airElev[i] - seaLevel;
+        } else {
+          waterDepth[i] = loadFactor * (seaLevel - airElev[i]);
+          elevRelSL[i] = -waterDepth[i];
+        }
+        const sLat = Math.sin(lat[i]);
+        tempC[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
+      }
+    } else ice.fill(0);
+
+    // Barnes (2014) Priority-Flood binary min-heap.
+    type Node = { f: number; h: number; id: number };
+    const heap: Node[] = [];
+    const less = (a: Node, b: Node) =>
+      a.f !== b.f ? a.f < b.f : a.h !== b.h ? a.h < b.h : a.id < b.id;
+    const push = (node: Node) => {
+      let i = heap.length;
+      heap.push(node);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (!less(heap[i], heap[p])) break;
+        const tmp = heap[p];
+        heap[p] = heap[i];
+        heap[i] = tmp;
+        i = p;
+      }
+    };
+    const pop = () => {
+      const top = heap[0],
+        last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1,
+            r = l + 1;
+          let best = i;
+          if (l < heap.length && less(heap[l], heap[best])) best = l;
+          if (r < heap.length && less(heap[r], heap[best])) best = r;
+          if (best === i) break;
+          const tmp = heap[i];
+          heap[i] = heap[best];
+          heap[best] = tmp;
+          i = best;
+        }
+      }
+      return top;
+    };
+
+    const visited = new Uint8Array(n);
+    const filled = new Float64Array(n),
+      lakeDepth = new Float64Array(n),
+      drainage = new Float64Array(n),
+      discharge = new Float64Array(n);
+    const downstream = new Int32Array(n).fill(-1),
+      hops = new Int32Array(n);
+    let oceanCells = 0;
+    for (let i = 0; i < n; i++) {
+      if (waterDepth[i] > 0) {
+        visited[i] = 1;
+        filled[i] = elevRelSL[i];
+        push({ f: filled[i], h: 0, id: i });
+        oceanCells++;
+      }
+    }
+    if (oceanCells === 0) {
+      let minCell = 0;
+      for (let i = 1; i < n; i++)
+        if (elevRelSL[i] < elevRelSL[minCell]) minCell = i;
+      visited[minCell] = 1;
+      filled[minCell] = elevRelSL[minCell];
+      push({ f: filled[minCell], h: 0, id: minCell });
+    }
+    while (heap.length) {
+      const top = pop();
+      for (const nb of neighbors[top.id]) {
+        if (visited[nb]) continue;
+        visited[nb] = 1;
+        downstream[nb] = top.id;
+        filled[nb] = Math.max(elevRelSL[nb], top.f);
+        lakeDepth[nb] = filled[nb] - elevRelSL[nb];
+        hops[nb] = top.h + 1;
+        push({ f: filled[nb], h: hops[nb], id: nb });
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (waterDepth[i] > 0 || lakeDepth[i] > 0) continue;
+      let bestSlope = 0;
+      for (const nb of neighbors[i]) {
+        if (!(filled[nb] < filled[i])) continue;
+        const arc = Math.atan2(
+          Math.hypot(...cross(mesh.centers[i], mesh.centers[nb])),
+          dot(mesh.centers[i], mesh.centers[nb]),
+        );
+        if (arc > 0 && (filled[i] - filled[nb]) / arc > bestSlope) {
+          bestSlope = (filled[i] - filled[nb]) / arc;
+          downstream[i] = nb;
+        }
+      }
+    }
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) =>
+      filled[a] !== filled[b]
+        ? filled[b] - filled[a]
+        : hops[a] !== hops[b]
+          ? hops[b] - hops[a]
+          : b - a,
+    );
+    for (let i = 0; i < n; i++) {
+      if (waterDepth[i] === 0) {
+        drainage[i] = area[i];
+        discharge[i] = (area[i] * precip[i]) / 31557600;
+      }
+    }
+    for (const i of order) {
+      if (waterDepth[i] > 0) continue;
+      const sink = downstream[i];
+      if (sink >= 0) {
+        drainage[sink] += drainage[i];
+        discharge[sink] += discharge[i];
+      }
+    }
+
+    const landBins = new Float64Array(48),
+      oceanBins = new Float64Array(48);
+    let landArea = 0,
+      oceanArea = 0,
+      landElevSum = 0,
+      oceanDepthSum = 0,
+      precipSum = 0;
+    const cells: CellSurfaceView[] = [];
+    for (let i = 0; i < n; i++) {
+      precipSum += area[i] * precip[i];
+      const bin = Math.max(
+        0,
+        Math.min(47, Math.floor((elevRelSL[i] + 12000) / 500)),
+      );
+      if (waterDepth[i] > 0) {
+        oceanArea += area[i];
+        oceanDepthSum += area[i] * waterDepth[i];
+        oceanBins[bin] += area[i];
+      } else {
+        landArea += area[i];
+        landElevSum += area[i] * elevRelSL[i];
+        landBins[bin] += area[i];
+      }
+      cells.push({
+        airLoadedElevationMeters: airElev[i],
+        elevationMeters: elevRelSL[i],
+        waterDepthMeters: waterDepth[i],
+        thermalSubsidenceMeters: thermalSub[i],
+        crustalAgeMyr: crustalAge[i],
+        oceanFraction: oceanFrac[i],
+        temperatureC: tempC[i],
+        precipitationMetersYr: precip[i],
+        iceThicknessMeters: ice[i],
+        filledElevationMeters: filled[i],
+        lakeDepthMeters: lakeDepth[i],
+        downstreamCell: downstream[i],
+        drainageAreaM2: drainage[i],
+        dischargeM3S: discharge[i],
+      });
+    }
+    let bestLand = -1,
+      bestOcean = -1;
+    for (let b = 0; b < 48; b++) {
+      if (landBins[b] > 0 && (bestLand < 0 || landBins[b] > landBins[bestLand]))
+        bestLand = b;
+      if (
+        oceanBins[b] > 0 &&
+        (bestOcean < 0 || oceanBins[b] > oceanBins[bestOcean])
+      )
+        bestOcean = b;
+    }
+    const continentalModeMeters =
+      bestLand >= 0 ? -12000 + (bestLand + 0.5) * 500 : 0;
+    const oceanicModeMeters =
+      bestOcean >= 0 ? -12000 + (bestOcean + 0.5) * 500 : 0;
+    this.cachedSurface = {
+      timeMyr: this.data.elapsed_myr,
+      seaLevelMeters: seaLevel,
+      oceanVolumeM3: oceanDepthSum,
+      iceVolumeM3: iceVolume,
+      landFraction: landArea / totalArea,
+      meanLandElevationMeters: landArea > 0 ? landElevSum / landArea : 0,
+      meanOceanDepthMeters: oceanArea > 0 ? oceanDepthSum / oceanArea : 0,
+      meanPrecipitationMetersYr: precipSum / totalArea,
+      continentalModeMeters,
+      oceanicModeMeters,
+      bimodalSeparationMeters:
+        bestLand >= 0 && bestOcean >= 0
+          ? continentalModeMeters - oceanicModeMeters
+          : 0,
+      cells,
+    };
+    return this.cachedSurface;
+  }
   /// Reconstruct a layer from its surviving mass plus every withdrawal after the requested time.
   frame(step: number): Parcel[] {
     const { steps, step_myr, rings } = this.data.configuration;
@@ -842,6 +1311,8 @@ export function evolveLocalLandscape(
     streamPowerMyr: options.streamPowerMyr ?? 0.15,
     incisionCapMetersMyr: options.incisionCapMetersMyr ?? 120,
     upliftMetersMyr: options.upliftMetersMyr ?? 0,
+    precipitationMetersYr: options.precipitationMetersYr ?? 1.0,
+    seaLevelMeters: options.seaLevelMeters ?? -1e9,
     erodibility: options.erodibility ?? [1.0, 0.55, 0.35],
   };
   valid(
@@ -1069,14 +1540,19 @@ export function evolveLocalLandscape(
       }
     }
     const { drainage, downstream, slopeDist, order } = computeDrainage();
-    if (cfg.streamPowerMyr > 0 && cfg.incisionCapMetersMyr > 0) {
+    if (
+      cfg.streamPowerMyr > 0 &&
+      cfg.incisionCapMetersMyr > 0 &&
+      cfg.precipitationMetersYr > 0
+    ) {
+      const precipScale = Math.sqrt(cfg.precipitationMetersYr);
       for (const q of order) {
         const sink = downstream[q];
-        if (sink < 0) continue;
+        if (sink < 0 || surfaceM[q] <= cfg.seaLevelMeters) continue;
         const props = topProps(q);
         if (!(props.erodibility > 0) || !(thicknessM[q] > 0)) continue;
         const relief = surfaceM[q] - surfaceM[sink];
-        const kf = cfg.streamPowerMyr * props.erodibility;
+        const kf = cfg.streamPowerMyr * props.erodibility * precipScale;
         let depth =
           -relief *
           Math.expm1((-kf * cfg.dtMyr * Math.sqrt(drainage[q])) / slopeDist[q]);

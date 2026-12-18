@@ -243,3 +243,46 @@ test("Local landscape evolution in Atlas conserves strata channels and element t
     );
   });
 });
+
+test("Planetary surface computes water balance, bimodal hypsometry and acyclic Priority-Flood in Atlas", () => {
+  const data = generate(6),
+    run = new Run(data);
+  const surf = run.surface();
+  const radiusM = data.configuration.radius_km * 1000;
+  const totalArea = 4 * Math.PI * radiusM * radiusM;
+  const waterEquiv = surf.oceanVolumeM3 + (surf.iceVolumeM3 * 917) / 1030;
+  const targetWater = 2686 * totalArea;
+  assert.ok(Math.abs(waterEquiv - targetWater) <= 1e-9 * targetWater);
+  assert.ok(surf.landFraction > 0.1 && surf.landFraction < 0.9);
+  assert.ok(surf.bimodalSeparationMeters > 2000);
+
+  let expectedDischarge = 0,
+    oceanInflow = 0;
+  surf.cells.forEach((cell, i) => {
+    assert.ok(cell.filledElevationMeters >= cell.elevationMeters - 1e-12);
+    assert.ok(cell.lakeDepthMeters >= 0);
+    if (cell.waterDepthMeters > 0) {
+      assert.equal(cell.downstreamCell, -1);
+      oceanInflow += cell.dischargeM3S;
+    } else {
+      expectedDischarge +=
+        (run.areas[i] * cell.precipitationMetersYr) / 31557600;
+      let cur = i,
+        hops = 0;
+      while (
+        cur >= 0 &&
+        surf.cells[cur].waterDepthMeters === 0 &&
+        hops < surf.cells.length
+      ) {
+        cur = surf.cells[cur].downstreamCell;
+        hops++;
+      }
+      assert.ok(hops < surf.cells.length && cur >= 0);
+      assert.ok(surf.cells[cur].waterDepthMeters > 0);
+    }
+  });
+  assert.ok(
+    Math.abs(oceanInflow - expectedDischarge) <=
+      1e-9 * Math.max(1, expectedDischarge),
+  );
+});

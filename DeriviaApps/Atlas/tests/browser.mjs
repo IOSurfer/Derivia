@@ -38,6 +38,9 @@ try {
     await page.waitForFunction(() =>
       document.querySelector("#subtitle").textContent.includes("fixed cells"),
     );
+    await page.click('[data-field="elevation"]');
+    await page.click('[data-field="precipitation"]');
+    await page.click('[data-field="thickness"]');
     assert.match(await page.innerText("#panel"), /Parcel #/);
     await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });
     await page.click('[data-tab="local"]');

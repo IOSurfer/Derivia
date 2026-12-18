@@ -148,6 +148,7 @@ function inspect() {
   if (fixed) {
     const row = run.data.mesh!.overlaps![id];
     const source = mapSource(id);
+    const cellSurf = run.surface().cells[id];
     $("summary").insertAdjacentHTML(
       "beforeend",
       stats({
@@ -159,6 +160,12 @@ function inspect() {
               0,
             ),
           ) + " km",
+        "Isostatic elev.": pretty(cellSurf.elevationMeters) + " m",
+        Climate:
+          pretty(cellSurf.temperatureC) +
+          " °C · " +
+          pretty(cellSurf.precipitationMetersYr) +
+          " m/yr",
       }),
     );
   }
@@ -211,6 +218,7 @@ function inspect() {
     panel.insertAdjacentHTML("beforeend", cards);
   } else if (tab === "local" && fixed) {
     const baseLocal = run.subdivideCell(id, 4);
+    const cellSurf = run.surface().cells[id];
     const evolvedView: LocalLandscapeView | undefined = evolveLocal
       ? evolveLocalLandscape(baseLocal, {
           steps: 16,
@@ -218,15 +226,21 @@ function inspect() {
           diffusivityKm2Myr: 0.15,
           streamPowerMyr: 0.3,
           upliftMetersMyr: 150,
+          precipitationMetersYr: cellSurf.precipitationMetersYr,
         })
       : undefined;
     const local = evolvedView ? evolvedView.chunk : baseLocal;
     subcell = Math.min(subcell, Math.max(0, local.subcells.length - 1));
+    const localField = ["precipitation", "temperature", "discharge"].includes(
+      o.field,
+    )
+      ? { ...o, field: "thickness" as Field }
+      : o;
     const tileValues = values(
       run,
       local.subcells.map((s) => s.parcel),
       step,
-      o,
+      localField,
       local.subcells.map((s) => s.areaM2),
     );
     const allPts = local.subcells.flatMap((s) => s.polygonKm);
@@ -538,12 +552,21 @@ function paint() {
   map.colors = layers.colors;
   map.request();
   for (const b of $("fields").querySelectorAll("button")) {
-    b.setAttribute("aria-pressed", String(b.dataset.field === o.field));
+    const fieldName = b.dataset.field!;
+    const surfaceOnly = [
+      "elevation",
+      "precipitation",
+      "temperature",
+      "discharge",
+    ].includes(fieldName);
+    b.setAttribute("aria-pressed", String(fieldName === o.field));
     b.disabled =
-      (b.dataset.field === "magnetic" && step !== end) ||
-      (fixed && ["activity", "rate", "magnetic"].includes(b.dataset.field!));
-    if (b.dataset.field === "magnetic")
+      (fieldName === "magnetic" && step !== end) ||
+      (surfaceOnly && !fixed) ||
+      (fixed && ["activity", "rate", "magnetic"].includes(fieldName));
+    if (fieldName === "magnetic")
       b.title = "Available on the final snapshot only";
+    else if (surfaceOnly) b.title = "Enable Remap to fixed cells";
   }
   const suffix =
     o.field === "chemistry"
@@ -596,6 +619,11 @@ function at(i: number, reuse = false) {
   document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
+    o.field = "thickness";
+  if (
+    !fixed &&
+    ["elevation", "precipitation", "temperature", "discharge"].includes(o.field)
+  )
     o.field = "thickness";
   if (fixed && tab === "events") tab = "strata";
   if (!fixed && tab === "local") tab = "strata";

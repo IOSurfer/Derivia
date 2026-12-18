@@ -8,6 +8,10 @@ import {
 } from "./model.ts";
 export const labels = {
   thickness: "Crust thickness",
+  elevation: "Isostatic elevation",
+  precipitation: "Precipitation",
+  temperature: "Surface temperature",
+  discharge: "River discharge",
   plate: "Plate identity",
   rate: "Plate speed",
   chemistry: "Element abundance",
@@ -98,6 +102,13 @@ export function values(
       counts[e.from]++;
       if (e.to !== e.from) counts[e.to]++;
     }
+  const surf =
+    areas === run.areas &&
+    frame.length === run.data.parcels.length &&
+    run.data.mesh?.overlaps &&
+    ["elevation", "precipitation", "temperature", "discharge"].includes(o.field)
+      ? run.surface()
+      : undefined;
   const data = frame.map((p, i) => {
     const stack = p[o.stack];
     switch (o.field) {
@@ -105,6 +116,21 @@ export function values(
         return p.plate;
       case "thickness":
         return p.crust.reduce((v, l) => v + thickness(l, areas[i]), 0);
+      case "elevation":
+        return surf
+          ? surf.cells[i].elevationMeters
+          : p.crust.reduce((v, l) => v + thickness(l, areas[i]), 0) * 1000 -
+              12000;
+      case "precipitation":
+        return surf ? surf.cells[i].precipitationMetersYr : NaN;
+      case "temperature":
+        return surf ? surf.cells[i].temperatureC : NaN;
+      case "discharge":
+        return surf
+          ? surf.cells[i].waterDepthMeters > 0
+            ? NaN
+            : surf.cells[i].dischargeM3S
+          : NaN;
       case "chemistry":
         return composition(run, stack, o.element).ppm;
       case "layers":
@@ -130,6 +156,10 @@ export function values(
   const unit = {
     plate: "ID",
     thickness: "km",
+    elevation: "m",
+    precipitation: "m/yr",
+    temperature: "°C",
+    discharge: "m³/s",
     chemistry: "ppm",
     layers: "layers",
     inventory: "kg",
@@ -137,21 +167,28 @@ export function values(
     magnetic: "µT",
     rate: "cm/yr",
   }[o.field];
-  const palette = o.field === "thickness" ? terrain : heat;
+  const palette =
+    o.field === "thickness" || o.field === "elevation" ? terrain : heat;
   const finite = data.filter(Number.isFinite);
   let min = finite.reduce((a, b) => Math.min(a, b), Infinity),
     max = finite.reduce((a, b) => Math.max(a, b), -Infinity);
   if (o.field === "thickness") {
     min = 0;
     max = 48;
+  } else if (o.field === "elevation" && surf) {
+    min = -6000;
+    max = 4000;
   }
   const colors = data.map((v) => {
     if (!Number.isFinite(v)) return "#444658";
     if (o.field === "plate")
       return plates[v] ?? "hsl(" + v * 137.508 + " 46% 59%)";
-    const t =
-        Math.min(1, Math.max(0, (v - min) / (max - min || 1))) *
-        (palette.length - 1),
+    const scaled =
+      o.field === "discharge"
+        ? (Math.log10(Math.max(1, v)) - Math.log10(Math.max(1, min))) /
+          (Math.log10(Math.max(10, max)) - Math.log10(Math.max(1, min)) || 1)
+        : (v - min) / (max - min || 1);
+    const t = Math.min(1, Math.max(0, scaled)) * (palette.length - 1),
       i = Math.floor(t);
     const rgb = [1, 3, 5].map((offset) => {
       const channel = (j: number) =>
