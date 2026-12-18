@@ -43,13 +43,13 @@ double SeasonalInsolation(double latRad, int seasonIndex, int slicesPerYear, con
 struct PlanetProfile
 {
   OrbitalState orbit;
-  double baseTempEquatorC = 28.0;
-  double baseTempPoleC = -22.0;
-  double basePrecipMYr = 1.0;
-  double meanOceanDepthMeters = 3200.0;
+  double baseTempEquatorC = 31.0;
+  double baseTempPoleC = -6.0;
+  double basePrecipMYr = 2.25;
+  double meanOceanDepthMeters = 2686.0;
   int biosphereSteps = 24;
   double biosphereDtKyr = 5.0;
-  int civilizationSteps = 32;
+  int civilizationSteps = 36;
   int equilibriumMonths = 120;
 
   /// Validate finite orbital, climatic and multi-era step controls.

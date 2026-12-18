@@ -639,10 +639,11 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         {
           const double liftKm = std::max(0.0, elevRelSL[i] - hUp) / 1000.0;
           const double cond = std::max(0.0, qIn - qs) + params.orographicScale * 0.22 * liftKm * qIn;
-          const double bg = 0.12 * qIn;
-          const double loss = std::min(0.85 * qIn, cond + bg);
-          precip[i] = params.basePrecipitationMYr * (loss / 0.25) * vertFactor;
-          qNext[i] = std::max(0.0, qIn - loss);
+          const double bg = 0.14 * qIn;
+          const double loss = std::min(0.82 * qIn, cond + bg);
+          precip[i] = params.basePrecipitationMYr * (loss / 0.17) * vertFactor;
+          const double recycle = 0.06 * std::min(qs, 0.28) * (tempC[i] > 0.0 ? 1.0 : 0.1);
+          qNext[i] = std::max(0.0, qIn - loss) + recycle;
         }
       }
       q.swap(qNext);
@@ -714,101 +715,136 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     }
   };
 
-  std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<>> pq;
-  std::vector<bool> visited(n, false);
   std::vector<double> filled(n), lakeDepth(n, 0.0), drainage(n, 0.0), discharge(n, 0.0);
   std::vector<int> downstream(n, -1), hops(n, 0);
 
-  int oceanCells = 0;
-  for (int i = 0; i < n; ++i)
+  auto runPriorityFlood = [&]()
   {
-    if (waterDepth[i] > 0.0)
-    {
-      visited[i] = true;
-      filled[i] = elevRelSL[i];
-      pq.push({ filled[i], 0, i });
-      ++oceanCells;
-    }
-  }
-  if (oceanCells == 0)
-  {
-    int minCell = 0;
-    for (int i = 1; i < n; ++i)
-      if (elevRelSL[i] < elevRelSL[minCell])
-        minCell = i;
-    visited[minCell] = true;
-    filled[minCell] = elevRelSL[minCell];
-    pq.push({ filled[minCell], 0, minCell });
-  }
+    std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<>> pq;
+    std::vector<bool> visited(n, false);
+    std::fill(lakeDepth.begin(), lakeDepth.end(), 0.0);
+    std::fill(drainage.begin(), drainage.end(), 0.0);
+    std::fill(discharge.begin(), discharge.end(), 0.0);
+    std::fill(downstream.begin(), downstream.end(), -1);
+    std::fill(hops.begin(), hops.end(), 0);
 
-  while (!pq.empty())
-  {
-    const auto top = pq.top();
-    pq.pop();
-    for (int nb : grid.Neighbors(top.cell))
+    int oceanCells = 0;
+    for (int i = 0; i < n; ++i)
     {
-      if (visited[nb])
-        continue;
-      visited[nb] = true;
-      downstream[nb] = top.cell;
-      filled[nb] = std::max(elevRelSL[nb], top.filled);
-      lakeDepth[nb] = filled[nb] - elevRelSL[nb];
-      hops[nb] = top.hops + 1;
-      pq.push({ filled[nb], hops[nb], nb });
-    }
-  }
-
-  for (int i = 0; i < n; ++i)
-  {
-    if (waterDepth[i] > 0.0 || lakeDepth[i] > 0.0)
-      continue;
-    double bestSlope = 0.0;
-    for (int nb : grid.Neighbors(i))
-    {
-      if (!(filled[nb] < filled[i]))
-        continue;
-      const double arc = std::atan2(grid.Center(i).cross(grid.Center(nb)).norm(), grid.Center(i).dot(grid.Center(nb)));
-      if (!(arc > 0.0))
-        continue;
-      const double slope = (filled[i] - filled[nb]) / arc;
-      if (slope > bestSlope)
+      if (waterDepth[i] > 0.0)
       {
-        bestSlope = slope;
-        downstream[i] = nb;
+        visited[i] = true;
+        filled[i] = elevRelSL[i];
+        pq.push({ filled[i], 0, i });
+        ++oceanCells;
       }
     }
-  }
-
-  std::vector<int> order(n);
-  std::iota(order.begin(), order.end(), 0);
-  std::ranges::sort(order,
-                    [&](int a, int b)
-                    {
-                      if (filled[a] != filled[b])
-                        return filled[a] > filled[b];
-                      if (hops[a] != hops[b])
-                        return hops[a] > hops[b];
-                      return a > b;
-                    });
-
-  for (int i = 0; i < n; ++i)
-  {
-    if (waterDepth[i] == 0.0)
+    if (oceanCells == 0)
     {
-      drainage[i] = area[i];
-      discharge[i] = area[i] * precip[i] / kSecondsPerYr;
+      int minCell = 0;
+      for (int i = 1; i < n; ++i)
+        if (elevRelSL[i] < elevRelSL[minCell])
+          minCell = i;
+      visited[minCell] = true;
+      filled[minCell] = elevRelSL[minCell];
+      pq.push({ filled[minCell], 0, minCell });
     }
-  }
-  for (int i : order)
-  {
-    if (waterDepth[i] > 0.0)
-      continue;
-    const int sink = downstream[i];
-    if (sink >= 0)
+
+    while (!pq.empty())
     {
-      drainage[sink] += drainage[i];
-      discharge[sink] += discharge[i];
+      const auto top = pq.top();
+      pq.pop();
+      for (int nb : grid.Neighbors(top.cell))
+      {
+        if (visited[nb])
+          continue;
+        visited[nb] = true;
+        downstream[nb] = top.cell;
+        filled[nb] = std::max(elevRelSL[nb], top.filled);
+        lakeDepth[nb] = filled[nb] - elevRelSL[nb];
+        hops[nb] = top.hops + 1;
+        pq.push({ filled[nb], hops[nb], nb });
+      }
     }
+
+    for (int i = 0; i < n; ++i)
+    {
+      if (waterDepth[i] > 0.0 || lakeDepth[i] > 0.0)
+        continue;
+      double bestSlope = 0.0;
+      for (int nb : grid.Neighbors(i))
+      {
+        if (!(filled[nb] < filled[i]))
+          continue;
+        const double arc = std::atan2(grid.Center(i).cross(grid.Center(nb)).norm(), grid.Center(i).dot(grid.Center(nb)));
+        if (!(arc > 0.0))
+          continue;
+        const double slope = (filled[i] - filled[nb]) / arc;
+        if (slope > bestSlope)
+        {
+          bestSlope = slope;
+          downstream[i] = nb;
+        }
+      }
+    }
+
+    std::vector<int> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::sort(order,
+                      [&](int a, int b)
+                      {
+                        if (filled[a] != filled[b])
+                          return filled[a] > filled[b];
+                        if (hops[a] != hops[b])
+                          return hops[a] > hops[b];
+                        return a > b;
+                      });
+
+    for (int i = 0; i < n; ++i)
+    {
+      if (waterDepth[i] == 0.0)
+      {
+        drainage[i] = area[i];
+        discharge[i] = area[i] * precip[i] / kSecondsPerYr;
+      }
+    }
+    for (int i : order)
+    {
+      if (waterDepth[i] > 0.0)
+        continue;
+      const int sink = downstream[i];
+      if (sink >= 0)
+      {
+        drainage[sink] += drainage[i];
+        discharge[sink] += discharge[i];
+      }
+    }
+  };
+
+  runPriorityFlood();
+
+  // Fluvial erosion-deposition relaxation builds wide lowland alluvial plains and coastal deltas
+  // strictly above sea level while preserving ocean volume and land-sea boundaries.
+  for (int pass = 0; pass < 3; ++pass)
+  {
+    for (int i = 0; i < n; ++i)
+    {
+      if (waterDepth[i] > 0.0 || downstream[i] < 0)
+        continue;
+      const int sink = downstream[i];
+      const double sinkElev = waterDepth[sink] > 0.0 ? 0.0 : elevRelSL[sink];
+      const double drop = elevRelSL[i] - sinkElev;
+      if (drop <= 180.0)
+        continue;
+      const double erode = std::min(0.20 * drop, 55.0 * std::sqrt(std::max(1.0, discharge[i]) / 8.0e3));
+      elevRelSL[i] = std::max(0.0, elevRelSL[i] - erode);
+      if (waterDepth[sink] == 0.0 && elevRelSL[sink] < 900.0)
+      {
+        const double aggrade = std::min(drop * 0.35, erode * (area[i] / std::max(1.0, area[sink])) * 0.70);
+        elevRelSL[sink] = std::min(elevRelSL[i], elevRelSL[sink] + aggrade);
+      }
+    }
+    runPriorityFlood();
   }
 
   PlanetarySurface result{};

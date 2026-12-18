@@ -403,7 +403,7 @@ void StepOrbitalClimate(BiosphereState& st, double dtKyr, double volcanicCooling
       maxI = std::max(maxI, ins);
     }
     const double meanI = 0.5 * (minI + maxI);
-    const double obliqAnomaly = (meanI - 340.0) * 0.015;
+    const double obliqAnomaly = (meanI - 275.0) * 0.015;
     const double vegAlbedoFeedback = base.waterDepthMeters == 0.0 ? eco.vegAlbedoFeedbackC * st.cells[i].vegetationCover : 0.0;
     const double targetT = base.temperatureC + obliqAnomaly + vegAlbedoFeedback - pulseCooling;
 
@@ -490,8 +490,9 @@ void StepBiomeSuccession(BiosphereState& st, double dtKyr)
     const double eqBiomass = c.nppKgCM2Yr * eco.biomassTurnoverYr;
     c.biomassKgCM2 += relax * (eqBiomass - c.biomassKgCM2);
     c.vegetationCover = std::clamp(c.biomassKgCM2 / std::max(1.0, eco.biomassTurnoverYr), 0.0, 0.98);
-    const double soilBase = rule ? std::max(0.05, rule->soilDepthM * 0.35) : 0.15;
-    const double eqSoil = std::clamp(soilBase + 1.35 * c.vegetationCover + 0.15 * std::min(2.0, c.meanPrecipMYr), 0.02, 3.0);
+    const double soilBase = rule ? std::max(0.05, rule->soilDepthM * 0.45) : 0.25;
+    const double alluvialBonus = base.elevationMeters < 900.0 ? std::min(1.6, 0.28 * std::log10(1.0 + base.dischargeM3S)) : 0.0;
+    const double eqSoil = std::clamp(soilBase + 1.55 * c.vegetationCover + 0.35 * std::min(2.5, c.meanPrecipMYr) + alluvialBonus, 0.05, 4.5);
     c.soilDepthMeters += eco.soilRelaxationScale * relax * (eqSoil - c.soilDepthMeters);
 
     if ((prev != c.biome || prevId != c.biomeId) && st.events.size() < 256)
@@ -721,11 +722,13 @@ BiosphereResult RunBiosphereEra(const Math::SurfaceGrid& grid,
     {
       st.cells[i].biome = rule->legacyClass;
       st.cells[i].biomeId = rule->id;
+      st.cells[i].soilDepthMeters = rule->soilDepthM;
     }
     else
     {
       st.cells[i].biome = ClassifyBiome(cs.temperatureC, cs.precipitationMetersYr, cs.elevationMeters);
       st.cells[i].biomeId = std::string(BiomeClassKey(st.cells[i].biome));
+      st.cells[i].soilDepthMeters = 0.4;
     }
   }
 

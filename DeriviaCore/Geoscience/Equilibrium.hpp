@@ -34,6 +34,7 @@ struct CouplingMonthlyRecord
   double globalNpp = 0.0;
   double economicBalance = 0.0;
   double temperatureDriftC = 0.0;
+  double meanLandSoilMoisture = 0.0;
 };
 
 /// Per-cell seasonal coupling amplitude summary across the multi-year simulation window.
@@ -60,6 +61,7 @@ struct SeasonalMonthFrame
   double meanTempC = 0.0;
   double meanPrecipMYr = 0.0;
   double meanSoilMoisture = 0.0;
+  double meanLandSoilMoisture = 0.0;
   double globalRunoffM3S = 0.0;
   double globalNpp = 0.0;
   double economicBalance = 0.0;
@@ -70,6 +72,10 @@ struct SeasonalMonthFrame
   std::vector<double> verticalWindMS;
   std::vector<double> windScale;
   std::vector<double> oceanCurrentScale;
+  std::vector<double> windEastMS;
+  std::vector<double> windNorthMS;
+  std::vector<double> oceanEastMS;
+  std::vector<double> oceanNorthMS;
   std::vector<double> harvest;
 };
 
@@ -95,6 +101,7 @@ struct EquilibriumState
   int monthsTotal = 120;
   double radiusMeters = 6371200.0;
   double totalArea = 0.0;
+  double landAreaSum = 0.0;
   double tideFactor = 1.0;
   OrbitalState orbit;
   const Math::SurfaceGrid* grid = nullptr;
@@ -118,6 +125,7 @@ struct EquilibriumState
   double tempArea = 0.0;
   double precipArea = 0.0;
   double moistArea = 0.0;
+  double landMoistArea = 0.0;
   double nppTotal = 0.0;
   double supplyTotal = 0.0;
   double demandTotal = 0.0;

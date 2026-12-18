@@ -24,6 +24,7 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
       st.tempArea = 0.0;
       st.precipArea = 0.0;
       st.moistArea = 0.0;
+      st.landMoistArea = 0.0;
       st.nppTotal = 0.0;
       st.supplyTotal = 0.0;
       st.demandTotal = 0.0;
@@ -122,21 +123,26 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
         st.tempArea += st.area[i] * st.temp[i];
         st.precipArea += st.area[i] * st.precip[i];
         st.moistArea += st.area[i] * st.moisture[i];
-        if (st.surface->cells[i].waterDepthMeters == 0.0 && st.civilization->ownerFaction[i] >= 0)
+        if (st.surface->cells[i].waterDepthMeters == 0.0)
         {
-          st.supplyTotal += st.harvest[i] * 1.4 + 0.15 * st.civilization->mineralRichness[i];
-          st.demandTotal += 0.38;
+          st.landMoistArea += st.area[i] * st.moisture[i];
+          if (st.civilization->ownerFaction[i] >= 0)
+          {
+            st.supplyTotal += st.harvest[i] * 1.4 + 0.15 * st.civilization->mineralRichness[i];
+            st.demandTotal += 0.38;
+          }
         }
       }
 
       const double meanT = st.tempArea / st.totalArea;
       const double meanP = st.precipArea / st.totalArea;
       const double meanM = st.moistArea / st.totalArea;
+      const double meanLandM = st.landAreaSum > 0.0 ? st.landMoistArea / st.landAreaSum : meanM;
       const double econBal = st.supplyTotal / std::max(1.0, st.demandTotal);
       const double drift = st.month == 0 ? 0.0 : meanT - st.prevMonthMeanT;
       st.prevMonthMeanT = meanT;
       st.econSum += econBal;
-      st.monthly.push_back({ st.month, meanT, meanP, meanM, st.nppTotal, econBal, drift });
+      st.monthly.push_back({ st.month, meanT, meanP, meanM, st.nppTotal, econBal, drift, meanLandM });
 
       if (st.month >= st.monthsTotal - 24 && st.month < st.monthsTotal - 12)
       {
@@ -169,6 +175,7 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
         mf.meanTempC = meanT;
         mf.meanPrecipMYr = meanP;
         mf.meanSoilMoisture = meanM;
+        mf.meanLandSoilMoisture = meanLandM;
         mf.globalNpp = st.nppTotal;
         mf.economicBalance = econBal;
         mf.tempC = st.temp;
@@ -179,22 +186,91 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
         mf.verticalWindMS.resize(n);
         mf.windScale.resize(n);
         mf.oceanCurrentScale.resize(n);
+        mf.windEastMS.resize(n, 0.0);
+        mf.windNorthMS.resize(n, 0.0);
+        mf.oceanEastMS.resize(n, 0.0);
+        mf.oceanNorthMS.resize(n, 0.0);
+
+        // Compute zonal-mean temperatures and land-sea thermal pressure anomaly for Matsuno-Gill monsoons.
+        std::array<double, 18> binArea{}, binTemp{};
+        for (int i = 0; i < n; ++i)
+        {
+          const int bin = std::clamp(static_cast<int>((st.lat[i] + 0.5 * std::numbers::pi) / std::numbers::pi * 18.0), 0, 17);
+          binArea[bin] += st.area[i];
+          binTemp[bin] += st.area[i] * st.temp[i];
+        }
+        std::vector<double> pAnom(n, 0.0);
+        for (int i = 0; i < n; ++i)
+        {
+          const int bin = std::clamp(static_cast<int>((st.lat[i] + 0.5 * std::numbers::pi) / std::numbers::pi * 18.0), 0, 17);
+          const double zMean = binArea[bin] > 0.0 ? binTemp[bin] / binArea[bin] : meanT;
+          const double amp = st.surface->cells[i].waterDepthMeters == 0.0 ? 1.8 : 0.45;
+          pAnom[i] = -amp * (st.temp[i] - zMean);
+        }
 
         double wArea = 0.0;
         for (int i = 0; i < n; ++i)
         {
-          if (st.surface->cells[i].waterDepthMeters == 0.0)
+          const auto& cs = st.surface->cells[i];
+          if (cs.waterDepthMeters == 0.0)
             mf.globalRunoffM3S += st.runoff[i];
           const double latEff = std::clamp(st.lat[i] - itczRad, -0.5 * std::numbers::pi, 0.5 * std::numbers::pi);
           const double omega = 0.014 * std::cos(3.0 * latEff) * std::cos(latEff);
           mf.verticalWindMS[i] = omega;
           wArea += st.area[i] * omega;
 
+          const Math::Vec cI = st.grid->Center(i);
+          const Math::TangentFrame frame = Math::LocalFrame(cI);
+          double xx = 0.0, xy = 0.0, yy = 0.0, bx = 0.0, by = 0.0;
+          for (int nb : st.grid->Neighbors(i))
+          {
+            const Math::Vec dc = st.grid->Center(nb) - cI;
+            const double dx = dc.dot(frame.east);
+            const double dy = dc.dot(frame.north);
+            const double d2 = dx * dx + dy * dy;
+            if (!(d2 > 0.0))
+              continue;
+            const double w = 1.0 / d2;
+            const double dP = pAnom[nb] - pAnom[i];
+            xx += w * dx * dx;
+            xy += w * dx * dy;
+            yy += w * dy * dy;
+            bx += w * dx * dP;
+            by += w * dy * dP;
+          }
+          double gPx = 0.0, gPy = 0.0;
+          const double det = xx * yy - xy * xy;
+          if (det > 1e-18 * (xx + yy + 1.0))
+          {
+            gPx = (yy * bx - xy * by) / det;
+            gPy = (xx * by - xy * bx) / det;
+          }
+          const double fSign = std::sin(st.lat[i]);
+          const double mE = std::clamp(-0.55 * gPx + 0.35 * fSign * gPy, -6.5, 6.5);
+          const double mN = std::clamp(-0.55 * gPy - 0.35 * fSign * gPx, -6.5, 6.5);
+
+          const double baseE = cs.surfaceWindMS.dot(frame.east);
+          const double baseN = cs.surfaceWindMS.dot(frame.north);
+          const double uZonalShift = -8.0 * std::cos(3.0 * latEff) * std::cos(latEff);
+          mf.windEastMS[i] = 0.65 * baseE + 0.35 * uZonalShift + mE;
+          mf.windNorthMS[i] = 0.85 * baseN + mN;
+
           const double hemi = st.lat[i] >= 0.0 ? 1.0 : -1.0;
-          const bool monsoonLand = st.surface->cells[i].waterDepthMeters == 0.0 && std::abs(st.lat[i]) < 0.45;
+          const bool monsoonLand = cs.waterDepthMeters == 0.0 && std::abs(st.lat[i]) < 0.45;
           mf.windScale[i] =
             monsoonLand ? (1.0 + 0.55 * std::sin(phase) * hemi) * (std::sin(phase) * hemi < -0.5 ? -1.0 : 1.0) : std::clamp(1.0 + 0.25 * std::sin(phase) * hemi, 0.65, 1.45);
-          mf.oceanCurrentScale[i] = std::clamp(st.tideFactor * (1.0 + 0.18 * std::cos(phase - (hemi > 0.0 ? 0.0 : std::numbers::pi))), 0.65, 1.5);
+
+          const double ocScale = std::clamp(st.tideFactor * (1.0 + 0.22 * std::cos(phase - (hemi > 0.0 ? 0.0 : std::numbers::pi))), 0.65, 1.5);
+          mf.oceanCurrentScale[i] = ocScale;
+          if (cs.waterDepthMeters > 0.0)
+          {
+            const double obE = cs.oceanCurrentMS.dot(frame.east);
+            const double obN = cs.oceanCurrentMS.dot(frame.north);
+            const bool tropical = std::abs(st.lat[i]) < 0.42;
+            const double tropRev = tropical ? std::cos(phase - 0.25 * std::numbers::pi) : 1.0;
+            mf.oceanEastMS[i] = obE * ocScale * (tropical ? (0.45 + 0.55 * tropRev) : 1.0) + 0.03 * mE;
+            mf.oceanNorthMS[i] = obN * ocScale * (tropical ? (0.45 + 0.55 * tropRev) : 1.0) + 0.03 * mN;
+          }
         }
         const double wBias = st.totalArea > 0.0 ? wArea / st.totalArea : 0.0;
         for (int i = 0; i < n; ++i)
@@ -221,6 +297,7 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
       ctx.metrics["mean_temp_c"] = cur.meanTempC;
       ctx.metrics["mean_precip_m_yr"] = cur.meanPrecipMYr;
       ctx.metrics["mean_soil_moisture"] = cur.meanSoilMoisture;
+      ctx.metrics["mean_land_soil_moisture"] = cur.meanLandSoilMoisture;
       ctx.metrics["economic_balance"] = cur.economicBalance;
       ctx.metrics["month"] = static_cast<double>(st.month);
 
@@ -295,6 +372,8 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
   {
     st.area[i] = grid.CellArea(i, radiusMeters);
     st.totalArea += st.area[i];
+    if (surface.cells[i].waterDepthMeters == 0.0)
+      st.landAreaSum += st.area[i];
     st.lat[i] = std::asin(std::clamp(grid.Center(i).z(), -1.0, 1.0));
     st.temp[i] = biosphere.cells[i].meanTempC;
     st.moisture[i] = surface.cells[i].waterDepthMeters > 0.0 ? 1.0 : std::clamp(0.45 * biosphere.cells[i].meanPrecipMYr, 0.05, 0.95);

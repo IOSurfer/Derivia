@@ -1,0 +1,43 @@
+{
+  "erosion_m_myr": 55,
+  "processes": {
+    "diffusion_km2_myr": 8,
+    "stream_power_per_myr": 0.05,
+    "gap_reach": 1.25,
+    "mantle_km": 35,
+    "boundary_response": 0.14,
+    "transform_ratio": 1.5,
+    "melt_per_myr": 0.12,
+    "emplacement_per_myr": 0.45,
+    "leaching_per_myr": 0.08,
+    "precipitation_per_myr": 0.5,
+    "partition": {
+      "Li": 0.15,
+      "Rb": 0.04,
+      "Sr": 0.18,
+      "Ba": 0.05,
+      "La": 0.06,
+      "Ce": 0.08,
+      "Nd": 0.12,
+      "U": 0.04,
+      "Th": 0.04,
+      "Zr": 0.15,
+      "Nb": 0.06,
+      "Ta": 0.06,
+      "Sn": 0.12,
+      "W": 0.08,
+      "Au": 0.08,
+      "Ag": 0.12,
+      "Mo": 0.1,
+      "Cu": 0.22,
+      "Zn": 0.35,
+      "Pb": 0.14,
+      "As": 0.1,
+      "Sb": 0.09,
+      "Ni": 3.8,
+      "Cr": 5.2,
+      "Co": 2.4,
+      "V": 1.8
+    }
+  }
+}

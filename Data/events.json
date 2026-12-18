@@ -5,16 +5,16 @@
       "era": "biosphere",
       "category": "VolcanicWinter",
       "priority": 30,
-      "cooldown_steps": 8,
-      "probability": 0.35,
+      "cooldown_steps": 6,
+      "probability": 0.55,
       "summary": "Large igneous province sulfur pulse cools surface briefly",
       "when": {
         "match_all": true,
-        "metrics": [{ "metric": "mean_temp_c", "op": "gt", "value": 11.0 }]
+        "metrics": [{ "metric": "mean_temp_c", "op": "gt", "value": 9.0 }]
       },
       "effect": {
-        "temp_delta_c": -1.2,
-        "precip_scale": 1.05,
+        "temp_delta_c": -0.9,
+        "precip_scale": 1.04,
         "custom_metric": "aerosol_pulses",
         "custom_delta": 1.0
       }
@@ -24,12 +24,12 @@
       "era": "biosphere",
       "category": "MegaFlood",
       "priority": 20,
-      "cooldown_steps": 6,
-      "probability": 0.5,
+      "cooldown_steps": 5,
+      "probability": 0.65,
       "summary": "Orbital monsoon surge drives basin-scale megaflooding",
       "when": {
         "match_all": true,
-        "metrics": [{ "metric": "mean_precip_m_yr", "op": "ge", "value": 1.05 }]
+        "metrics": [{ "metric": "mean_precip_m_yr", "op": "ge", "value": 0.72 }]
       },
       "effect": {
         "temp_delta_c": 0.0,
@@ -44,13 +44,13 @@
       "category": "ClimateFamine",
       "priority": 25,
       "cooldown_steps": 6,
-      "probability": 0.55,
+      "probability": 0.65,
       "summary": "Prolonged dry spell strains regional granaries",
       "when": {
         "match_all": true,
         "metrics": [
-          { "metric": "min_precip_m_yr", "op": "lt", "value": 0.4 },
-          { "metric": "settled_fraction", "op": "gt", "value": 0.02 }
+          { "metric": "min_precip_m_yr", "op": "lt", "value": 0.45 },
+          { "metric": "settled_fraction", "op": "gt", "value": 0.03 }
         ]
       },
       "effect": {
@@ -70,8 +70,8 @@
       "when": {
         "match_all": true,
         "metrics": [
-          { "metric": "progress", "op": "ge", "value": 0.78 },
-          { "metric": "settled_fraction", "op": "gt", "value": 0.1 }
+          { "metric": "progress", "op": "ge", "value": 0.72 },
+          { "metric": "settled_fraction", "op": "gt", "value": 0.08 }
         ]
       },
       "effect": {
@@ -87,11 +87,11 @@
       "category": "TradeShock",
       "priority": 20,
       "cooldown_steps": 18,
-      "probability": 0.65,
+      "probability": 0.75,
       "summary": "Dry-season soil moisture deficit tightens commodity trade balance",
       "when": {
         "match_all": true,
-        "metrics": [{ "metric": "mean_soil_moisture", "op": "lt", "value": 0.55 }]
+        "metrics": [{ "metric": "mean_land_soil_moisture", "op": "lt", "value": 0.65 }]
       },
       "effect": {
         "custom_metric": "trade_shocks",

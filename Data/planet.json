@@ -11,15 +11,15 @@
     "solar_constant_w_m2": 1361.0
   },
   "climate": {
-    "base_temp_equator_c": 28.0,
-    "base_temp_pole_c": -22.0,
-    "base_precip_m_yr": 1.0,
-    "mean_ocean_depth_m": 3200.0
+    "base_temp_equator_c": 31.0,
+    "base_temp_pole_c": -6.0,
+    "base_precip_m_yr": 2.25,
+    "mean_ocean_depth_m": 2686.0
   },
   "eras": {
     "biosphere_steps": 24,
     "biosphere_dt_kyr": 5.0,
-    "civilization_steps": 32,
+    "civilization_steps": 36,
     "equilibrium_months": 120
   }
 }
