@@ -5,6 +5,11 @@
 #include <fmt/core.h>
 #include <nlohmann/json.hpp>
 
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #ifdef DERIVIA_HAS_CGAL
 # include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 #endif
@@ -35,71 +40,69 @@
 
 namespace
 {
-struct DemoComponent
+struct SmokeProbe
 {
-  float value = 0.0f;
+  double scale = 1.0;
 };
 
-void RegisterDemoReflection()
+void CheckReflection(std::vector<std::string>& checked)
 {
-  DERIVIA_REGISTER_TYPE(DemoComponent)
-  DERIVIA_REGISTER_FIELD(DemoComponent, value);
+  DERIVIA_REGISTER_TYPE(SmokeProbe)
+  DERIVIA_REGISTER_FIELD(SmokeProbe, scale);
+
+  entt::meta_any instance{ SmokeProbe{ 2.0 } };
+  auto type = entt::resolve<SmokeProbe>(Derivia::Reflection::Context());
+  auto field = type.data(entt::hashed_string{ "scale" });
+  if (!type || !field || !field.set(instance, 4.0) || instance.cast<SmokeProbe&>().scale != 4.0)
+    throw std::runtime_error("EnTT reflection check failed");
+  checked.emplace_back("EnTT");
 }
 
-void RunReflectionDemo()
-{
-  RegisterDemoReflection();
-
-  DemoComponent demo{ 3.14f };
-  entt::meta_any instance{ demo };
-  auto type = entt::resolve<DemoComponent>(Derivia::Reflection::Context());
-  auto field = type.data(entt::hashed_string{ "value" });
-
-  fmt::print("[EnTT] DemoComponent.value (before) = {}\n", field.get(instance).cast<float>());
-  field.set(instance, 42.0f);
-  fmt::print("[EnTT] DemoComponent.value (after)  = {}\n", instance.cast<DemoComponent&>().value);
-}
-
-void RunEigenDemo()
+void CheckEigen(std::vector<std::string>& checked)
 {
   Eigen::Vector3d a(1.0, 2.0, 3.0);
   Eigen::Vector3d b(4.0, 5.0, 6.0);
-  fmt::print("[Eigen] dot(a, b) = {}\n", a.dot(b));
+  if (std::abs(a.dot(b) - 32.0) > 1e-12)
+    throw std::runtime_error("Eigen dot product check failed");
+  checked.emplace_back("Eigen");
 }
 
-void RunJsonDemo()
+void CheckJson(std::vector<std::string>& checked)
 {
-  nlohmann::json j;
-  j["engine"] = "Derivia";
-  j["cxx_standard"] = 20;
-  fmt::print("[nlohmann_json] {}\n", j.dump());
+  nlohmann::json payload = { { "project", "Derivia" }, { "standard", 20 } };
+  auto roundTrip = nlohmann::json::parse(payload.dump());
+  if (roundTrip.at("project") != "Derivia" || roundTrip.at("standard") != 20)
+    throw std::runtime_error("nlohmann_json round-trip check failed");
+  checked.emplace_back("nlohmann_json");
 }
 
 #ifdef DERIVIA_HAS_CGAL
-void RunCgalDemo()
+void CheckCgal(std::vector<std::string>& checked)
 {
   using Kernel = CGAL::Exact_predicates_inexact_constructions_kernel;
-  Kernel::Point_2 p(0, 0);
-  Kernel::Point_2 q(3, 4);
-  fmt::print("[CGAL] squared_distance(p, q) = {}\n", CGAL::squared_distance(p, q));
+  if (CGAL::squared_distance(Kernel::Point_2(0, 0), Kernel::Point_2(3, 4)) != 25)
+    throw std::runtime_error("CGAL geometry check failed");
+  checked.emplace_back("CGAL");
 }
 #endif
 
 #ifdef DERIVIA_HAS_LIBIGL
-void RunLibiglDemo()
+void CheckLibigl(std::vector<std::string>& checked)
 {
-  Eigen::MatrixXd V(3, 3);
-  V << 0, 0, 0, 1, 0, 0, 0, 1, 0;
-  Eigen::MatrixXi F(1, 3);
-  F << 0, 1, 2;
+  Eigen::MatrixXd vertices(3, 3);
+  vertices << 0, 0, 0, 1, 0, 0, 0, 1, 0;
+  Eigen::MatrixXi faces(1, 3);
+  faces << 0, 1, 2;
   Eigen::VectorXd doubleArea;
-  igl::doublearea(V, F, doubleArea);
-  fmt::print("[libigl] triangle double-area = {}\n", doubleArea(0));
+  igl::doublearea(vertices, faces, doubleArea);
+  if (std::abs(doubleArea(0) - 1.0) > 1e-12)
+    throw std::runtime_error("libigl area check failed");
+  checked.emplace_back("libigl");
 }
 #endif
 
 #ifdef DERIVIA_HAS_CERES
-struct SquareResidual
+struct LinearResidual
 {
   template <typename T>
   bool operator()(const T* const x, T* residual) const
@@ -109,49 +112,50 @@ struct SquareResidual
   }
 };
 
-void RunCeresDemo()
+void CheckCeres(std::vector<std::string>& checked)
 {
   double x = 0.0;
   ceres::Problem problem;
-  problem.AddResidualBlock(new ceres::AutoDiffCostFunction<SquareResidual, 1, 1>(new SquareResidual()), nullptr, &x);
-
+  problem.AddResidualBlock(new ceres::AutoDiffCostFunction<LinearResidual, 1, 1>(new LinearResidual()), nullptr, &x);
   ceres::Solver::Options options;
   options.minimizer_progress_to_stdout = false;
   ceres::Solver::Summary summary;
   ceres::Solve(options, &problem, &summary);
-  fmt::print("[Ceres] solved x = {} (expected 5)\n", x);
+  if (!summary.IsSolutionUsable() || std::abs(x - 5.0) > 1e-6)
+    throw std::runtime_error("Ceres solver check failed");
+  checked.emplace_back("Ceres");
 }
 #endif
 
 #ifdef DERIVIA_HAS_ASSIMP
-void RunAssimpDemo()
+void CheckAssimp(std::vector<std::string>& checked)
 {
   Assimp::Importer importer;
-  fmt::print("[Assimp] version {}.{}.{}\n", aiGetVersionMajor(), aiGetVersionMinor(), aiGetVersionRevision());
+  if (aiGetVersionMajor() == 0 && aiGetVersionMinor() == 0)
+    throw std::runtime_error("Assimp version check failed");
+  checked.emplace_back("Assimp");
 }
 #endif
 
 #ifdef DERIVIA_HAS_PYTHON
-void RunPythonDemo()
+void CheckPython(std::vector<std::string>& checked)
 {
   pybind11::scoped_interpreter guard{};
-  pybind11::exec("print('[pybind11] embedded python says 1 + 1 =', 1 + 1)");
+  if (pybind11::eval("2 + 2").cast<int>() != 4)
+    throw std::runtime_error("pybind11 check failed");
+  checked.emplace_back("pybind11");
 }
 #endif
 
 #ifdef DERIVIA_HAS_GUI
-void RunGuiDemo()
+void CheckGui(std::vector<std::string>& checked)
 {
   if (!glfwInit())
-  {
-    fmt::print("[imgui] glfwInit failed, skipping GUI demo\n");
     return;
-  }
 
-  GLFWwindow* window = glfwCreateWindow(640, 480, "Derivia Smoke Test", nullptr, nullptr);
+  GLFWwindow* window = glfwCreateWindow(320, 240, "Derivia Smoke Check", nullptr, nullptr);
   if (!window)
   {
-    fmt::print("[imgui] glfwCreateWindow failed, skipping GUI demo\n");
     glfwTerminate();
     return;
   }
@@ -162,64 +166,66 @@ void RunGuiDemo()
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init("#version 130");
 
-  for (int frame = 0; frame < 3 && !glfwWindowShouldClose(window); ++frame)
-  {
-    glfwPollEvents();
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
-    ImGui::NewFrame();
-    ImGui::Begin("Derivia");
-    ImGui::Text("Smoke test frame %d", frame);
-    ImGui::End();
-    ImGui::Render();
-    glfwSwapBuffers(window);
-  }
+  glfwPollEvents();
+  ImGui_ImplOpenGL3_NewFrame();
+  ImGui_ImplGlfw_NewFrame();
+  ImGui::NewFrame();
+  ImGui::Render();
+  glfwSwapBuffers(window);
 
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
   glfwDestroyWindow(window);
   glfwTerminate();
-  fmt::print("[imgui] opened and closed a GLFW/OpenGL3 window\n");
+  checked.emplace_back("ImGui/GLFW");
 }
 #endif
 } // namespace
 
 int main(int argc, char** argv)
 {
-  CLI::App app{ "Derivia superbuild smoke test" };
+  CLI::App app{ "Derivia superbuild dependency smoke check" };
   bool headless = false;
-  app.add_flag("--headless", headless, "Skip the imgui/GLFW window demo");
+  app.add_flag("--headless", headless, "Skip the optional GLFW/ImGui context check");
   CLI11_PARSE(app, argc, argv);
 
-  fmt::print("Derivia smoke test starting\n");
-
-  RunReflectionDemo();
-  RunEigenDemo();
-  RunJsonDemo();
+  try
+  {
+    std::vector<std::string> checked;
+    CheckReflection(checked);
+    CheckEigen(checked);
+    CheckJson(checked);
 
 #ifdef DERIVIA_HAS_CGAL
-  RunCgalDemo();
+    CheckCgal(checked);
 #endif
 #ifdef DERIVIA_HAS_LIBIGL
-  RunLibiglDemo();
+    CheckLibigl(checked);
 #endif
 #ifdef DERIVIA_HAS_CERES
-  RunCeresDemo();
+    CheckCeres(checked);
 #endif
 #ifdef DERIVIA_HAS_ASSIMP
-  RunAssimpDemo();
+    CheckAssimp(checked);
 #endif
 #ifdef DERIVIA_HAS_PYTHON
-  RunPythonDemo();
+    CheckPython(checked);
 #endif
 #ifdef DERIVIA_HAS_GUI
-  if (!headless)
-  {
-    RunGuiDemo();
-  }
+    if (!headless)
+      CheckGui(checked);
 #endif
 
-  fmt::print("Derivia smoke test finished\n");
-  return 0;
+    fmt::print("DeriviaSmokeTest verified:");
+    for (const auto& name : checked)
+      fmt::print(" {}", name);
+    fmt::print("\n");
+    return 0;
+  }
+  catch (const std::exception& e)
+  {
+    fmt::print(stderr, "DeriviaSmokeTest failed: {}\n", e.what());
+    return 1;
+  }
 }

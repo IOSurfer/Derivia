@@ -43,3 +43,5 @@ build
 *.dwo
 /Workspace/
 /DeriviaApps/Atlas/node_modules/
+__pycache__/
+*.py[cod]
