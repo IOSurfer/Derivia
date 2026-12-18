@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "seed": 42,
+  "rings": 32,
+  "radius_km": 6371.2,
+  "plate_count": 14,
+  "plate_speed_cm_yr": 5,
+  "continental_fraction": 0.38,
+  "crust_mixing": 0.25,
+  "erosion_m_myr": 35,
+  "field_model": "procedural",
+  "equatorial_field_uT": 30,
+  "tilt_deg": 11,
+  "multipole_fraction": 0.12,
+  "step_myr": 2,
+  "steps": 10,
+  "log_level": "info"
+}
