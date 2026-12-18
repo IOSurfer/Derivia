@@ -1,4 +1,5 @@
 #include "Surface.hpp"
+#include "DeriviaCore/Math/Calculus.hpp"
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <array>
@@ -847,5 +848,77 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const State& stat
 {
   const ChunkIndex chunks(grid, state, radiusMeters);
   return ComputeSurface(grid, chunks, params);
+}
+
+Operator ClimateCoupledErosion(double baseMetersMyr, double streamPower, double glacialBoost, SurfaceParameters surfaceParams)
+{
+  if (!std::isfinite(baseMetersMyr) || baseMetersMyr < 0.0 || !std::isfinite(streamPower) || streamPower < 0.0)
+    throw std::invalid_argument("Invalid climate-coupled erosion rates");
+  if (!std::isfinite(glacialBoost) || glacialBoost < 1.0)
+    throw std::invalid_argument("Invalid glacial erosion boost");
+  surfaceParams.Validate();
+
+  return [baseMetersMyr, streamPower, glacialBoost, surfaceParams](const Step& step)
+  {
+    const auto surface = ComputeSurface(step.grid, step.state, step.radius, surfaceParams);
+    const auto& parcels = step.state.parcels;
+    const auto& buckets = step.bins;
+    const int n = step.grid.Size();
+    const double precipNorm = std::max(0.05, surfaceParams.basePrecipitationMYr);
+
+    std::vector<double> drainage(n, 0.0), height(n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+      drainage[i] = step.Area(i);
+      height[i] = parcels[i].Height(step.Area(i));
+    }
+
+    std::vector<int> downstream(n), order(n);
+    std::iota(order.begin(), order.end(), 0);
+    downstream = order;
+    for (int i = 0; i < n; ++i)
+    {
+      const int cell = step.cells[i];
+      if (height[i] <= 0.0 || surface.cells[cell].waterDepthMeters > 0.0)
+        continue;
+      int sink = i;
+      auto stencil = step.grid.Neighbors(cell);
+      std::vector<int> adjacent(stencil.begin(), stencil.end());
+      adjacent.push_back(cell);
+      for (int j : adjacent)
+        for (int k : buckets[j])
+          if (height[k] < height[sink])
+            sink = k;
+      downstream[i] = sink;
+    }
+
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return height[a] > height[b]; });
+    std::vector<Transfer> result;
+    for (int i : order)
+    {
+      const int sink = downstream[i];
+      if (i == sink)
+        continue;
+      drainage[sink] += drainage[i];
+      const int cell = step.cells[i];
+      const auto& cs = surface.cells[cell];
+      if (cs.waterDepthMeters > 0.0)
+        continue;
+
+      const double rainFactor = std::clamp(cs.precipitationMetersYr / precipNorm, 0.2, 3.0);
+      const double iceFactor = cs.iceThicknessMeters > 50.0 ? glacialBoost : 1.0;
+      const double factor = rainFactor * iceFactor;
+      const double relief = height[i] - height[sink];
+      double depth = std::min({ baseMetersMyr * factor * step.dtMyr, height[i], 0.25 * relief });
+      if (streamPower > 0.0)
+      {
+        const double length = std::max(Math::Geodesic(parcels[i].normal, parcels[sink].normal, step.radius), 0.25 * std::sqrt(step.Area(i)));
+        depth = std::min(depth, -relief * std::expm1(-streamPower * factor * step.dtMyr * std::sqrt(drainage[i]) / length));
+      }
+      if (depth > 0.0)
+        result.push_back({ i, sink, depth * step.Area(i) * 2700.0, Process::Erosion, Reservoir::Crust, Reservoir::Crust });
+    }
+    return result;
+  };
 }
 } // namespace Derivia::Geo

@@ -102,4 +102,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
 
 /// Convenience overload constructing a temporary ChunkIndex from state and radiusMeters.
 PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const State& state, double radiusMeters, const SurfaceParameters& params = {});
+
+/// Climate- and glacier-modulated deep-time erosion operator coupling Surface precipitation and ice sheets into Evolution.
+Operator ClimateCoupledErosion(double baseMetersMyr, double streamPower = 0.0, double glacialBoost = 1.5, SurfaceParameters surfaceParams = SurfaceParameters::GeologicalCoarse());
 } // namespace Derivia::Geo

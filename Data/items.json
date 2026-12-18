@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "item_id": "ore_porphyry_cu",
+      "display_name": "Porphyry Copper-Molybdenum Ore",
+      "deposit_class": "porphyry_cu",
+      "hardness_mohs": 4.5,
+      "metallurgy_tags": ["flotation", "smelt_cu", "byproduct_mo_au"]
+    },
+    {
+      "item_id": "ore_hydrothermal_vein",
+      "display_name": "Polymetallic Sulfide Vein Ore",
+      "deposit_class": "hydrothermal_vein",
+      "hardness_mohs": 5.5,
+      "metallurgy_tags": ["crushing", "cyanidation_or_smelt", "cu_zn_au_ag"]
+    },
+    {
+      "item_id": "ore_magmatic_ni_cu",
+      "display_name": "Magmatic Nickel-Copper-PGE Ore",
+      "deposit_class": "magmatic_ni_cu",
+      "hardness_mohs": 5.0,
+      "metallurgy_tags": ["magnetic_sep", "flash_smelt_ni_cu", "pge_refining"]
+    },
+    {
+      "item_id": "ore_rare_metal_pegmatite",
+      "display_name": "Rare-Metal & REE Pegmatite Ore",
+      "deposit_class": "pegmatite_rare_metal",
+      "hardness_mohs": 6.5,
+      "metallurgy_tags": ["dense_media", "acid_leach_ree_u_li"]
+    },
+    {
+      "item_id": "ore_heavy_placer",
+      "display_name": "Heavy-Mineral Placer Concentrate",
+      "deposit_class": "placer",
+      "hardness_mohs": 6.0,
+      "metallurgy_tags": ["gravity_sep", "electrostatic_ti_zr_ree"]
+    },
+    {
+      "item_id": "core_drill_specimen",
+      "display_name": "Provenance-Indexed Drill Core",
+      "deposit_class": "unenriched",
+      "hardness_mohs": 5.5,
+      "metallurgy_tags": ["assay", "petrography", "museum_archive"]
+    }
+  ]
+}
