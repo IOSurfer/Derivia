@@ -154,4 +154,55 @@ LocalChunk ChunkIndex::Subdivide(int cell, int resolution) const
 
   return result;
 }
+
+void SyncSubcell(Subcell& subcell, double baseElevationMeters)
+{
+  if (!std::isfinite(subcell.areaM2) || !(subcell.areaM2 > 0.0))
+    throw std::invalid_argument("Invalid subcell area");
+
+  double depth = 0.0;
+  for (size_t i = subcell.strata.size(); i > 0; --i)
+  {
+    auto& st = subcell.strata[i - 1];
+    st.thicknessMeters = st.layer.kg.dot(kSpecificVolume) / subcell.areaM2;
+    st.topDepthMeters = depth;
+    depth += st.thicknessMeters;
+    st.bottomDepthMeters = depth;
+  }
+  subcell.thicknessMeters = depth;
+  subcell.surfaceMeters = baseElevationMeters + depth;
+
+  for (auto& col : subcell.columns)
+    col.crust.clear();
+  for (const auto& st : subcell.strata)
+  {
+    auto it = std::ranges::find_if(subcell.columns, [&](const Column& c) { return c.parcel == st.parcel && c.plate == st.plate; });
+    if (it == subcell.columns.end())
+      subcell.columns.push_back({ st.parcel, st.plate, 0.0, { st.layer }, {}, {}, {} });
+    else
+      it->crust.push_back(st.layer);
+  }
+
+  std::vector<DepositSite> updatedDeposits;
+  for (size_t i = subcell.strata.size(); i > 0; --i)
+  {
+    const auto& st = subcell.strata[i - 1];
+    if (st.layer.elements.size() > 0)
+      updatedDeposits.push_back({ st.parcel, st.plate, Reservoir::Crust, i == subcell.strata.size(), st.topDepthMeters, st.bottomDepthMeters, st.layer });
+  }
+  for (Reservoir res : { Reservoir::Fluid, Reservoir::Melt })
+  {
+    for (const auto& col : subcell.columns)
+    {
+      const auto& stack = res == Reservoir::Fluid ? col.fluid : col.melt;
+      for (size_t i = stack.size(); i > 0; --i)
+      {
+        const auto& layer = stack[i - 1];
+        if (layer.elements.size() > 0)
+          updatedDeposits.push_back({ col.parcel, col.plate, res, false, depth, depth, layer });
+      }
+    }
+  }
+  subcell.deposits = std::move(updatedDeposits);
+}
 } // namespace Derivia::Geo

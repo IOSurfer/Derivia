@@ -71,4 +71,7 @@ private:
   double radiusMeters;
   double radiusSquared;
 };
+
+/// Recompute stratum thicknesses and depths, surface elevation, parcel columns and deposit sites.
+void SyncSubcell(Subcell& subcell, double baseElevationMeters);
 } // namespace Derivia::Geo
