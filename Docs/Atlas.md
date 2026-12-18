@@ -74,6 +74,10 @@ Use the flat view and inspector for quantitative comparisons.
 | Field | Source and interpretation |
 | --- | --- |
 | Crust thickness | Channel mass divided by density and initial area. Fixed palette from 0 to 48 km. Higher values retain the top color. |
+| Isostatic elevation | Water-loaded Airy + GDH1 bathymetry and land relief relative to solved sea level in meters (fixed-cell mode only). |
+| Precipitation | Mean annual rainfall from 3-cell wind moisture advection and orographic uplift in m/yr (fixed-cell mode only). |
+| Surface temperature | Latitude and lapse-rate surface air temperature in °C (fixed-cell mode only). |
+| River discharge | Priority-Flood routed continental runoff in $\text{m}^3/\text{s}$, displayed on a logarithmic scale (fixed-cell mode only). |
 | Plate identity | Persistent zero-based plate ID. Colors are categorical. |
 | Plate speed | Magnitude of the cross product of angular velocity and normal, multiplied by radius in km and divided by 10. Units are cm/yr. |
 | Element abundance | Selected reservoir's known element mass divided by its total mass, multiplied by one million. Only shown with full reference coverage. |

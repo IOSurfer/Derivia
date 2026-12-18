@@ -16,6 +16,19 @@ Follow the [simulation guide](Simulation.md) for controls and data layout,
 [model reference](Model.md) for the governing equations and approximations,
 and [Atlas workflow](Atlas.md) for visual inspection and replay.
 
+## Hierarchical multi-scale simulation
+
+Derivia separates planetary-scale evolution from local refinement while
+keeping the **stratigraphic column** as the authoritative data backbone from
+global cells down to regional drill-core specimens:
+
+| Tier | Owns | Time and Spatial Scale |
+| --- | --- | --- |
+| Tier 0 · Planetary Tectonics &amp; Ledger | Plate rotation, boundary/mantle-plume fluxes, 73-element conservation (`Evolution`, `Geodynamics`) | Coarse icosphere parcels, Myr steps |
+| Tier 1 · Planetary Surface Physics | Airy isostasy, GDH1 thermal subsidence, glacio-eustatic sea level, climate, Priority-Flood, hypsometry (`Surface`) | Fixed dual cells after conservative remap |
+| Tier 2 · Local Chunk &amp; Regolith Geomorphology | Gnomonic subcell placement, depth-ordered columns, local relief, outcrops (`Chunks`, `Landscape`) | Fine subcell grid inside one fixed cell |
+| Tier 3 · Regional 3D Structure &amp; Hydrogeology | Stratigraphic-column-hosted faults/folds/intrusions, Darcy/karst conduits, mineral specimens (planned) | Regional play/sampling volume |
+
 ## Spatial ownership
 
 SurfaceGrid exposes read-only centers, solid angles, point location,

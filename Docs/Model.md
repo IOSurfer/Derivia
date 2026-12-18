@@ -689,6 +689,81 @@ flowchart LR
   G -->|Finished| H[Updated relief, drainage & outcrops]
 ```
 
+## 10. Planetary geodynamics, isostasy, climate and Priority-Flood hydrology
+
+### Mantle plumes and geomagnetic polarity reversals
+
+`Derivia::Geo::MagneticPolarity` generates a deterministic polarity sequence
+$\sigma(t)\in\{+1,-1\}$ from exponentially distributed chron durations of
+mean $\tau_{\text{chron}}$ (Myr). `Derivia::Geo::MantlePlumes` places fixed
+hotspots $\mathbf q_p\in S^2$ in the deep mantle reference frame; rotating
+lithospheric parcels $\mathbf n_i$ within cutoff $2.5\,\theta_0$ undergo
+mantle-to-melt extraction with Gaussian footprint $\exp(-(\theta_{ip}/\theta_0)^2)$
+while conserving all 3 rock channels and 73 elements through the ledger.
+
+### Airy isostasy, GDH1 thermal subsidence and glacio-eustatic sea level
+
+In `Derivia::Geo::ComputeSurface`, each remapped fixed cell carries crustal
+thickness $H_i$ ($\text{m}$), effective crustal density $\rho_{c,i}$
+($\text{kg}\,\text{m}^{-3}$), NMORB mass fraction $f_{\text{oc},i}\in[0,1]$
+and mass-weighted crustal age $t_i$ ($\text{Myr}$). Water-loaded oceanic
+thermal subsidence follows Stein and Stein (1992) GDH1 plate cooling [14]:
+
+$$
+\Delta z_{\text{therm}}(t)=
+f_{\text{oc}}\Delta d_{\infty}\left[
+1-\frac{8}{\pi^2}\sum_{k=0}^{15}\frac{1}{(2k+1)^2}
+\exp\!\left(-\frac{(2k+1)^2\pi^2\kappa t}{L^2}\right)
+\right],\qquad
+\lambda=\frac{\rho_m}{\rho_m-\rho_w}.
+$$
+
+With $\rho_m=3330\;\text{kg}\,\text{m}^{-3}$, $\rho_w=1030\;\text{kg}\,\text{m}^{-3}$,
+$L=95\;\text{km}$, $\kappa=10^{-6}\;\text{m}^2\,\text{s}^{-1}$ and
+$\Delta d_{\infty}=3151\;\text{m}$, unloaded bedrock elevation relative to
+reference datum is
+
+$$
+z_{\text{air},i}=H_i\frac{\rho_m-\rho_{c,i}}{\rho_m}-z_{\text{ref}}
+-\frac{\Delta z_{\text{therm},i}}{\lambda}.
+$$
+
+Given global water inventory $V_{\text{H}_2\text{O}}$ and continental glacial
+ice volume $V_{\text{ice}}$ ($\rho_{\text{ice}}=917\;\text{kg}\,\text{m}^{-3}$),
+sea level $z_{\text{SL}}$ ($\text{m}$) solves exact piecewise-linear volume
+conservation over sorted $z_{\text{air},i}$ in $O(N\log N)$ time:
+
+$$
+V_{\text{ocean}}(z_{\text{SL}})=
+\sum_{z_{\text{air},i}<z_{\text{SL}}} \lambda A_i(z_{\text{SL}}-z_{\text{air},i})
+= V_{\text{H}_2\text{O}} - \frac{\rho_{\text{ice}}}{\rho_w}V_{\text{ice}}.
+$$
+
+### Zonal wind moisture advection, glaciation and Priority-Flood routing
+
+Tropospheric air temperature decreases with latitude and elevation above sea
+level ($0.0065\;^\circ\text{C}\,\text{m}^{-1}$). A continuous 3-cell
+Hadley–Ferrel–Polar wind field advects column vapor across `SurfaceGrid` edges,
+recharging over oceans and condensing on windward topographic uplift to
+create orographic rainbelts and leeward rain shadows [15,16]. Cold land cells
+below $T_{\text{thresh}}=-2\;^\circ\text{C}$ accumulate equilibrium continental
+ice $H_{\text{ice},i}$, which feeds back into the glacio-eustatic sea level.
+Depression filling uses the Barnes et al. (2014) Priority-Flood min-heap
+seeded at ocean cells [17], yielding strictly acyclic `downstreamCell` drainage
+so land runoff conservation matches $\sum_{\text{ocean}}Q_j=\sum_{\text{land}}A_i P_i$.
+`EvaluateHypsometry` summarizes the land/ocean bimodal elevation separation
+for comparison with Earth ETOPO statistics [18].
+
+```mermaid
+flowchart LR
+  A[Remapped ChunkIndex columns] --> B[Airy isostasy + GDH1 subsidence]
+  B --> C[O(N log N) glacio-eustatic sea level]
+  C --> D[3-cell wind & orographic precipitation]
+  D --> E[Equilibrium land ice & sea-level feedback]
+  E --> F[Barnes 2014 Priority-Flood routing]
+  F --> G[Hypsometry & Tier-2 climate coupling]
+```
+
 ## References and scope
 
 1. [GPlates finite rotations](https://www.gplates.org/docs/pygplates/generated/pygplates.FiniteRotation.html). Euler pole representation.
@@ -704,3 +779,8 @@ flowchart LR
 11. [MPAS mesh specification](https://mpas-dev.github.io/files/documents/MPAS-MeshSpec.pdf). Reference for unstructured mesh connectivity.
 12. [ESMF first-order conservative interpolation](https://earthsystemmodeling.org/docs/release/ESMF_8_4_1/ESMF_refdoc/node5.html). Overlap-based remapping.
 13. [TempestRemap](https://github.com/ClimateGlobalChange/tempestremap). Separation of overlap geometry and mapping weights.
+14. [Stein and Stein, 1992, A model for the global variation in oceanic depth and heat flow with lithospheric age](https://doi.org/10.1038/359123a0). GDH1 thermal subsidence.
+15. [Smith and Barstad, 2004, A linear theory of orographic precipitation](https://doi.org/10.1175/1520-0469(2004)061<1377:ALTOOP>2.0.CO;2). Orographic condensation and rain shadows.
+16. [Roe, 2005, Orographic precipitation](https://doi.org/10.1146/annurev.earth.33.092203.122541). Moisture advection–topography coupling.
+17. [Barnes et al., 2014, Priority-Flood: An optimal depression-filling and watershed-labeling algorithm](https://doi.org/10.1016/j.cageo.2013.04.024). Acyclic global drainage routing.
+18. [NOAA ETOPO 2022 Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model). Earth bimodal hypsometry reference.
