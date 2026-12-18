@@ -1,5 +1,6 @@
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <CLI/CLI.hpp>
+#include "DeriviaCore/Math/Sphere/Remap.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <spdlog/logger.h>
@@ -46,6 +47,8 @@ int main(int argc, char** argv)
   app.add_option("--output", output)->required();
   app.add_option("--override", overridePath, "JSON configuration overrides");
   app.add_option("--log", logPath, "Append structured records to a JSON Lines file");
+  bool skipRemap = false;
+  app.add_flag("--no-remap", skipRemap, "Omit final fixed-cell overlaps");
   CLI11_PARSE(app, argc, argv);
   try
   {
@@ -94,6 +97,20 @@ int main(int argc, char** argv)
     }
     for (const auto& edge : run.Grid().Edges())
       mesh["edges"].push_back({ edge.a, edge.b, Vector(edge.start), Vector(edge.end) });
+    if (!skipRemap)
+    {
+      std::vector<Math::Vec> sites;
+      for (auto& p : run.Read().parcels)
+        sites.push_back(p.normal);
+      auto rows = Math::ConservativeRemap(run.Grid(), sites);
+      for (auto& row : rows)
+      {
+        Json entries = Json::array();
+        for (auto& e : row)
+          entries.push_back({ e.source, e.steradians, e.fraction });
+        mesh["overlaps"].push_back(std::move(entries));
+      }
+    }
     for (auto& omega : run.Read().omega)
       header["omega_rad_myr"].push_back(Vector(omega));
     for (auto& [symbol, entry] : run.Catalog())

@@ -31,7 +31,22 @@ def audit(initial, data):
     mesh = data["mesh"]
     count = 10 * 4 ** data["configuration"]["mesh_level"] + 2
     require(len(data["parcels"]) == count == len(mesh["centers"]) == len(mesh["solid_angles"]), "parcel count")
-    require(initial["mesh"] == mesh, "fixed geometry")
+    geometry = ("type", "centers", "solid_angles", "edges")
+    require(all(initial["mesh"][key] == mesh[key] for key in geometry), "fixed geometry")
+    rows = mesh["overlaps"]
+    require(len(rows) == count, "target count")
+    source_area = [0.] * count
+    shares = [0.] * count
+    for i, row in enumerate(rows):
+        require(math.isclose(math.fsum(a for _, a, _ in row), mesh["solid_angles"][i], rel_tol=1e-9), "cell coverage")
+        for j, area, weight in row:
+            require(0 <= j < count and area > 0 and 0 < weight <= 1, "invalid overlap")
+            source_area[j] += area
+            shares[j] += weight
+    require(all(math.isclose(x, 1, rel_tol=1e-11) for x in shares), "source conservation")
+    require(all(math.isclose(w, a / source_area[j], rel_tol=1e-11)
+                for row in rows for j, a, w in row), "incorrect weights")
+    print("Maximum source fraction error", max(abs(x - 1) for x in shares))
     require(math.isclose(math.fsum(mesh["solid_angles"]), 4 * math.pi, rel_tol=1e-12), "surface area")
     require(all(x > 0 for x in mesh["solid_angles"]), "positive cells")
     edges = {(a, b) for a, b, _, _ in mesh["edges"] if 0 <= a < b < count}

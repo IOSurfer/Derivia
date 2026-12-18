@@ -1,3 +1,4 @@
+#include "DeriviaCore/Math/Sphere/Remap.hpp"
 #include "DeriviaCore/Math/Sphere/Grid.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -88,4 +89,20 @@ TEST_CASE("Shared edge flux cancels globally and dissipates scalar variance")
   CHECK(error < 0.2);
   CHECK_THROWS(DiffusiveFlux(g, field, -1));
   CHECK_THROWS(NetInflow(g, field));
+}
+
+TEST_CASE("Hemisphere overlaps split ties and close at the poles")
+{
+  Icosphere grid(2);
+  std::vector<Vec> sites{ Vec::UnitZ(), Vec::UnitZ(), -Vec::UnitZ() };
+  auto weights = ConservativeRemap(grid, sites);
+  double areas[3]{};
+  for (auto& row : weights)
+    for (auto& link : row)
+      areas[link.source] += link.steradians;
+  CHECK(std::abs(areas[0] - std::numbers::pi) < 1e-11);
+  CHECK(areas[0] == areas[1]);
+  CHECK(std::abs(areas[2] - 2 * std::numbers::pi) < 1e-11);
+  sites[0] = Vec::Zero();
+  CHECK_THROWS(ConservativeRemap(grid, sites));
 }

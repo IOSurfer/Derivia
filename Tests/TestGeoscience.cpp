@@ -1,3 +1,4 @@
+#include "DeriviaCore/Geoscience/Chunks.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
@@ -277,4 +278,69 @@ TEST_CASE("Hillslope requests respect donor budgets and preserve source inventor
   e.Advance(100, std::span(&slope, 1));
   CHECK(e.Read().Inventory().isApprox(channels, 1e-10));
   CHECK(e.Read().Elements(scenario.elements).isApprox(start, 1e-10));
+}
+
+TEST_CASE("Fixed chunks partition every surviving batch without losing ancestry")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  double radius = scenario.parameters.radiusKm * 1000;
+  Geo::ChunkIndex initial(s.Grid(), s.Read(), radius);
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    auto chunk = initial.Generate(i);
+    REQUIRE(chunk.columns.size() == 1);
+    REQUIRE(chunk.columns.front().parcel == i);
+  }
+  for (int i = 0; i < 5; ++i)
+    s.Tick();
+  auto before = s.Read().Elements(s.Catalog());
+  auto inventory = s.Read().Inventory();
+  Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+  Geo::State collected;
+  std::map<uint64_t, double> shares;
+  bool split = false, traced = false;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    auto chunk = index.Generate(i);
+    double area = 0;
+    split |= chunk.columns.size() > 1;
+    for (auto& c : chunk.columns)
+    {
+      area += c.areaM2;
+      const auto& p = s.Read().parcels[c.parcel];
+      Geo::Parcel copy{ c.plate, chunk.center, c.crust, c.mantle, c.melt, c.fluid };
+      for (auto stack : { Geo::Reservoir::Crust, Geo::Reservoir::Mantle, Geo::Reservoir::Fluid, Geo::Reservoir::Melt })
+      {
+        const auto& src = p.Stack(stack);
+        const auto& dst = copy.Stack(stack);
+        REQUIRE(src.size() == dst.size());
+        for (size_t j = 0; j < src.size(); ++j)
+        {
+          REQUIRE(src[j].origin == dst[j].origin);
+          REQUIRE(src[j].depositedMyr == dst[j].depositedMyr);
+          shares[src[j].origin] += dst[j].kg.sum() / src[j].kg.sum();
+          if (!traced && dst[j].depositedMyr > 0)
+          {
+            REQUIRE(s.Trace(dst[j].origin).size() >= 2);
+            traced = true;
+          }
+        }
+      }
+      collected.parcels.push_back(std::move(copy));
+    }
+    REQUIRE(std::abs(area / chunk.areaM2 - 1) < 1e-10);
+  }
+  REQUIRE(split);
+  REQUIRE(traced);
+  for (auto [id, sum] : shares)
+    REQUIRE(std::abs(sum - 1) < 1e-10);
+  CHECK(collected.Inventory().isApprox(inventory, 1e-10));
+  auto after = collected.Elements(s.Catalog());
+  for (int j = 0; j < after.size(); ++j)
+    CHECK(std::abs(after[j] - before[j]) <= 1e-10 * std::max(1., before[j]));
+  s.Tick();
+  CHECK(index.Generate(0).timeMyr < s.Read().timeMyr);
+  CHECK_THROWS(index.Generate(-1));
 }
