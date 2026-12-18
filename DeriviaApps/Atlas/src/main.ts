@@ -40,6 +40,7 @@ const number = (n: number) => n.toLocaleString("en-US");
 const surfaceFields = [
   "elevation",
   "precipitation",
+  "moisture",
   "temperature",
   "temp_anomaly",
   "ocean_current",
@@ -53,6 +54,20 @@ const surfaceFields = [
   "artifacts",
 ];
 let eraEventFilter = "all";
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 const coord = (p: Parcel) => {
   const [lon, lat] = coordinates(p.normal);
   return (
@@ -95,12 +110,14 @@ let run: Run,
   subcell = 0,
   tab = "strata",
   origin = 0,
-  timer = 0;
+  timer = 0,
+  seasonTimer = 0;
 const o: Options = {
   field: "thickness",
   stack: "crust",
   element: 0,
   process: "",
+  seasonMonth: -1,
 };
 const map = new AtlasMap(
   $<HTMLCanvasElement>("d3canvas"),
@@ -201,7 +218,24 @@ function inspect() {
     const source = mapSource(id);
     const cellSurf = run.surface().cells[id];
     const eras = run.eras();
+    const sm =
+      o.seasonMonth != null &&
+      o.seasonMonth >= 0 &&
+      o.seasonMonth < eras.finalYear.length
+        ? eras.finalYear[o.seasonMonth]
+        : undefined;
     const owner = eras.ownerFaction[id];
+    const tShow = sm ? sm.tempC[id] : cellSurf.temperatureC;
+    const pShow = sm ? sm.precipMYr[id] : cellSurf.precipitationMetersYr;
+    const wShow = sm ? sm.verticalWindMS[id] : cellSurf.verticalWindMS;
+    const ocSpeed =
+      Math.hypot(...cellSurf.oceanCurrentMS) *
+      (sm ? sm.oceanCurrentScale[id] : 1);
+    const moistShow = sm
+      ? sm.soilMoisture[id]
+      : cellSurf.waterDepthMeters > 0
+        ? 1
+        : Math.min(0.95, 0.45 * cellSurf.precipitationMetersYr);
     $("summary").insertAdjacentHTML(
       "beforeend",
       stats({
@@ -215,14 +249,16 @@ function inspect() {
           ) + " km",
         "Isostatic elev.": pretty(cellSurf.elevationMeters) + " m",
         Climate:
-          pretty(cellSurf.temperatureC) +
+          pretty(tShow) +
           " °C · " +
-          pretty(cellSurf.precipitationMetersYr) +
-          " m/yr",
+          pretty(pShow) +
+          " m/yr · Moist " +
+          pretty(moistShow * 100) +
+          "%",
         Biome:
           eras.biomeNames[id] +
           " (NPP " +
-          pretty(eras.nppKgCM2Yr[id]) +
+          pretty(sm ? sm.harvest[id] : eras.nppKgCM2Yr[id]) +
           " · Soil " +
           pretty(eras.soilDepthMeters[id]) +
           " m)",
@@ -236,12 +272,12 @@ function inspect() {
           " °C",
         "Ocean current":
           cellSurf.waterDepthMeters > 0
-            ? pretty(Math.hypot(...cellSurf.oceanCurrentMS)) +
+            ? pretty(ocSpeed) +
               " m/s · Ψ " +
               pretty(cellSurf.oceanStreamfunction) +
               " Sv"
             : "Land (Ψ = 0)",
-        "Vertical air": pretty(cellSurf.verticalWindMS * 1000) + " mm/s",
+        "Vertical air": pretty(wShow * 1000) + " mm/s",
       }),
     );
   }
@@ -687,6 +723,39 @@ function inspect() {
   } else if (tab === "eras" && fixed) {
     const eras = run.eras();
     const dipRows = eras.diplomacy.slice(0, eras.factions.length);
+    const activeMoIdx =
+      o.seasonMonth != null &&
+      o.seasonMonth >= 0 &&
+      o.seasonMonth < eras.finalYear.length
+        ? o.seasonMonth
+        : 0;
+    const activeSeason = eras.finalYear[activeMoIdx];
+    let orbitSvg = "";
+    if (activeSeason) {
+      const ow = 260,
+        oh = 104;
+      const pAng = activeSeason.orbitalAngleRad;
+      const pr =
+        34 * Math.max(0.75, Math.min(1.25, activeSeason.orbitalRadiusAU));
+      const px = 64 + pr * Math.cos(pAng);
+      const py = 52 - pr * Math.sin(pAng);
+      const mx = 196 + 32 * Math.cos(activeSeason.moonPhaseRad);
+      const my = 52 - 32 * Math.sin(activeSeason.moonPhaseRad);
+      orbitSvg =
+        `<svg class="orbit-diagram" viewBox="0 0 ${ow} ${oh}" role="img" aria-label="Heliocentric planet orbit and lunar orbit">` +
+        `<circle cx="64" cy="52" r="34" fill="none" stroke="#29485c" stroke-dasharray="3 2" />` +
+        `<circle cx="64" cy="52" r="7" fill="#ffd26e" />` +
+        `<line x1="64" y1="52" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="#ffd26e55" />` +
+        `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4.5" fill="#57b4ac" />` +
+        `<text x="64" y="13" text-anchor="middle" fill="#9fb5c3" font-size="8">Heliocentric (${pretty(activeSeason.orbitalRadiusAU)} AU)</text>` +
+        `<circle cx="196" cy="52" r="32" fill="none" stroke="#29485c" stroke-dasharray="3 2" />` +
+        `<circle cx="196" cy="52" r="6" fill="#57b4ac" />` +
+        `<line x1="196" y1="52" x2="${mx.toFixed(1)}" y2="${my.toFixed(1)}" stroke="#9fb5c355" />` +
+        `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="3.8" fill="#dde8f2" />` +
+        `<text x="196" y="13" text-anchor="middle" fill="#9fb5c3" font-size="8">Lunar Tide (${pretty(activeSeason.tidalFactor)}×)</text>` +
+        `<text x="130" y="99" text-anchor="middle" fill="#f6da84" font-size="8">${MONTH_NAMES[activeMoIdx]} · δ ${activeSeason.solarDeclinationDeg >= 0 ? "+" : ""}${activeSeason.solarDeclinationDeg.toFixed(1)}° · ITCZ ${activeSeason.itczShiftDeg >= 0 ? "+" : ""}${activeSeason.itczShiftDeg.toFixed(1)}°</text>` +
+        `</svg>`;
+    }
     const eq = eras.equilibriumMonthly;
     let eqSvg = "";
     if (eq.length >= 2) {
@@ -713,10 +782,17 @@ function inspect() {
           return `${x.toFixed(1)},${y.toFixed(1)}`;
         })
         .join(" ");
+      const markerIdx = Math.max(0, eq.length - 12 + activeMoIdx);
+      const mxPos = 6 + ((w - 12) * markerIdx) / (eq.length - 1);
+      const markerLine =
+        o.seasonMonth != null && o.seasonMonth >= 0
+          ? `<line x1="${mxPos.toFixed(1)}" y1="4" x2="${mxPos.toFixed(1)}" y2="${h - 4}" stroke="#e06d53" stroke-width="1.4" />`
+          : "";
       eqSvg =
         `<svg class="eq-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="10-year equilibrium time series">` +
         `<polyline fill="none" stroke="#f6da84" stroke-width="1.6" points="${tPts}" />` +
         `<polyline fill="none" stroke="#57b4ac" stroke-width="1.4" points="${ePts}" />` +
+        markerLine +
         `</svg><small class="local-caption">Gold: Mean T (${pretty(minT)}–${pretty(maxT)} °C) · Teal: Econ balance</small>`;
     }
     const filteredEvents = eras.eraEvents.filter(
@@ -735,6 +811,24 @@ function inspect() {
           (eras.isBoundedStable ? "Stable" : "Drifting") +
           ")",
       }) +
+      (activeSeason
+        ? "<h3>Planet &amp; Lunar Orbits (" +
+          MONTH_NAMES[activeMoIdx] +
+          ")</h3>" +
+          orbitSvg +
+          stats({
+            "Mean T / Precip":
+              pretty(activeSeason.meanTempC) +
+              " °C · " +
+              pretty(activeSeason.meanPrecipMYr) +
+              " m/yr",
+            "Soil moist / Runoff":
+              pretty(activeSeason.meanSoilMoisture * 100) +
+              "% · " +
+              pretty(activeSeason.globalRunoffM3S) +
+              " m³/s",
+          })
+        : "") +
       (eras.chunkStore
         ? "<h3>Spatial Chunk Database</h3>" +
           stats({
@@ -944,43 +1038,24 @@ function at(i: number, reuse = false) {
   if (!fixed && surfaceFields.includes(o.field)) o.field = "thickness";
   input("vectors").disabled = !fixed;
   input("roads").disabled = !fixed;
+  $("seasonBar").hidden = !fixed;
   if (!fixed) {
+    stopSeason();
+    o.seasonMonth = -1;
+    input("seasonToggle").checked = false;
+    button("seasonPlay").disabled = true;
+    input("seasonMonth").disabled = true;
+    set("seasonClock", "Annual mean");
     input("vectors").checked = map.showVectors = false;
     map.vectors = undefined;
     input("roads").checked = map.showRoads = false;
     map.roads = undefined;
     map.cities = undefined;
   } else if (run.data.mesh) {
-    const surf = run.surface();
     const eras = run.eras();
     map.roads = eras.roads;
     map.cities = eras.settlements.map((s) => ({ site: s.site, tier: s.tier }));
-    map.vectors = surf.cells.map((cell, cellIdx) => {
-      const isOcean = cell.waterDepthMeters > 0;
-      const v = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
-      const spd = Math.hypot(...v);
-      const center = run.data.mesh!.centers[cellIdx];
-      const arc =
-        spd > 0 ? 0.048 * Math.min(1.5, spd / (isOcean ? 0.35 : 10)) : 0;
-      const tipRaw =
-        spd > 0
-          ? ([
-              center[0] + (arc * v[0]) / spd,
-              center[1] + (arc * v[1]) / spd,
-              center[2] + (arc * v[2]) / spd,
-            ] as [number, number, number])
-          : center;
-      const norm = Math.hypot(...tipRaw) || 1;
-      return {
-        site: coordinates(center),
-        tip: coordinates([
-          tipRaw[0] / norm,
-          tipRaw[1] / norm,
-          tipRaw[2] / norm,
-        ]),
-        isOcean,
-      };
-    });
+    updateVectorsForSeason();
   }
   if (fixed && tab === "events") tab = "strata";
   if (!fixed && (tab === "local" || tab === "terrain" || tab === "eras"))
@@ -1009,7 +1084,64 @@ function at(i: number, reuse = false) {
     .forEach((b, n) => b.classList.toggle("on", n === step));
   paint();
 }
+function stopSeason() {
+  clearInterval(seasonTimer);
+  seasonTimer = 0;
+  set("seasonPlay", "Play Year");
+}
+function updateVectorsForSeason() {
+  if (!fixed || !run?.data.mesh) return;
+  const surf = run.surface();
+  const eras = run.eras();
+  const sm =
+    o.seasonMonth != null &&
+    o.seasonMonth >= 0 &&
+    o.seasonMonth < eras.finalYear.length
+      ? eras.finalYear[o.seasonMonth]
+      : undefined;
+  if (sm) {
+    set(
+      "seasonClock",
+      `${MONTH_NAMES[sm.monthOfYear]} · δ ${sm.solarDeclinationDeg >= 0 ? "+" : ""}${sm.solarDeclinationDeg.toFixed(1)}° · Tide ${sm.tidalFactor.toFixed(2)}×`,
+    );
+  } else {
+    set("seasonClock", "Annual mean");
+  }
+  map.vectors = surf.cells.map((cell, cellIdx) => {
+    const isOcean = cell.waterDepthMeters > 0;
+    const rawV = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
+    const scale = sm
+      ? isOcean
+        ? sm.oceanCurrentScale[cellIdx]
+        : sm.windScale[cellIdx]
+      : 1;
+    const v: [number, number, number] = [
+      rawV[0] * scale,
+      rawV[1] * scale,
+      rawV[2] * scale,
+    ];
+    const spd = Math.hypot(...v);
+    const center = run.data.mesh!.centers[cellIdx];
+    const arc =
+      spd > 0 ? 0.048 * Math.min(1.5, spd / (isOcean ? 0.35 : 10)) : 0;
+    const tipRaw =
+      spd > 0
+        ? ([
+            center[0] + (arc * v[0]) / spd,
+            center[1] + (arc * v[1]) / spd,
+            center[2] + (arc * v[2]) / spd,
+          ] as [number, number, number])
+        : center;
+    const norm = Math.hypot(...tipRaw) || 1;
+    return {
+      site: coordinates(center),
+      tip: coordinates([tipRaw[0] / norm, tipRaw[1] / norm, tipRaw[2] / norm]),
+      isOcean,
+    };
+  });
+}
 function stop() {
+  stopSeason();
   clearInterval(timer);
   timer = 0;
   set("play", "Play");
@@ -1232,6 +1364,37 @@ $("play").onclick = () => {
     at(step + 1);
     if (step === run.data.configuration.steps) stop();
   }, 800);
+};
+const applySeasonChange = () => {
+  updateVectorsForSeason();
+  paint();
+};
+$("seasonToggle").onchange = () => {
+  const on = input("seasonToggle").checked;
+  button("seasonPlay").disabled = !on;
+  input("seasonMonth").disabled = !on;
+  if (!on) stopSeason();
+  o.seasonMonth = on ? +input("seasonMonth").value : -1;
+  applySeasonChange();
+};
+input("seasonMonth").oninput = () => {
+  if (!input("seasonToggle").checked) return;
+  o.seasonMonth = +input("seasonMonth").value;
+  applySeasonChange();
+};
+$("seasonPlay").onclick = () => {
+  if (!input("seasonToggle").checked) return;
+  if (seasonTimer) {
+    stopSeason();
+    return;
+  }
+  set("seasonPlay", "Pause Year");
+  seasonTimer = window.setInterval(() => {
+    const nextM = ((o.seasonMonth ?? 0) + 1) % 12;
+    o.seasonMonth = nextM;
+    input("seasonMonth").value = String(nextM);
+    applySeasonChange();
+  }, 450);
 };
 $("tabs").onclick = (e) => {
   const t = (e.target as HTMLElement).dataset.tab;

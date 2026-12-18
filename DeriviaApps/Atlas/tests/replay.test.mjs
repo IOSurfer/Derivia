@@ -382,6 +382,9 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
   assert.ok(eras.factions.length >= 1);
   assert.equal(eras.diplomacy.length, eras.factions.length);
   assert.equal(eras.equilibriumMonthly.length, 120);
+  assert.equal(eras.finalYear.length, 12);
+  assert.ok(eras.finalYear[3].solarDeclinationDeg > 10);
+  assert.ok(eras.finalYear[9].solarDeclinationDeg < -10);
   assert.ok(eras.eraEvents.length >= 1);
   assert.equal(eras.chunkStore?.chunkCount, 8);
   assert.equal(eras.chunkStore?.resolution, 2);
@@ -393,4 +396,12 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
     process: "",
   });
   assert.ok(nppVals.max > 0);
+  const moistJul = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "moisture",
+    stack: "crust",
+    element: 0,
+    process: "",
+    seasonMonth: 6,
+  });
+  assert.ok(moistJul.max <= 1 && moistJul.min >= 0);
 });

@@ -93,6 +93,29 @@ export interface Snapshot {
         faction_id: number;
         summary: string;
       }[];
+      final_year?: {
+        month_of_year: number;
+        solar_declination_deg: number;
+        orbital_radius_au: number;
+        orbital_angle_rad: number;
+        moon_phase_rad: number;
+        tidal_factor: number;
+        itcz_shift_deg: number;
+        mean_temp_c: number;
+        mean_precip_m_yr: number;
+        mean_soil_moisture: number;
+        global_runoff_m3_s: number;
+        global_npp: number;
+        economic_balance: number;
+        temp_c: number[];
+        precip_m_yr: number[];
+        soil_moisture: number[];
+        runoff_m3_s: number[];
+        vertical_wind_m_s: number[];
+        wind_scale: number[];
+        ocean_current_scale: number[];
+        harvest: number[];
+      }[];
     };
     civilization: {
       elapsed_years: number;
@@ -140,6 +163,29 @@ export interface Snapshot {
         faction_id: number;
         summary: string;
       }[];
+      final_year?: {
+        month_of_year: number;
+        solar_declination_deg: number;
+        orbital_radius_au: number;
+        orbital_angle_rad: number;
+        moon_phase_rad: number;
+        tidal_factor: number;
+        itcz_shift_deg: number;
+        mean_temp_c: number;
+        mean_precip_m_yr: number;
+        mean_soil_moisture: number;
+        global_runoff_m3_s: number;
+        global_npp: number;
+        economic_balance: number;
+        temp_c: number[];
+        precip_m_yr: number[];
+        soil_moisture: number[];
+        runoff_m3_s: number[];
+        vertical_wind_m_s: number[];
+        wind_scale: number[];
+        ocean_current_scale: number[];
+        harvest: number[];
+      }[];
     };
     equilibrium: {
       months_simulated: number;
@@ -164,6 +210,29 @@ export interface Snapshot {
         cell: number;
         faction_id: number;
         summary: string;
+      }[];
+      final_year?: {
+        month_of_year: number;
+        solar_declination_deg: number;
+        orbital_radius_au: number;
+        orbital_angle_rad: number;
+        moon_phase_rad: number;
+        tidal_factor: number;
+        itcz_shift_deg: number;
+        mean_temp_c: number;
+        mean_precip_m_yr: number;
+        mean_soil_moisture: number;
+        global_runoff_m3_s: number;
+        global_npp: number;
+        economic_balance: number;
+        temp_c: number[];
+        precip_m_yr: number[];
+        soil_moisture: number[];
+        runoff_m3_s: number[];
+        vertical_wind_m_s: number[];
+        wind_scale: number[];
+        ocean_current_scale: number[];
+        harvest: number[];
       }[];
     };
   };
@@ -329,6 +398,29 @@ export type LowPolyTerrainView = {
   vertices: LowPolyVertex[];
   triangles: LowPolyTriangle[];
 };
+export type SeasonalMonthView = {
+  monthOfYear: number;
+  solarDeclinationDeg: number;
+  orbitalRadiusAU: number;
+  orbitalAngleRad: number;
+  moonPhaseRad: number;
+  tidalFactor: number;
+  itczShiftDeg: number;
+  meanTempC: number;
+  meanPrecipMYr: number;
+  meanSoilMoisture: number;
+  globalRunoffM3S: number;
+  globalNpp: number;
+  economicBalance: number;
+  tempC: Float64Array;
+  precipMYr: Float64Array;
+  soilMoisture: Float64Array;
+  runoffM3S: Float64Array;
+  verticalWindMS: Float64Array;
+  windScale: Float64Array;
+  oceanCurrentScale: Float64Array;
+  harvest: Float64Array;
+};
 export type PlanetaryErasView = {
   source: "cpp" | "preview";
   biomeIds: Int32Array;
@@ -364,6 +456,7 @@ export type PlanetaryErasView = {
     globalNpp: number;
     economicBalance: number;
   }[];
+  finalYear: SeasonalMonthView[];
   eraEvents: {
     era: string;
     category: string;
@@ -1948,6 +2041,29 @@ export class Run {
           globalNpp: m.global_npp,
           economicBalance: m.economic_balance,
         })),
+        finalYear: (ce.equilibrium.final_year ?? []).map((fy) => ({
+          monthOfYear: fy.month_of_year,
+          solarDeclinationDeg: fy.solar_declination_deg,
+          orbitalRadiusAU: fy.orbital_radius_au,
+          orbitalAngleRad: fy.orbital_angle_rad,
+          moonPhaseRad: fy.moon_phase_rad,
+          tidalFactor: fy.tidal_factor,
+          itczShiftDeg: fy.itcz_shift_deg,
+          meanTempC: fy.mean_temp_c,
+          meanPrecipMYr: fy.mean_precip_m_yr,
+          meanSoilMoisture: fy.mean_soil_moisture,
+          globalRunoffM3S: fy.global_runoff_m3_s,
+          globalNpp: fy.global_npp,
+          economicBalance: fy.economic_balance,
+          tempC: Float64Array.from(fy.temp_c),
+          precipMYr: Float64Array.from(fy.precip_m_yr),
+          soilMoisture: Float64Array.from(fy.soil_moisture),
+          runoffM3S: Float64Array.from(fy.runoff_m3_s),
+          verticalWindMS: Float64Array.from(fy.vertical_wind_m_s),
+          windScale: Float64Array.from(fy.wind_scale),
+          oceanCurrentScale: Float64Array.from(fy.ocean_current_scale),
+          harvest: Float64Array.from(fy.harvest),
+        })),
         eraEvents,
         chunkStore,
         settlements,
@@ -2136,45 +2252,163 @@ export class Run {
     }
 
     const tempArr = new Float64Array(n);
-    for (let i = 0; i < n; i++) tempArr[i] = surf.cells[i].temperatureC;
+    const moistArr = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      tempArr[i] = surf.cells[i].temperatureC;
+      moistArr[i] =
+        surf.cells[i].waterDepthMeters > 0
+          ? 1.0
+          : Math.max(
+              0.05,
+              Math.min(0.95, 0.45 * surf.cells[i].precipitationMetersYr),
+            );
+    }
     let y9Sum = 0,
       y10Sum = 0,
       econSum = 0;
     const lat = mesh.centers.map((c) =>
       Math.asin(Math.max(-1, Math.min(1, c[2]))),
     );
+    const totalArea = 4 * Math.PI * radiusM * radiusM;
     const equilibriumMonthly: PlanetaryErasView["equilibriumMonthly"] = [];
+    const finalYear: SeasonalMonthView[] = [];
     for (let m = 0; m < 120; m++) {
-      const decl = 0.4091 * Math.sin((2 * Math.PI * (m % 12)) / 12);
+      const monthOfYear = m % 12;
+      const phase = (2 * Math.PI * monthOfYear) / 12;
+      const decl = 0.4091 * Math.sin(phase);
+      const declDeg = (decl * 180) / Math.PI;
+      const itczDeg = 0.55 * declDeg;
+      const itczRad = (itczDeg * Math.PI) / 180;
+      const moonPhaseRad = ((m * 365.25) / 12 / 27.321661) * 2 * Math.PI;
+      const tidalFactor = Math.max(
+        0.7,
+        Math.min(1.4, 0.95 + 0.4 * Math.abs(Math.cos(moonPhaseRad))),
+      );
+
       let meanT = 0,
+        meanP = 0,
+        meanM = 0,
         supply = 0,
         demand = 0,
-        nppGlobal = 0;
+        nppGlobal = 0,
+        globalRunoffM3S = 0;
+      const recordFinal = m >= 108;
+      const fTemp = recordFinal ? new Float64Array(n) : undefined;
+      const fPrecip = recordFinal ? new Float64Array(n) : undefined;
+      const fMoist = recordFinal ? new Float64Array(n) : undefined;
+      const fRunoff = recordFinal ? new Float64Array(n) : undefined;
+      const fOmega = recordFinal ? new Float64Array(n) : undefined;
+      const fWind = recordFinal ? new Float64Array(n) : undefined;
+      const fOcean = recordFinal ? new Float64Array(n) : undefined;
+      const fHarvest = recordFinal ? new Float64Array(n) : undefined;
+      let wArea = 0;
+
       for (let i = 0; i < n; i++) {
-        const isOcean = surf.cells[i].waterDepthMeters > 0;
+        const c = surf.cells[i];
+        const isOcean = c.waterDepthMeters > 0;
         const shift =
           14 * Math.sin(lat[i]) * Math.sin(decl) * (isOcean ? 0.35 : 0.9);
         tempArr[i] +=
-          (isOcean ? 0.14 : 0.42) *
-          (surf.cells[i].temperatureC + shift - tempArr[i]);
+          (isOcean ? 0.14 : 0.42) * (c.temperatureC + shift - tempArr[i]);
+        const seasonMonsoon =
+          1 + 0.25 * Math.sin(phase + (lat[i] >= 0 ? -1.2 : 1.9));
+        const pRate =
+          c.precipitationMetersYr *
+          Math.max(0.55, Math.min(1.45, seasonMonsoon));
+        if (!isOcean) {
+          const evap =
+            0.35 *
+            Math.max(
+              0.1,
+              Math.exp(0.04 * Math.max(-20, Math.min(40, tempArr[i]))) * 0.5,
+            );
+          moistArr[i] = Math.max(
+            0.02,
+            Math.min(1.0, moistArr[i] + (pRate - evap * moistArr[i]) / 12),
+          );
+        }
+        const harv = isOcean
+          ? 0
+          : nppKgCM2Yr[i] * moistArr[i] * (tempArr[i] > 2 ? 1 : 0.05);
         meanT += this.areas[i] * tempArr[i];
-        nppGlobal += this.areas[i] * nppKgCM2Yr[i];
+        meanP += this.areas[i] * pRate;
+        meanM += this.areas[i] * moistArr[i];
+        nppGlobal += this.areas[i] * harv;
         if (!isOcean && ownerFaction[i] >= 0) {
-          supply += nppKgCM2Yr[i] * 1.4 + 0.15 * mineral[i];
+          supply += harv * 1.4 + 0.15 * mineral[i];
           demand += 0.38;
         }
+        if (recordFinal) {
+          fTemp![i] = tempArr[i];
+          fPrecip![i] = pRate;
+          fMoist![i] = moistArr[i];
+          const ro = isOcean ? 0 : c.dischargeM3S * seasonMonsoon;
+          fRunoff![i] = ro;
+          globalRunoffM3S += ro;
+          fHarvest![i] = harv;
+          const latEff = Math.max(
+            -0.5 * Math.PI,
+            Math.min(0.5 * Math.PI, lat[i] - itczRad),
+          );
+          const omega = 0.014 * Math.cos(3 * latEff) * Math.cos(latEff);
+          fOmega![i] = omega;
+          wArea += this.areas[i] * omega;
+          const hemi = lat[i] >= 0 ? 1 : -1;
+          const monsoonLand = !isOcean && Math.abs(lat[i]) < 0.45;
+          fWind![i] = monsoonLand
+            ? (1 + 0.55 * Math.sin(phase) * hemi) *
+              (Math.sin(phase) * hemi < -0.5 ? -1 : 1)
+            : Math.max(0.65, Math.min(1.45, 1 + 0.25 * Math.sin(phase) * hemi));
+          fOcean![i] = Math.max(
+            0.65,
+            Math.min(
+              1.5,
+              tidalFactor *
+                (1 + 0.18 * Math.cos(phase - (hemi > 0 ? 0 : Math.PI))),
+            ),
+          );
+        }
       }
-      meanT /= 4 * Math.PI * radiusM * radiusM;
+      meanT /= totalArea;
+      meanP /= totalArea;
+      meanM /= totalArea;
       const econBal = supply / Math.max(1, demand);
       econSum += econBal;
       equilibriumMonthly.push({
         month: m,
         meanTempC: meanT,
-        meanPrecipMYr: surf.meanPrecipitationMetersYr,
-        meanSoilMoisture: 0.65,
+        meanPrecipMYr: meanP,
+        meanSoilMoisture: meanM,
         globalNpp: nppGlobal,
         economicBalance: econBal,
       });
+      if (recordFinal) {
+        const wBias = wArea / totalArea;
+        for (let i = 0; i < n; i++) fOmega![i] -= wBias;
+        finalYear.push({
+          monthOfYear,
+          solarDeclinationDeg: declDeg,
+          orbitalRadiusAU: 1.0,
+          orbitalAngleRad: phase,
+          moonPhaseRad: moonPhaseRad % (2 * Math.PI),
+          tidalFactor,
+          itczShiftDeg: itczDeg,
+          meanTempC: meanT,
+          meanPrecipMYr: meanP,
+          meanSoilMoisture: meanM,
+          globalRunoffM3S,
+          globalNpp: nppGlobal,
+          economicBalance: econBal,
+          tempC: fTemp!,
+          precipMYr: fPrecip!,
+          soilMoisture: fMoist!,
+          runoffM3S: fRunoff!,
+          verticalWindMS: fOmega!,
+          windScale: fWind!,
+          oceanCurrentScale: fOcean!,
+          harvest: fHarvest!,
+        });
+      }
       if (m >= 96 && m < 108) y9Sum += meanT;
       else if (m >= 108) y10Sum += meanT;
     }
@@ -2213,6 +2447,7 @@ export class Run {
       factions,
       diplomacy,
       equilibriumMonthly,
+      finalYear,
       eraEvents: settlements.slice(0, 6).map((s) => ({
         era: "civilization",
         category: "Founding",

@@ -149,6 +149,22 @@
             <span>Initial</span><span id="eventCount"></span
             ><span id="end"></span>
           </div>
+          <div id="seasonBar" hidden>
+            <label class="toggle"
+              ><input type="checkbox" id="seasonToggle" /> 1-Year Cycle</label
+            >
+            <button id="seasonPlay" type="button" disabled>Play Year</button>
+            <input
+              id="seasonMonth"
+              type="range"
+              min="0"
+              max="11"
+              value="0"
+              disabled
+              aria-label="Month of year"
+            />
+            <output id="seasonClock">Annual mean</output>
+          </div>
         </section>
       </div>
       <aside id="right">

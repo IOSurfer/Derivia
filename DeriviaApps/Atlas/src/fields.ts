@@ -10,6 +10,7 @@ export const labels = {
   thickness: "Crust thickness",
   elevation: "Isostatic elevation",
   precipitation: "Precipitation",
+  moisture: "Soil moisture & humidity",
   temperature: "Surface temperature",
   temp_anomaly: "Thermal anomaly",
   ocean_current: "Ocean currents",
@@ -35,6 +36,7 @@ export interface Options {
   stack: Stack;
   element: number;
   process: string;
+  seasonMonth?: number;
 }
 export const pretty = (n: number) =>
   !Number.isFinite(n)
@@ -141,6 +143,7 @@ export function values(
     [
       "elevation",
       "precipitation",
+      "moisture",
       "temperature",
       "temp_anomaly",
       "ocean_current",
@@ -157,8 +160,28 @@ export function values(
       : undefined;
   const eras =
     surf &&
-    ["biome", "npp", "biomass", "soil", "civ", "artifacts"].includes(o.field)
+    [
+      "biome",
+      "npp",
+      "biomass",
+      "soil",
+      "moisture",
+      "civ",
+      "artifacts",
+      "temperature",
+      "precipitation",
+      "discharge",
+      "vertical_wind",
+      "ocean_current",
+    ].includes(o.field)
       ? run.eras()
+      : undefined;
+  const sm =
+    eras &&
+    o.seasonMonth != null &&
+    o.seasonMonth >= 0 &&
+    o.seasonMonth < eras.finalYear.length
+      ? eras.finalYear[o.seasonMonth]
       : undefined;
   const data = frame.map((p, i) => {
     const stack = p[o.stack];
@@ -168,11 +191,22 @@ export function values(
       case "biome":
         return eras ? eras.biomeIds[i] : NaN;
       case "npp":
-        return eras ? eras.nppKgCM2Yr[i] : NaN;
+        return sm ? sm.harvest[i] : eras ? eras.nppKgCM2Yr[i] : NaN;
       case "biomass":
         return eras ? eras.biomassKgCM2[i] : NaN;
       case "soil":
         return eras ? eras.soilDepthMeters[i] : NaN;
+      case "moisture":
+        return sm
+          ? sm.soilMoisture[i]
+          : eras && eras.finalYear.length
+            ? eras.finalYear.reduce((s, m) => s + m.soilMoisture[i], 0) /
+              eras.finalYear.length
+            : surf
+              ? surf.cells[i].waterDepthMeters > 0
+                ? 1
+                : Math.min(0.95, 0.45 * surf.cells[i].precipitationMetersYr)
+              : NaN;
       case "civ":
         return eras
           ? eras.ownerFaction[i] >= 0
@@ -193,24 +227,35 @@ export function values(
           : p.crust.reduce((v, l) => v + thickness(l, areas[i]), 0) * 1000 -
               12000;
       case "precipitation":
-        return surf ? surf.cells[i].precipitationMetersYr : NaN;
+        return sm
+          ? sm.precipMYr[i]
+          : surf
+            ? surf.cells[i].precipitationMetersYr
+            : NaN;
       case "temperature":
-        return surf ? surf.cells[i].temperatureC : NaN;
+        return sm ? sm.tempC[i] : surf ? surf.cells[i].temperatureC : NaN;
       case "temp_anomaly":
         return surf ? surf.cells[i].temperatureAnomalyC : NaN;
       case "ocean_current":
         return surf
           ? surf.cells[i].waterDepthMeters > 0
-            ? Math.hypot(...surf.cells[i].oceanCurrentMS)
+            ? Math.hypot(...surf.cells[i].oceanCurrentMS) *
+              (sm ? sm.oceanCurrentScale[i] : 1)
             : NaN
           : NaN;
       case "vertical_wind":
-        return surf ? surf.cells[i].verticalWindMS * 1000 : NaN;
+        return sm
+          ? sm.verticalWindMS[i] * 1000
+          : surf
+            ? surf.cells[i].verticalWindMS * 1000
+            : NaN;
       case "discharge":
         return surf
           ? surf.cells[i].waterDepthMeters > 0
             ? NaN
-            : surf.cells[i].dischargeM3S
+            : sm
+              ? sm.runoffM3S[i]
+              : surf.cells[i].dischargeM3S
           : NaN;
       case "chemistry":
         return composition(run, stack, o.element).ppm;
@@ -239,6 +284,7 @@ export function values(
     thickness: "km",
     elevation: "m",
     precipitation: "m/yr",
+    moisture: "frac",
     temperature: "°C",
     temp_anomaly: "°C",
     ocean_current: "m/s",
