@@ -1,4 +1,5 @@
 #include "Evolution.hpp"
+#include "DeriviaCore/Math/Sphere/Coordinates.hpp"
 #include <stdexcept>
 #include <utility>
 #include <cmath>
@@ -113,8 +114,20 @@ std::vector<Event> Evolution::Advance(double dt, std::span<const Operator> proce
     throw std::invalid_argument("Invalid step duration");
   State next = state;
   next.timeMyr += dt;
-  for (auto& parcel : next.parcels)
-    parcel.normal = Math::Rotate(parcel.normal, next.omega.at(parcel.plate), dt).normalized();
+  std::vector<std::vector<size_t>> members(next.omega.size());
+  for (size_t i = 0; i < next.parcels.size(); ++i)
+    members.at(next.parcels[i].plate).push_back(i);
+  for (size_t plate = 0; plate < members.size(); ++plate)
+  {
+    const auto& ids = members[plate];
+    Math::Vertices points(3, ids.size());
+    for (size_t j = 0; j < ids.size(); ++j)
+      points.col(j) = next.parcels[ids[j]].normal;
+    points = Math::RotateBatch(points, next.omega[plate], dt);
+    points.colwise().normalize();
+    for (size_t j = 0; j < ids.size(); ++j)
+      next.parcels[ids[j]].normal = points.col(j);
+  }
   std::vector<Transfer> requests;
   for (auto& op : processes)
   {

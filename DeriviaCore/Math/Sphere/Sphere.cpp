@@ -52,16 +52,6 @@ std::vector<int> EqualAreaGrid::Neighbors(int i) const
   return result;
 }
 
-Vec Rotate(Vec p, Vec omega, double dt)
-{
-  if (!p.allFinite() || !omega.allFinite() || !std::isfinite(dt))
-    throw std::invalid_argument("Invalid rotation");
-  double speed = omega.norm();
-  if (speed == 0)
-    return p;
-  return Eigen::AngleAxisd(speed * dt, omega / speed) * p;
-}
-
 namespace
 {
 template <class Scalar>

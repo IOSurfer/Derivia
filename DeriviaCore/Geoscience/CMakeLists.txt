@@ -17,7 +17,7 @@ if(NOT TARGET spdlog::spdlog)
   FetchContent_MakeAvailable(spdlog)
 endif()
 
-add_library(DeriviaMath STATIC ../Math/Sphere/Sphere.cpp ../Math/Calculus.cpp)
+add_library(DeriviaMath STATIC ../Math/Sphere/Sphere.cpp ../Math/Sphere/Coordinates.cpp ../Math/Calculus.cpp)
 target_compile_features(DeriviaMath PUBLIC cxx_std_20)
 target_include_directories(DeriviaMath PUBLIC ${DERIVIA_ROOT_DIR})
 target_link_libraries(DeriviaMath PUBLIC Eigen3::Eigen)
