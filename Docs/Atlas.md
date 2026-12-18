@@ -1,6 +1,6 @@
 # Atlas workflow
 
-Atlas is a local TypeScript client for derivia.crust.v2. The C++ engine
+Atlas is a local TypeScript client for derivia.crust.v3 and legacy v2. The C++ engine
 owns geological state. Atlas projects, filters and reconstructs exported
 data. It never runs geological rules or uploads a snapshot. The original
 Atlas v1 viewer remains in Archive/Atlas-v1 for old maps.
@@ -59,6 +59,12 @@ parcel number box to locate the same parcel after changing fields.
 The crosshair centers the current selection. On small screens the map
 comes first and controls appear below it.
 
+For v3 files, enable **Fixed dual mesh** to draw the exported shared
+edges in gold. Enable **Parcel edges** to compare the moving territories
+with the fixed grid. Rewind to step zero to check alignment, then advance
+to see drift. The inspector reports the selected parcel's initial area
+in square kilometers. The fixed overlay is unavailable on ring snapshots.
+
 D3 projects spherical Voronoi polygons centered on the moving samples.
 The polygons approximate nearest-sample territories. Their apparent
 areas change with motion and projection. Compute inventories using
@@ -116,6 +122,14 @@ leaching should yield no precipitation. Check that both runs still
 conserve known element masses. Save the two inputs, revision, seed,
 observed parcel IDs and numeric values with the experiment.
 
+### Check hillslope transport
+
+Set mesh_level to 3. Inside processes, set diffusion_km2_myr to 0 for
+the control and 12 for the experiment. Keep erosion_m_myr at zero in both runs to isolate hillslope
+movement. Filter events by diffusion in the second run. Trace one
+deposit back to its donor. Diffusion events should be absent in the
+control. Compare known global element masses in both runs.
+
 ## Implementation and validation
 
 | Module | Responsibility |
@@ -149,7 +163,7 @@ input recovery and mobile width. It writes a screenshot in Workspace.
 
 The current implementation reads the whole file, stores event indices
 and rebuilds the tessellation when the timeline changes. Its memory use
-grows with parcels, layer batches and event history. Reduce rings or
+grows with parcels, layer batches and event history. Reduce mesh level or
 steps before trying very large worlds. The current reader assumes a
 constant time step and constant plate angular velocities. Variable
 steps or changing plate IDs would need explicit frame metadata.

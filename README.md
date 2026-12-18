@@ -32,13 +32,19 @@ and [Windows superbuild](Docs/BuildDesign.md).
 - [Planet generation and evolution](Docs/Model.md) gives equations,
   units, assumptions, implementation rules and scientific sources.
 - [Simulation controls](Docs/Simulation.md) lists parameter limits and
-  the v2 snapshot contract.
+  the v3 snapshot contract and mesh benchmarks.
 
 From DeriviaApps/Atlas, run `npm ci` and `npm run build`. Open
-build/Atlas/index.html under the repository root and drop a v2 snapshot.
+build/Atlas/index.html under the repository root and drop a v3 or legacy v2 snapshot.
 
 Use a Markdown reader with math and Mermaid support for the illustrated
-handbook. The Doxygen copy preserves model equations as TeX source.
+handbook. Doxygen renders the same formulas with MathJax 3. Its default
+uses jsDelivr. For offline use, install MathJax under Workspace with
+`npm install --prefix Workspace/mathjax mathjax@3.2.2` and configure the
+build/world tree with
+`-DDERIVIA_MATHJAX_PATH=../../../../Workspace/mathjax/node_modules/mathjax`.
+This path is relative to the generated HTML directory. It must point to
+the package root containing es5.
 
 ## API documentation
 

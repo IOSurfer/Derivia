@@ -2,7 +2,7 @@
 
 | Target | Owns | Depends on |
 | --- | --- | --- |
-| DeriviaMath | Equal-area addressing, rotations, harmonic gradients | Eigen |
+| DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes and transfer events | DeriviaMath |
 | DeriviaRuntime | JSON validation, composition lookup, logging, session lifetime | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
@@ -15,6 +15,17 @@ Atlas v1. No rendering engine is required for either build.
 Follow the [simulation guide](Simulation.md) for controls and data layout,
 [model reference](Model.md) for the governing equations and approximations,
 and [Atlas workflow](Atlas.md) for visual inspection and replay.
+
+## Spatial ownership
+
+SurfaceGrid exposes read-only centers, solid angles, point location,
+cyclic neighbor lists and unique shared edges. Icosphere owns the
+hierarchy. Step caches spatial membership once after rotation. Geological
+operators see the abstract grid. DiffusiveFlux and NetInflow accept
+numeric arrays and have no knowledge of rock types or the ledger.
+Hillslope selects samples, applies a donor budget and emits directed
+diffusion requests. The ledger preserves both endpoints and provenance.
+A parcel ID indexes its reference area even after it changes bins.
 
 ## Adding a process
 
@@ -71,9 +82,11 @@ rendering. No Godot binary or stable C ABI is shipped yet.
 - [GPlates finite rotations](https://www.gplates.org/docs/pygplates/generated/pygplates.FiniteRotation.html)
   inform the Euler-axis representation. Derivia uses constant angular
   velocities and Eigen rotations.
-- [S2 Geometry](https://github.com/google/s2geometry/blob/master/src/s2/s2cell.cc)
-  is a candidate for a hierarchical spatial index. The current latitude
-  rings use exact uniform areas and have no hierarchy.
+- [libigl upsample](https://libigl.github.io/dox/namespaceigl.html)
+  provides triangle refinement. The kernel uses existing Eigen primitives
+  to retain site IDs and adjacency at each normalization step. It builds
+  the dual directly from known connectivity. Atlas tests independently
+  recompute areas with [D3](https://github.com/Fil/d3-geo-voronoi).
 - [SHTOOLS](https://github.com/SHTOOLS/SHTOOLS/blob/master/docs/pages/mydoc/real-spherical-harmonics.md)
   documents normalization conventions. Derivia evaluates Cartesian solid
   harmonics and differentiates the scalar potential with Eigen AutoDiff
@@ -96,7 +109,7 @@ rendering. No Godot binary or stable C ABI is shipped yet.
 - [Physically-based analytical erosion for fast terrain generation (2024)](https://www-sop.inria.fr/reves/Basilic/2024/TGSC24/)
   inspired a local linear stream-power approximation. The drainage graph
   follows strictly descending edges. With downstream height frozen, the
-  model removes a fraction 1 − exp(−K Δt √A / L) of local relief, limited
+  model removes a fraction $1-\exp(-K\Delta t\sqrt{A}/L)$ of local relief, limited
   by available height, a rate cap and one quarter of the drop.
 - [pyMelt batch chemistry](https://pymelt.readthedocs.io/en/latest/_modules/pyMelt/chemistry.html)
   informed the retention rule. The same tunable rule drives leaching in

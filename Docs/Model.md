@@ -2,20 +2,20 @@
 
 This chapter describes the equations implemented by DeriviaSim. It is a
 procedural model for fictional worlds. The equations below are also the
-contract for an independent reader of derivia.crust.v2. Configuration
-version 1 and snapshot version 2 are separate version numbers.
+contract for an independent reader of derivia.crust.v3. Configuration
+version 2 and snapshot version 3 are separate version numbers.
 
 ## From seed to history
 
 ```mermaid
 flowchart TD
-  A[Seed, controls and composition tables] --> B[Equal-area sampling]
+  A[Seed, controls and composition tables] --> B[Icosphere and Voronoi dual]
   B --> C[Plate assignment and initial stacks]
   C --> D[Rotate 3 x N parcel matrices by plate]
   D --> E[Immutable step]
   E --> F[Gap and boundary rules]
   E --> G[Magma and fluid rules]
-  E --> H[Drainage and erosion]
+  E --> H[Drainage, erosion and hillslope diffusion]
   F --> I[Ordered withdrawals]
   G --> I
   H --> I
@@ -61,64 +61,66 @@ must lie in $[-90,90]$. For example, GeographicToCartesian followed by
 RotateBatch and CartesianToGeographic preserves column order and radii.
 Trigonometric conversions act elementwise. Rotation uses a shared matrix.
 
-### Grid geometry
+### Fixed grid and moving parcels
 
-For $n$ rings the grid width is 2n. A parcel's initial ID is its row-major
-cell index. For zero-based column x, north-to-south row y and radius R
-in meters, the geometry is
+Start from twelve normalized cyclic permutations of
+$(0,\pm1,\pm(1+\sqrt5)/2)$. At every subdivision reuse one midpoint
+$\mathbf p_{ij}=(\mathbf p_i+\mathbf p_j)/\lVert\mathbf p_i+\mathbf p_j\rVert$
+per edge and replace each triangle by four. Coarse site IDs survive.
+At mesh level $k$, the primal triangulation has
+
+$$
+F=20\cdot4^k,\qquad E=30\cdot4^k,\qquad N=10\cdot4^k+2 .
+$$
+
+Each triangle contributes one outward circumcenter. The two circumcenters
+of triangles meeting at edge $ij$ are the endpoints of its Voronoi edge.
+Use $\mathbf w=(\mathbf p_j-\mathbf p_i)\times(\mathbf p_k-\mathbf p_i)$
+for triangle $ijk$. The angular distance and solid angle of a triangle are
 
 $$
 \begin{aligned}
-N&=2n^2, & A&=\frac{4\pi R^2}{N},\\
-z&=1-\frac{2(y+\tfrac12)}{n},&
-\lambda&=2\pi\left(\frac{x+\tfrac12}{2n}-\frac12\right),\\
-\mathbf p&=(\sqrt{1-z^2}\cos\lambda,\sqrt{1-z^2}\sin\lambda,z).
+\mathbf c&=\operatorname{sign}(\mathbf w\cdot\mathbf p_i)\mathbf w/\lVert\mathbf w\rVert,\\
+\alpha(\mathbf u,\mathbf v)&=\operatorname{atan2}(\lVert\mathbf u\times\mathbf v\rVert,\mathbf u\cdot\mathbf v),\\
+\Omega(\mathbf a,\mathbf b,\mathbf c)&=2\operatorname{atan2}
+\left(|\mathbf a\cdot(\mathbf b\times\mathbf c)|,
+1+\mathbf a\cdot\mathbf b+\mathbf b\cdot\mathbf c+\mathbf c\cdot\mathbf a\right).
 \end{aligned}
 $$
 
-$$
-d(\mathbf p,\mathbf q)=R\operatorname{atan2}
-\left(\lVert\mathbf p\times\mathbf q\rVert,\mathbf p\cdot\mathbf q\right).
-$$
-
-The surface measure is $R^2\,d\lambda\,dz$. Uniform spacing in z gives equal
-areas, though polar cells become elongated. Columns wrap and latitude
-ends at the poles. Edge neighbors exclude diagonals.
-
-### Why equal-area rings?
-
-Generation, spatial binning, gap repair and replay all share an analytic
-index. Recover the column and row of a unit direction by
+For edge endpoints $\mathbf u_e,\mathbf v_e$, site directions $\mathbf p_i$
+and radius $R$ in meters, sum a fan of spherical triangles for each cell.
 
 $$
-x=\left\lfloor 2n\left(\frac{\lambda}{2\pi}+\frac12\right)\right\rfloor\bmod 2n,
-\qquad y=\min(n-1,\lfloor n(1-z)/2\rfloor),\qquad i=2ny+x.
+\begin{aligned}
+L_e&=R\alpha(\mathbf u_e,\mathbf v_e),\quad d_e=R\alpha(\mathbf p_i,\mathbf p_j),\\
+A_i&=R^2\sum_{e\ni i}\Omega(\mathbf p_i,\mathbf u_e,\mathbf v_e),\qquad
+\sum_i A_i=4\pi R^2.
+\end{aligned}
 $$
 
-This gives constant-time lookup and a single mass-to-thickness area.
-It also makes edge-based rules sensitive to direction near the poles.
-Atlas draws a spherical Voronoi diagram of **moving** samples [10].
-These display polygons have no role in the mass ledger.
+A parcel inherits its initial cell ID and reference area for its entire
+life. In mass and thickness formulas below $A$ means that reference area.
+The current bin maximizes the dot product with the moving direction.
+Walk uphill through adjacent sites from coarse to fine and break exact
+ties by lower ID. A single spatial index serves all operators per step.
+Some bins can be empty and others can hold multiple parcels.
 
-For a comparison, bisect every edge of a regular inscribed icosahedron,
-normalize each midpoint, split each triangle into four and repeat $k$
-times. Euler's formula gives $20\cdot4^k$ triangles and $10\cdot4^k+2$
-sites. Use spherical Voronoi cells at those sites, without relaxation.
-The following dimensionless ratios use the largest value divided by
-the smallest. Measure great-circle distances between sites sharing a
-cell edge and polygon areas in steradians before plate motion.
+The fixed dual has twelve pentagons and otherwise hexagons [11].
+Atlas also constructs a moving Voronoi diagram [10] for picking.
+At generation these diagrams agree. After drift, only the fixed dual
+defines transport edges. Version 2 snapshots use the old ring geometry.
+
+### Resolution comparison
+
+Before motion, measure the ratio of maximum to minimum cell area and
+the same ratio for great-circle distances between edge neighbors.
+The old grid divides longitude and sine of latitude uniformly.
 
 | Sampling | Sites | Area ratio | Neighbor distance ratio |
 | --- | ---: | ---: | ---: |
 | 36 equal-area rings | 2592 | 1.000 | 8.565 |
 | Icosphere dual, level 4 | 2562 | 1.348 | 1.194 |
-
-The dual has twelve pentagons and otherwise hexagons. It gives more
-uniform distances for future surface transport. A versioned grid would
-need stable site IDs, per-cell areas, ordered neighbors, shared edge
-lengths and point location [11]. In particular, distinguish a moving
-parcel's reference area from the area of a fixed transport cell. Changing
-the grid silently would invalidate old initial positions during replay.
 
 ### Plate kinematics
 
@@ -156,9 +158,9 @@ parcel. Reconstruction therefore needs both rotations and event data.
 ## 2. Continents and initial mass
 
 Build a smooth score from 16 independent random axes $\mathbf a_i$ and phases $\phi_i$.
-Sort scores in descending order with stable ties. Mark the first
-$\operatorname{round}(f_{\rm continental}N)$ parcels as continental. This controls
-the initial fraction by area, even when the pattern changes with seed.
+Sort scores in descending order with stable ties. Mark the ranked prefix
+whose cumulative solid angle is closest to $4\pi f_{\rm continental}$.
+Include the next cell on an exact tie.
 
 $$
 \begin{aligned}
@@ -199,9 +201,10 @@ kilometers. The model has no separate free sea surface.
 
 ## 3. Boundary classification and spatial repair
 
-After rotation, group parcels by their current equal-area cells.
+After rotation, group parcels by their current Voronoi cells.
 Compare different plates within a bin and across shared edges.
-For unit directions p and q, use the following local frame.
+For unit directions $\mathbf p$ and $\mathbf q$ use geodesic distance
+$d(\mathbf p,\mathbf q)=R\alpha(\mathbf p,\mathbf q)$ and the following local frame.
 
 $$
 \begin{aligned}
@@ -210,7 +213,7 @@ $$
 \mathbf u&=R(\boldsymbol\omega_q-\boldsymbol\omega_p)\times\mathbf m,\\
 v_n&=\mathbf u\cdot\mathbf e,&
 v_s&=\left|\mathbf u\cdot(\mathbf m\times\mathbf e)\right|,\\
-\ell&=\max\left(d(\mathbf p,\mathbf q),\frac{\sqrt A}{4}\right),&
+\ell&=\max\left(d(\mathbf p,\mathbf q),\frac{\sqrt{(A_p+A_q)/2}}{4}\right),&
 \varepsilon&=\frac{|v_n|\Delta t}{\ell},\\
 f_b&=\min\left(0.20,1-e^{-k_b\varepsilon}\right).
 \end{aligned}
@@ -237,7 +240,7 @@ Transform events are independent. Recorded speeds divide meters per
 Myr by 10,000 to give cm/yr.
 
 The gap operator scans empty bins in index order. It reserves the nearest
-surplus parcel from an edge neighbor within $k_{\rm gap}\sqrt A$ (with gap_reach as $k_{\rm gap}$) and records
+surplus parcel from an edge neighbor within $k_{\rm gap}\sqrt{A_{\rm empty}}$ (with gap_reach as $k_{\rm gap}$) and records
 a relocation to the empty center. A donor bin keeps at least one parcel.
 This local heuristic addresses the sampling problem in [5]. It can leave
 holes and does not solve the article's continuous correction equation.
@@ -296,7 +299,7 @@ those over the reference estimate. D is a game parameter shared between
 melting and leaching. The model does not resolve temperature-dependent
 phase equilibria, actual mineral identity or ore grade.
 
-## 5. Drainage and erosion
+## 5. Drainage, erosion and hillslope diffusion
 
 Choose the lowest parcel in the current or edge-adjacent cells. Only
 positive H drains, and flow requires a strict descent. Process parcels
@@ -305,7 +308,7 @@ to A, to its downstream neighbor. A local linear stream-power
 approximation inspired by [7] holds downstream height fixed for one step.
 
 $$
-G_i=A+\sum_{j:\,\mathrm{sink}(j)=i}G_j,\quad
+G_i=A_i+\sum_{j:\,\mathrm{sink}(j)=i}G_j,\quad
 h_i=H_i-H_{\mathrm{sink}(i)},\quad
 \frac{dh_i}{dt}=-K\sqrt{G_i}\frac{h_i}{\ell}.
 $$
@@ -320,11 +323,46 @@ m_{\rm sediment}&=2700\,A\,d .
 $$
 
 $E$ is erosion_m_myr, $K$ is stream_power_per_myr, and $\ell$ is the
-distance to the receiving parcel with the same lower bound as a contact.
-
-The length floor $\ell$ is the same as in the boundary solver. Turning off
+distance to the receiving parcel floored at $\sqrt{A_i}/4$. Turning off
 stream power retains capped erosion. Set erosion_m_myr to zero to stop
-erosion entirely. Sediment retains the source composition.
+stream erosion entirely. Sediment retains the source composition.
+
+### Shared-edge transport
+
+For a cell field $h$ and diffusivity $K$ in square meters per Myr, orient
+each edge from the smaller cell ID $i$ to $j$. DiffusiveFlux evaluates
+one integrated signed rate. NetInflow scatters its two contributions.
+The radius cancels from the ratio of edge length to site distance.
+
+$$
+\begin{aligned}
+F_e &= K\frac{L_e}{d_e}(h_i-h_j),\\
+B_{ie}&=-1,\quad B_{je}=+1,\qquad q=BF,\\
+\sum_i q_i&=0,\quad
+\sum_i h_i q_i=-K\sum_{e=(i,j)}\frac{L_e}{d_e}(h_i-h_j)^2\le0.
+\end{aligned}
+$$
+
+All other incidence entries are zero. A fixed-cell explicit field update
+would use $h_i'=h_i+\Delta t\,q_i/A_i$. The instantaneous dissipation
+identity does not guarantee explicit stability at arbitrary step sizes.
+
+Hillslope uses the signed edge rates directly to retain both endpoints
+in the geological journal. Sample the parcel closest to the cell center
+(lowest ID on ties), use its routing height in meters and skip edges
+touching empty cells. Positive flux exports from $i$, negative from $j$.
+For donor parcel $p$ and its outgoing set $O_p$ use
+
+$$
+K=10^6 K_{\mathrm{km}^2/\mathrm{Myr}},\quad
+w_e=2700\,|F_e|\Delta t,\quad
+m_e=w_e\min\left(1,\frac{0.1 M^{\rm crust}_p}{\sum_{a\in O_p}w_a}\right).
+$$
+
+Skip zero rates. A single ledger request debits and credits the same
+mass, preserving element ancestry even when a debit spans layers.
+The cap protects stock. This proxy does not model a moving free surface
+or resolve subcell slopes. Disable diffusion independently of drainage.
 
 ## 6. Commit and reconstruct a geological step
 
