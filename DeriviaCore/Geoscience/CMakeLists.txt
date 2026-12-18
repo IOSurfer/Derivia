@@ -22,7 +22,7 @@ target_compile_features(DeriviaMath PUBLIC cxx_std_20)
 target_include_directories(DeriviaMath PUBLIC ${DERIVIA_ROOT_DIR})
 target_link_libraries(DeriviaMath PUBLIC Eigen3::Eigen)
 
-add_library(DeriviaGeo STATIC Chunks.cpp Hillslope.cpp Evolution.cpp Erosion.cpp Ledger.cpp Tectonics.cpp Reconstruction.cpp Geochemistry.cpp)
+add_library(DeriviaGeo STATIC Chunks.cpp Landscape.cpp Hillslope.cpp Evolution.cpp Erosion.cpp Ledger.cpp Tectonics.cpp Reconstruction.cpp Geochemistry.cpp)
 target_link_libraries(DeriviaGeo PUBLIC DeriviaMath)
 
 add_library(DeriviaRuntime STATIC ../Runtime/Session.cpp ../Runtime/Configuration.cpp)

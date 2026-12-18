@@ -1,4 +1,5 @@
 #include "DeriviaCore/Geoscience/Chunks.hpp"
+#include "DeriviaCore/Geoscience/Landscape.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -465,4 +466,209 @@ TEST_CASE("Subdivided local chunks conserve strata, elements and provenance acro
   CHECK_THROWS(index.Subdivide(s.Grid().Size(), 4));
   CHECK_THROWS(index.Subdivide(0, 0));
   CHECK_THROWS(index.Subdivide(0, 33));
+}
+
+TEST_CASE("Local landscape evolution conserves rock channels, elements and provenance")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  scenario.parameters.plateSpeedCmYr = 20;
+  Runtime::Session s(scenario);
+  for (int step = 0; step < 6; ++step)
+    s.Tick();
+
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+
+  int multiPlateCell = -1;
+  int singlePlateCell = -1;
+  for (int cell = 0; cell < s.Grid().Size(); ++cell)
+  {
+    auto local = index.Subdivide(cell, 4);
+    std::set<int> plates;
+    for (const auto& sub : local.subcells)
+      plates.insert(sub.dominantPlate);
+    if (plates.size() > 1 && multiPlateCell < 0)
+      multiPlateCell = cell;
+    if (plates.size() == 1 && local.subcells.front().thicknessMeters > 1000.0 && singlePlateCell < 0)
+      singlePlateCell = cell;
+    if (multiPlateCell >= 0 && singlePlateCell >= 0)
+      break;
+  }
+  REQUIRE(multiPlateCell >= 0);
+  REQUIRE(singlePlateCell >= 0);
+
+  const auto boundaryChunk = index.Subdivide(multiPlateCell, 4);
+  const auto zeroStep = Geo::EvolveLandscape(boundaryChunk, { .steps = 0 });
+  CHECK(zeroStep.elapsedMyr == 0.0);
+  CHECK(zeroStep.totalTransportedKg == 0.0);
+  REQUIRE(zeroStep.metrics.size() == boundaryChunk.subcells.size());
+  for (size_t q = 0; q < boundaryChunk.subcells.size(); ++q)
+  {
+    CHECK(zeroStep.metrics[q].netThicknessChangeMeters == 0.0);
+    CHECK(zeroStep.metrics[q].drainageAreaM2 >= boundaryChunk.subcells[q].areaM2 - 1e-6);
+  }
+
+  for (int testCell : { multiPlateCell, singlePlateCell })
+  {
+    for (double uplift : { 0.0, 250.0 })
+    {
+      const auto initial = index.Subdivide(testCell, 4);
+      Geo::State beforeState;
+      for (const auto& sub : initial.subcells)
+        for (const auto& col : sub.columns)
+          beforeState.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+      const auto beforeInv = beforeState.Inventory();
+      const auto beforeElems = beforeState.Elements(s.Catalog());
+
+      Geo::LandscapeParameters params;
+      params.steps = 20;
+      params.dtMyr = 0.05;
+      params.diffusivityKm2Myr = 0.25;
+      params.streamPowerMyr = 0.35;
+      params.incisionCapMetersMyr = 150.0;
+      params.upliftMetersMyr = uplift;
+
+      const auto evolved = Geo::EvolveLandscape(initial, params);
+      CHECK(std::abs(evolved.elapsedMyr - 1.0) < 1e-12);
+      if (uplift > 0.0)
+        CHECK(evolved.totalTransportedKg > 0.0);
+
+      Geo::State afterState;
+      bool hasEroded = false, hasDeposited = false;
+      for (size_t q = 0; q < evolved.chunk.subcells.size(); ++q)
+      {
+        const auto& sub = evolved.chunk.subcells[q];
+        const auto& m = evolved.metrics[q];
+        CHECK(std::abs((m.baseElevationMeters + sub.thicknessMeters) - sub.surfaceMeters) < 1e-9);
+        if (m.netThicknessChangeMeters < -1e-6)
+          hasEroded = true;
+        if (m.netThicknessChangeMeters > 1e-6)
+          hasDeposited = true;
+
+        if (!sub.strata.empty())
+        {
+          CHECK(sub.strata.back().topDepthMeters == 0.0);
+          double depth = 0.0;
+          for (size_t k = sub.strata.size(); k > 0; --k)
+          {
+            const auto& st = sub.strata[k - 1];
+            CHECK(std::abs(st.topDepthMeters - depth) < 1e-9);
+            depth += st.thicknessMeters;
+            CHECK(std::abs(st.bottomDepthMeters - depth) < 1e-9);
+            const auto chain = s.Trace(st.layer.origin);
+            CHECK_FALSE(chain.empty());
+          }
+          CHECK(std::abs(depth - sub.thicknessMeters) < 1e-9);
+        }
+        for (const auto& site : sub.deposits)
+          CHECK_FALSE(s.Trace(site.layer.origin).empty());
+        for (const auto& col : sub.columns)
+          afterState.parcels.push_back({ col.plate, sub.center, col.crust, col.mantle, col.melt, col.fluid });
+      }
+      if (uplift > 0.0)
+      {
+        CHECK(hasEroded);
+        CHECK(hasDeposited);
+      }
+
+      CHECK(afterState.Inventory().isApprox(beforeInv, 1e-10));
+      const auto afterElems = afterState.Elements(s.Catalog());
+      for (Eigen::Index j = 0; j < afterElems.size(); ++j)
+        CHECK(std::abs(afterElems[j] - beforeElems[j]) <= 1e-10 * std::max(1.0, beforeElems[j]));
+    }
+  }
+
+  Geo::LandscapeParameters bad;
+  bad.steps = -1;
+  CHECK_THROWS(Geo::EvolveLandscape(boundaryChunk, bad));
+  bad = {};
+  bad.dtMyr = 0.0;
+  CHECK_THROWS(Geo::EvolveLandscape(boundaryChunk, bad));
+  bad = {};
+  bad.diffusivityKm2Myr = -0.1;
+  CHECK_THROWS(Geo::EvolveLandscape(boundaryChunk, bad));
+  bad = {};
+  bad.erodibility = Geo::Mixture(1.0, 0.0, 0.5);
+  CHECK_THROWS(Geo::EvolveLandscape(boundaryChunk, bad));
+}
+
+TEST_CASE("Differential lithology erosion exposes buried strata on uplifted local chunks")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  Geo::ChunkIndex index(s.Grid(), s.Read(), scenario.parameters.radiusKm * 1000.0);
+  auto synthetic = index.Subdivide(0, 4);
+
+  const int catSize = static_cast<int>(s.Catalog().size());
+  Eigen::VectorXd basementElems = Eigen::VectorXd::Zero(catSize);
+  const auto cuIdx = static_cast<Eigen::Index>(std::distance(s.Catalog().begin(), s.Catalog().find("Cu")));
+
+  for (auto& sub : synthetic.subcells)
+  {
+    sub.strata.clear();
+    sub.deposits.clear();
+    sub.columns.resize(1);
+    sub.columns[0].mantle.clear();
+    sub.columns[0].melt.clear();
+    sub.columns[0].fluid.clear();
+
+    const bool centerRidge = std::hypot(sub.eastMeters, sub.northMeters) <= 0.65 * std::hypot(synthetic.subcells.front().eastMeters, synthetic.subcells.front().northMeters);
+    const double baseKg = 3000.0 * (centerRidge ? 1500.0 : 800.0) * sub.areaM2;
+    basementElems.setZero();
+    basementElems[cuIdx] = 0.01 * baseKg;
+    basementElems[0] = baseKg - basementElems[cuIdx];
+
+    Geo::Layer basement{ 0.0, Geo::Mixture(0.0, 0.0, baseKg), 1, basementElems };
+    const double baseThick = basement.kg.sum() / 3000.0 / sub.areaM2;
+    if (centerRidge)
+    {
+      const double capKg = 2700.0 * 40.0 * sub.areaM2;
+      Geo::Layer cap{ 1.0, Geo::Mixture(capKg, 0.0, 0.0), 2, {} };
+      const double capThick = cap.kg.sum() / 2700.0 / sub.areaM2;
+      sub.strata.push_back({ 0, 0, baseThick, capThick, capThick + baseThick, basement });
+      sub.strata.push_back({ 0, 0, capThick, 0.0, capThick, cap });
+      sub.thicknessMeters = baseThick + capThick;
+    }
+    else
+    {
+      sub.strata.push_back({ 0, 0, baseThick, 0.0, baseThick, basement });
+      sub.thicknessMeters = baseThick;
+    }
+    sub.surfaceMeters = sub.thicknessMeters - 12000.0;
+    sub.columns[0].crust.clear();
+    for (const auto& st : sub.strata)
+      sub.columns[0].crust.push_back(st.layer);
+  }
+
+  Geo::LandscapeParameters diffParams;
+  diffParams.steps = 30;
+  diffParams.dtMyr = 0.1;
+  diffParams.diffusivityKm2Myr = 0.8;
+  diffParams.streamPowerMyr = 0.9;
+  diffParams.incisionCapMetersMyr = 400.0;
+  diffParams.upliftMetersMyr = 300.0;
+  diffParams.erodibility = Geo::Mixture(1.5, 0.5, 0.25);
+
+  Geo::LandscapeParameters hardUniform = diffParams;
+  hardUniform.erodibility = Geo::Mixture(0.25, 0.25, 0.25);
+
+  const auto diffResult = Geo::EvolveLandscape(synthetic, diffParams);
+  const auto hardResult = Geo::EvolveLandscape(synthetic, hardUniform);
+
+  CHECK(diffResult.totalTransportedKg > hardResult.totalTransportedKg);
+  CHECK(diffResult.exposedOutcropCount > 0);
+  CHECK(diffResult.exposedDepositCount > 0);
+
+  double initialCu = 0.0, finalCu = 0.0;
+  for (const auto& sub : synthetic.subcells)
+    for (const auto& st : sub.strata)
+      if (st.layer.elements.size() > 0)
+        initialCu += st.layer.elements[cuIdx];
+  for (const auto& sub : diffResult.chunk.subcells)
+    for (const auto& st : sub.strata)
+      if (st.layer.elements.size() > 0)
+        finalCu += st.layer.elements[cuIdx];
+  CHECK(std::abs(finalCu - initialCu) <= 1e-10 * initialCu);
 }
