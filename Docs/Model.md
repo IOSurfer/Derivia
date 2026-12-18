@@ -739,21 +739,32 @@ V_{\text{ocean}}(z_{\text{SL}})=
 = V_{\text{H}_2\text{O}} - \frac{\rho_{\text{ice}}}{\rho_w}V_{\text{ice}}.
 $$
 
-### 3D atmospheric overturning, Stommel ocean gyres and thermal coupling
+### 3D atmospheric overturning, Ekman–geostrophic pressure, Stommel ocean gyres and thermal coupling
 
 Baseline radiative equilibrium cools with latitude ($\sin^2\phi$) and subaerial
-elevation ($0.0065\;^\circ\text{C}\,\text{m}^{-1}$). A three-layer Hadley–Ferrel–Polar
-atmospheric circulation supplies horizontal surface winds $\mathbf{u}_{\text{surf}}$,
-jet-bearing upper-tropospheric return flow $\mathbf{u}_{\text{upper}}$ whose
-meridional velocity cancels $\mathbf{u}_{\text{surf}}\cdot\hat{\mathbf{n}}$ in
-every column, and area-balanced vertical velocity $\omega_z$ ($\text{m}\,\text{s}^{-1}$,
-ascending at the ITCZ and polar front, subsiding at subtropical highs and poles).
+elevation ($0.0065\;^\circ\text{C}\,\text{m}^{-1}$). Starting from a McKenzie (1978)
+[23] passive-margin-to-craton continental crust profile (`15.8–35.0 km`, with broad
+coastal lowlands and continental shelves alongside cratonic interiors), a screened
+Poisson solver $(1 - L_p^2\nabla^2)p_{\text{SL}} = p_{\text{target}}$ couples zonal
+Hadley–Ferrel–Polar pressure belts to Rodwell & Hoskins (2001) [24] oceanic
+subtropical anticyclones, continental thermal lows/winter highs, and orographic
+Rossby troughs. Surface winds $\mathbf{u}_{\text{surf}}$ blend Ekman–geostrophic
+balance on the rotating sphere with the 3-cell background overturning while
+upper-tropospheric flow $\mathbf{u}_{\text{upper}}$ maintains balanced return
+transport and vertical velocity $\omega_z$ ($\text{m}\,\text{s}^{-1}$,
+ascending at the ITCZ and polar front, subsiding at subtropical highs and poles):
+
+$$
+\mathbf{u}_{\text{Ekman}} = \frac{-r\nabla p_{\text{SL}} + f\,\hat{\mathbf{r}}\times\nabla p_{\text{SL}}}{\rho_a(r^2 + f^2)},
+\qquad
+P(z) = p_{\text{SL}}\exp\!\left(-\frac{g M z}{R T_K}\right).
+$$
 
 On ocean cells ($h_i<0$), surface wind stress
 $\boldsymbol{\tau}=\rho_{\text{air}}C_d|\mathbf{u}_{\text{surf}}|\mathbf{u}_{\text{surf}}$
 enters Stokes' theorem around Voronoi edges to drive a barotropic Stommel (1948)
-vorticity balance for ocean volume transport streamfunction $\Psi$ ($\text{Sv}=10^6\;\text{m}^3\,\text{s}^{-1}$),
-with homogeneous $\Psi=0$ Dirichlet boundaries on all continental cells [19]:
+vorticity balance for ocean volume transport streamfunction $\Psi$ ($\text{Sv}=10^6\;\text{m}^3\,\text{s}^{-1}$)
+with $\beta$-dominated interior Sverdrup balance and homogeneous $\Psi=0$ Dirichlet boundaries on all continental cells [19]:
 
 $$
 -\delta_S R\,\nabla^2\Psi - \cos\phi\,\partial_x\Psi
@@ -928,13 +939,14 @@ flowchart LR
   C --> E["10-Year Equilibrium: 120 monthly coupled states & stability table"]
 ```
 
-1. **Climate-coupled geological erosion & Goldschmidt partitioning**:
+1. **Climate-coupled geological erosion & Goldschmidt geochemical provinces**:
    `Derivia::Geo::ClimateCoupledErosion` modulates local uplift denudation by
    `ComputeSurface` precipitation ratios and continental glacier cover while
-   suppressing submarine erosion, and [geochemistry.json](../Data/geochemistry.json)
-   supplies element-specific Goldschmidt/Rollinson (1993) [20] melt/fluid
-   partition coefficients so siderophile, chalcophile, and lithophile elements
-   differentiate spatially across igneous, hydrothermal, and sedimentary columns.
+   suppressing submarine erosion. When [geochemistry.json](../Data/geochemistry.json)
+   populates extended Goldschmidt/Rollinson (1993) [20] partition coefficients,
+   initial lithophile, chalcophile, siderophile, and basin-volatile provinces are
+   synthesized from multi-octave spherical noise and balanced via conservative
+   Sinkhorn–Knopp scaling before magma/fluid fractionation further concentrates ores.
 2. **Symplectic orbital integration**: `Derivia::Geo::IntegrateOrbit` evolves
    heliocentric Keplerian motion with a 4th-order Forest–Ruth / Yoshida
    splitting scheme, folding exact bound orbital periods on multi-kyr jumps to
@@ -959,15 +971,16 @@ flowchart LR
    geographic habitability ($<72\%$ settled land), diplomatic state machines,
    diagnostic complementary `wildnessIndex` / `civilizationIndex` ($w_i + c_i = 1$),
    keyframed `CivHistoryFrame` snapshots, and `ArtifactFieldCell` maps for deferred binding.
-5. **10-year equilibrium calibration & seasonal circulation**: `RunEquilibriumWindow` steps 120 months
-   coupling seasonal solar radiation, oceanic vs. continental thermal inertia,
-   soil moisture/runoff buckets (tracking global and land-only `meanLandSoilMoisture`),
-   NPP harvests, and economic supply–demand balance,
-   reporting bounded year-9-to-year-10 drift (`maxYearToYearTempDriftC < 0.75 C`),
-   and exports all 12 `SeasonalMonthFrame` states of year 10 with reconstructed
-   seasonal 2D horizontal vectors: Matsuno–Gill (1980) [22] land–sea thermal
-   pressure-gradient monsoon winds (`windEastMS`, `windNorthMS`) and seasonally
-   reversing Stommel wind-stress-curl ocean gyres (`oceanEastMS`, `oceanNorthMS`) alongside scalar magnitudes.
+5. **10-year equilibrium calibration, seasonal hydrology & re-solved circulation**:
+   `RunEquilibriumWindow` steps 120 months coupling moisture-dependent lapse rates
+   $\Gamma_i(m)\in[5.2,9.0]\times 10^{-3}\;^\circ\text{C}\,\text{m}^{-1}$, synoptic
+   pressure/temperature variability, dynamic snowline $z_{\text{snow}}=\max(0,z_i+T_i/\Gamma_i)$,
+   Hock (2003) [25] degree-day snowpack and glacier melt feeding groundwater baseflow
+   and routed ephemeral rivers/dynamic depression lakes, and Eltahir–Bras (1996) [26]
+   downwind evapotranspiration precipitation recycling. Monthly sea-level pressure and
+   Ekman–geostrophic winds are re-solved each month along with Year-10 monthly Stommel
+   ocean gyres while preserving bounded year-9-to-year-10 drift
+   (`maxYearToYearTempDriftC < 0.75 C`).
 
 ## 15. Bridge layer: specimens, data registry, chunk persistence and ECS
 
@@ -1016,3 +1029,7 @@ flowchart LR
 20. [Rollinson, 1993, Using Geochemical Data: Evaluation, Presentation, Interpretation](https://www.routledge.com/Using-Geochemical-Data-Evaluation-Presentation-Interpretation/Rollinson/p/book/9780582067011). Goldschmidt/partition geochemical modeling reference.
 21. [Heimsath et al., 1997, The soil production function and landscape equilibrium](https://doi.org/10.1038/41056). Humped soil production law.
 22. [Gill, 1980, Some simple solutions for heat-induced tropical circulation](https://doi.org/10.1002/qj.49710644905). Matsuno–Gill tropical thermal wind theory.
+23. [McKenzie, 1978, Some remarks on the development of sedimentary basins](https://doi.org/10.1016/0012-821X(78)90071-7). Continental stretching and passive margin thinning.
+24. [Rodwell and Hoskins, 2001, Subtropical anticyclones and summer monsoons](https://doi.org/10.1175/1520-0442(2001)014<3192:SAASM>2.0.CO;2). Land–sea subtropical pressure centers.
+25. [Hock, 2003, Temperature index melt modelling in mountain areas](https://doi.org/10.1016/S0022-1694(03)00257-9). Degree-day snow and glacier ablation.
+26. [Eltahir and Bras, 1996, Precipitation recycling](https://doi.org/10.1029/96RG01927). Continental evapotranspiration moisture feedback.

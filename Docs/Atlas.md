@@ -86,6 +86,10 @@ Use the flat view and inspector for quantitative comparisons.
 | Precipitation | Mean annual rainfall from 3-cell wind moisture advection, subsidence modulation and orographic uplift in m/yr (fixed-cell mode only). |
 | Surface temperature | Coupled ocean–atmosphere air temperature including gyre heat transport and adiabatic subsidence warming in °C (fixed-cell mode; updates monthly in **1-Year Cycle**). |
 | Soil moisture &amp; humidity | Fractional soil moisture bucket driven by seasonal rainfall and evaporation (fixed-cell mode only). |
+| Surface pressure | Barometric air pressure in hPa from coupled land–sea sea-level pressure centers and hypsometric lapse scaling (fixed-cell mode; updates monthly in **1-Year Cycle**). |
+| Snowpack &amp; glacier | Seasonal snow water equivalent and alpine/continental glacier storage in m (fixed-cell mode; updates monthly in **1-Year Cycle**). |
+| Groundwater storage | Delayed subsurface aquifer thickness in m feeding baseflow and dry-channel recharge (fixed-cell mode only). |
+| Dynamic lakes | Endorheic and floodplain lake depth in m expanding or drying across snowmelt and monsoon seasons (fixed-cell mode only). |
 | Thermal anomaly | Departure $T - T_{\text{rad}}$ from uncoupled radiative equilibrium on a symmetric blue–white–red scale in °C (fixed-cell mode only). |
 | Ocean currents | Barotropic Stommel ocean gyre speed in m/s over ocean cells (zero streamfunction on land; fixed-cell mode only). |
 | 3-cell vertical air | Area-balanced Hadley–Ferrel–Polar vertical velocity in mm/s (+ ascent, − subsidence; fixed-cell mode only). |
