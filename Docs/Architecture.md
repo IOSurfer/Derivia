@@ -3,8 +3,8 @@
 | Target | Owns | Depends on |
 | --- | --- | --- |
 | DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`) | Eigen |
-| DeriviaGeo | Parcels, layer stacks, parameters, processes and transfer events | DeriviaMath |
-| DeriviaRuntime | JSON validation, composition lookup, logging, session lifetime | DeriviaGeo, nlohmann/json |
+| DeriviaGeo | Parcels, layer stacks, parameters, processes, multi-era drivers (`Orbital`, `Biosphere`, `Civilization`, `Equilibrium`), regional generation (`Terrain`, `SubsurfaceMesh`, `Specimen`) | DeriviaMath |
+| DeriviaRuntime | JSON validation, unified `DataRegistry`, hybrid binary `ChunkStore` &amp; delta log (`Persistence`), sparse-set `WorldECS`, session lifetime | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying

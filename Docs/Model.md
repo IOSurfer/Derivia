@@ -899,10 +899,70 @@ Wavefront OBJ geometry.
 flowchart LR
   S["Global PlanetarySurface cell & neighbors"] -->|Least-squares plane fit| P["Coarse datum & low-frequency slope"]
   C["LocalChunk subcells & strata"] -->|SampleCore & IDW relief| D["High-frequency outcrops & fault scarps"]
-  P --> B["BuildLowPolyTerrain faceted lattice"]
+  P --> B["BuildLowPolyTerrain + D8 fluvial/coastal features"]
   D --> B
-  B --> O["TerrainTriangle tags & ExportLowPolyOBJ"]
+  B --> O["TerrainTriangle biomes, flora & ExportLowPolyOBJ"]
 ```
+
+Fine-lattice D8 drainage routes precipitation across coastal and upland
+vertices, carving river channels (`isRiver`), flagging knickpoint waterfalls
+(`isWaterfall`) and alluvial fans (`isAlluvialFan`), distinguishing rocky
+coastal cliffs (`isCoastalCliff`) from sandy beaches (`isBeach`), and assigning
+biome classes, regolith `soilDepthMeters`, and canopy/shrub/grass/wetland
+`FloraWeights`. `Derivia::Geo::BuildSubsurfaceMesh` consumes groundwater
+breakthrough conduits from `EvolveAquifer` and mineralized strata from
+`SampleCore` to emit 3D faceted karst caves and ore-body/vein geometry
+exportable via `ExportSubsurfaceOBJ`.
+
+## 14. Multi-era progression: symplectic orbits, biosphere, pre-computer civilization and 10-year equilibrium
+
+```mermaid
+flowchart LR
+  G["Geological Era: ClimateCoupledErosion"] --> O["Symplectic OrbitalState (Yoshida 4th-order)"]
+  O --> B["Biosphere Era: kyr operators, 12 biomes & pulses"]
+  B --> C["Civilization Era: Dynamic steps (200 -> 2 yr), roads, war & ArtifactField"]
+  C --> E["10-Year Equilibrium: 120 monthly coupled states & stability table"]
+```
+
+1. **Climate-coupled geological erosion**: `Derivia::Geo::ClimateCoupledErosion`
+   modulates local uplift denudation by `ComputeSurface` precipitation ratios
+   and continental glacier cover while suppressing submarine erosion.
+2. **Symplectic orbital integration**: `Derivia::Geo::IntegrateOrbit` evolves
+   heliocentric Keplerian motion with a 4th-order Forest–Ruth / Yoshida
+   splitting scheme, folding exact bound orbital periods on multi-kyr jumps to
+   preserve mechanical energy $E=\frac{1}{2}|\mathbf{v}|^2-\mu/|\mathbf{r}|$ and
+   angular momentum $\mathbf{L}=\mathbf{r}\times\mathbf{v}$ without secular
+   drift while supplying lunar tidal forcing and seasonal TOA insolation.
+3. **Non-geological biosphere**: `RunBiosphereEra` composes modular
+   `BiosphereOperator` passes over $\text{kyr}$ intervals, coupling Milankovitch
+   insolation, tropical monsoons, volcanic aerosol winters, and soil-carbon
+   succession across 12 `BiomeClass` zones.
+4. **Civilization & precomputed artifact potential**: `RunCivilizationEra`
+   evaluates shrinking steps $\Delta t(p)=200\times 0.01^p\;\text{yr}$ ($200\;\text{yr}$
+   down to $2\;\text{yr}$) culminating in the pre-computer industrial early
+   1930s (`EarlyModern1930s`). Expansion obeys geographic habitability caps
+   ($<72\%$ settled land), builds road networks and mines crustal deposits,
+   resolves diplomacy and conflict, and records `ArtifactFieldCell` density and
+   preservation probabilities for deferred runtime `Specimen`/`OreItem` binding.
+5. **10-year equilibrium calibration**: `RunEquilibriumWindow` steps 120 months
+   coupling seasonal solar radiation, oceanic vs. continental thermal inertia,
+   soil moisture/runoff buckets, NPP harvests, and economic supply–demand balance,
+   reporting bounded year-9-to-year-10 drift (`maxYearToYearTempDriftC < 0.75 C`).
+
+## 15. Bridge layer: specimens, data registry, chunk persistence and ECS
+
+- **Specimens & ore items** (`Specimen.hpp`): `ExtractSpecimen` binds sampled
+  drill-core intervals to provenance chains, `OreGrade`, and 73-element ppm;
+  `RefineOreItem` converts ore specimens into processable metallurgical items.
+- **Unified registry** (`Registry.hpp`): `DataRegistry` loads and validates
+  configuration, `compositions.json`, IGRF, `petrology.json`, `biomes.json`, and
+  `items.json` with deterministic JSON override merging.
+- **Hybrid chunk cache & spatial delta log** (`Persistence.hpp`): `ChunkStore`
+  writes FNV-1a checksummed binary `LocalChunk` blobs alongside an append-only,
+  spatially indexed binary delta log with log compaction.
+- **Runtime ECS** (`WorldECS.hpp`): sparse-set entity/component storage and
+  deterministic system scheduler kept inside `DeriviaRuntime` to preserve pure
+  value semantics in `DeriviaGeo`.
 
 ## References and scope
 

@@ -81,6 +81,9 @@ Use the flat view and inspector for quantitative comparisons.
 | Ocean currents | Barotropic Stommel ocean gyre speed in m/s over ocean cells (zero streamfunction on land; fixed-cell mode only). |
 | 3-cell vertical air | Area-balanced Hadley–Ferrel–Polar vertical velocity in mm/s (+ ascent, − subsidence; fixed-cell mode only). |
 | River discharge | Priority-Flood routed continental runoff in $\text{m}^3/\text{s}$, displayed on a logarithmic scale (fixed-cell mode only). |
+| Biomes | Twelve Whittaker and marine biome classes driven by climate, altitude and slope (fixed-cell mode only). |
+| Civilizations | Five geographically seeded polities with bounded pre-1930s expansion corridors (fixed-cell mode only). |
+| Artifact potential | Precomputed archaeological accumulation and climatic/burial preservation index (fixed-cell mode only). |
 | Plate identity | Persistent zero-based plate ID. Colors are categorical. |
 | Plate speed | Magnitude of the cross product of angular velocity and normal, multiplied by radius in km and divided by 10. Units are cm/yr. |
 | Element abundance | Selected reservoir's known element mass divided by its total mass, multiplied by one million. Only shown with full reference coverage. |
@@ -94,10 +97,13 @@ Compare numerical values when switching steps. Gray means empty or
 partially covered on the abundance map. Zero with full coverage is a
 measurement. Use **Currents &amp; wind** when remapped to fixed cells to
 overlay cyan Stommel ocean current arrows on oceans and gold surface trade/westerly
-wind arrows on continents. Use Run details to see planetary surface diagnostics
-(sea level, land fraction, bimodal hypsometric separation, mean precipitation and
-ocean/ice volumes) alongside global initial and final element masses, source
-coverage and the merged input settings. Reported drift
+wind arrows on continents, and toggle **Roads &amp; cities** to overlay polity trade
+corridors and tiered settlements. Use Run details to see planetary surface
+diagnostics (sea level, land fraction, bimodal hypsometric separation, mean
+precipitation and ocean/ice volumes) plus **Multi-Era &amp; Equilibrium**
+metrics (active biomes, polity settlement fraction, roads, and 10-year
+thermal drift stability) alongside global initial and final element masses,
+source coverage and the merged input settings. Reported drift
 compares the totals supplied by the writer. An independent ledger audit
 is required to verify those totals.
 
@@ -135,9 +141,11 @@ opens its **Origin** event chain.
 Open the **Terrain** tab while remapped to fixed cells to inspect the interactive
 3D hierarchical low-poly terrain mesh synthesized from coarse neighbor slopes
 and refined `LocalChunk` subcell strata. Drag to orbit, scroll to zoom, adjust
-vertical exaggeration, switch flat-shaded modes (**Elevation &amp; ice**, **Rock
-lithology**, **Metallogenic deposits**), toggle **Local relief &amp; outcrops**, or
-download the faceted mesh with **Export OBJ**.
+vertical exaggeration, switch flat-shaded modes (**Elevation &amp; ice**, **Biomes
+&amp; coast**, **Rock lithology**, **Metallogenic deposits**), toggle **Local
+relief &amp; outcrops**, inspect fluvial channels and coastline facets, or
+download either the surface mesh (**Export OBJ**) or **Subsurface Caves &amp; Ore**
+grouped geometry (**Export Caves &amp; Ore OBJ**).
 
 ## Trace one deposit
 
