@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Derivia"
+  short_description: "Build and audit planetary simulation results"
+  default_prompt: "Use $verify-derivia to validate the simulation and elemental mass balance."
