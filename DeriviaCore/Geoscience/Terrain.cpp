@@ -1,4 +1,5 @@
 #include "Terrain.hpp"
+#include "DeriviaCore/Math/Noise.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -10,20 +11,6 @@ namespace Derivia::Geo
 {
 namespace
 {
-double Hash01(uint64_t seed, int cell, int ix, int iy, int channel)
-{
-  uint64_t x = seed ^ (static_cast<uint64_t>(cell) * 0x9e3779b97f4a7c15ULL);
-  x ^= static_cast<uint64_t>(ix) * 0xbf58476d1ce4e5b9ULL;
-  x ^= static_cast<uint64_t>(iy) * 0x94d049bb133111ebULL;
-  x ^= static_cast<uint64_t>(channel) * 0x517cc1b727220a95ULL;
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebULL;
-  x ^= x >> 31;
-  return static_cast<double>(x >> 11) * (1.0 / 9007199254740992.0);
-}
-
 struct SubcellSurfaceTag
 {
   LithologyClass lithology = LithologyClass::Basaltic;
@@ -204,6 +191,9 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
     return best;
   };
 
+  const double reliefScale = std::max(1.0, std::max(spanE, spanN) * 0.25);
+  const Math::FractalParameters noiseParams{ .octaves = 3, .frequency = 1.0, .lacunarity = 2.0, .gain = 0.5, .ridgePower = 2.0, .basis = Math::NoiseBasis::Simplex };
+
   for (int iy = 0; iy <= R; ++iy)
   {
     for (int ix = 0; ix <= R; ++ix)
@@ -213,8 +203,8 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
       double n = minN + (static_cast<double>(iy) / R) * spanN;
       if (!boundary && params.vertexJitterFraction > 0.0)
       {
-        e += (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 1) - 1.0) * params.vertexJitterFraction * stepE;
-        n += (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 2) - 1.0) * params.vertexJitterFraction * stepN;
+        e += (2.0 * Math::Hash01(Math::Hash3D(ix, iy, chunk.cell, params.seed ^ 1ULL)) - 1.0) * params.vertexJitterFraction * stepE;
+        n += (2.0 * Math::Hash01(Math::Hash3D(ix, iy, chunk.cell, params.seed ^ 2ULL)) - 1.0) * params.vertexJitterFraction * stepN;
       }
 
       double wSum = 0.0, reliefSum = 0.0, roughSum = 0.0;
@@ -229,7 +219,26 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
       }
       const double localDetail = wSum > 0.0 ? params.detailAmplitudeMeters * (reliefSum / wSum) : 0.0;
       const double roughness = wSum > 0.0 ? roughSum / wSum : 0.6;
-      const double facetJitter = (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 3) - 1.0) * params.lithologyReliefMeters * roughness;
+      const double nx = e / reliefScale;
+      const double ny = n / reliefScale;
+      const LithologyClass domLith = subTags[nearestSubcell(e, n)].lithology;
+      double proceduralSignal = 0.0;
+      if (domLith == LithologyClass::Granitic || domLith == LithologyClass::MetamorphicGneiss || domLith == LithologyClass::HydrothermalVeinRock)
+      {
+        const Eigen::Vector2d warped = Math::DomainWarp2D(nx, ny, 0.35, params.seed, noiseParams);
+        proceduralSignal = 2.0 * Math::Ridged2D(warped.x(), warped.y(), params.seed, noiseParams) - 1.0;
+      }
+      else if (domLith == LithologyClass::Basaltic || domLith == LithologyClass::Gabbroic || domLith == LithologyClass::ImpactBreccia)
+      {
+        const double fbm = Math::Fbm2D(nx, ny, params.seed, noiseParams);
+        const double crag = std::clamp(2.0 * Math::Worley2D(nx * 1.6, ny * 1.6, params.seed).edge - 1.0, -1.0, 1.0);
+        proceduralSignal = 0.6 * fbm + 0.4 * crag;
+      }
+      else
+      {
+        proceduralSignal = Math::Fbm2D(nx * 0.75, ny * 0.75, params.seed, noiseParams);
+      }
+      const double facetJitter = proceduralSignal * params.lithologyReliefMeters * roughness;
       const double elev = params.coarseElevationMeters + params.coarseSlopeEast * e + params.coarseSlopeNorth * n + localDetail + facetJitter;
 
       terrain.minElevationMeters = std::min(terrain.minElevationMeters, elev);
