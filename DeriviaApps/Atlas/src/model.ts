@@ -272,6 +272,12 @@ export interface Snapshot {
         ocean_east_m_s?: number[];
         ocean_north_m_s?: number[];
         harvest: number[];
+        surface_pressure_hpa?: number[];
+        snow_depth_m?: number[];
+        snowline_elev_m?: number[];
+        groundwater_m?: number[];
+        baseflow_m3_s?: number[];
+        lake_depth_m?: number[];
       }[];
     };
   };
@@ -464,6 +470,12 @@ export type SeasonalMonthView = {
   oceanEastMS?: Float64Array;
   oceanNorthMS?: Float64Array;
   harvest: Float64Array;
+  surfacePressureHPa?: Float64Array;
+  snowDepthM?: Float64Array;
+  snowlineElevM?: Float64Array;
+  groundwaterM?: Float64Array;
+  baseflowM3S?: Float64Array;
+  lakeDepthM?: Float64Array;
 };
 export type PlanetaryErasView = {
   source: "cpp" | "preview";
@@ -2184,6 +2196,24 @@ export class Run {
             ? Float64Array.from(fy.ocean_north_m_s)
             : undefined,
           harvest: Float64Array.from(fy.harvest),
+          surfacePressureHPa: fy.surface_pressure_hpa
+            ? Float64Array.from(fy.surface_pressure_hpa)
+            : undefined,
+          snowDepthM: fy.snow_depth_m
+            ? Float64Array.from(fy.snow_depth_m)
+            : undefined,
+          snowlineElevM: fy.snowline_elev_m
+            ? Float64Array.from(fy.snowline_elev_m)
+            : undefined,
+          groundwaterM: fy.groundwater_m
+            ? Float64Array.from(fy.groundwater_m)
+            : undefined,
+          baseflowM3S: fy.baseflow_m3_s
+            ? Float64Array.from(fy.baseflow_m3_s)
+            : undefined,
+          lakeDepthM: fy.lake_depth_m
+            ? Float64Array.from(fy.lake_depth_m)
+            : undefined,
         })),
         eraEvents,
         chunkStore,

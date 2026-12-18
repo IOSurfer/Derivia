@@ -48,6 +48,10 @@ try {
     await page.click('[data-field="biomass"]');
     await page.click('[data-field="soil"]');
     await page.click('[data-field="moisture"]');
+    await page.click('[data-field="pressure"]');
+    await page.click('[data-field="snow"]');
+    await page.click('[data-field="groundwater"]');
+    await page.click('[data-field="lakes"]');
     await page.check("#seasonToggle");
     await page.locator("#seasonMonth").fill("6");
     await page.locator("#seasonMonth").dispatchEvent("input");

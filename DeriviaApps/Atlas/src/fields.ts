@@ -11,6 +11,10 @@ export const labels = {
   elevation: "Isostatic elevation",
   precipitation: "Precipitation",
   moisture: "Soil moisture & humidity",
+  pressure: "Surface pressure",
+  snow: "Snowpack & glacier",
+  groundwater: "Groundwater storage",
+  lakes: "Dynamic lakes",
   temperature: "Surface temperature",
   temp_anomaly: "Thermal anomaly",
   ocean_current: "Ocean currents",
@@ -146,6 +150,10 @@ export function values(
       "elevation",
       "precipitation",
       "moisture",
+      "pressure",
+      "snow",
+      "groundwater",
+      "lakes",
       "temperature",
       "temp_anomaly",
       "ocean_current",
@@ -169,6 +177,10 @@ export function values(
       "biomass",
       "soil",
       "moisture",
+      "pressure",
+      "snow",
+      "groundwater",
+      "lakes",
       "civ",
       "wildness",
       "artifacts",
@@ -218,6 +230,44 @@ export function values(
                 ? 1
                 : Math.min(0.95, 0.45 * surf.cells[i].precipitationMetersYr)
               : NaN;
+      case "pressure":
+        return sm?.surfacePressureHPa
+          ? sm.surfacePressureHPa[i]
+          : surf
+            ? 1013.25 *
+              Math.exp(-Math.max(0, surf.cells[i].elevationMeters) / 8400)
+            : NaN;
+      case "snow":
+        return sm?.snowDepthM
+          ? sm.snowDepthM[i]
+          : eras && eras.finalYear.length && eras.finalYear[0].snowDepthM
+            ? eras.finalYear.reduce((s, m) => s + (m.snowDepthM?.[i] ?? 0), 0) /
+              eras.finalYear.length
+            : surf
+              ? surf.cells[i].iceThicknessMeters
+              : NaN;
+      case "groundwater":
+        return surf && surf.cells[i].waterDepthMeters === 0
+          ? sm?.groundwaterM
+            ? sm.groundwaterM[i]
+            : eras && eras.finalYear.length && eras.finalYear[0].groundwaterM
+              ? eras.finalYear.reduce(
+                  (s, m) => s + (m.groundwaterM?.[i] ?? 0),
+                  0,
+                ) / eras.finalYear.length
+              : NaN
+          : NaN;
+      case "lakes":
+        return surf && surf.cells[i].waterDepthMeters === 0
+          ? sm?.lakeDepthM
+            ? sm.lakeDepthM[i]
+            : eras && eras.finalYear.length && eras.finalYear[0].lakeDepthM
+              ? eras.finalYear.reduce(
+                  (s, m) => s + (m.lakeDepthM?.[i] ?? 0),
+                  0,
+                ) / eras.finalYear.length
+              : surf.cells[i].lakeDepthMeters
+          : NaN;
       case "civ": {
         const owner = civHistFrame
           ? (civHistFrame.ownerFaction[i] ?? -1)
@@ -306,6 +356,10 @@ export function values(
     elevation: "m",
     precipitation: "m/yr",
     moisture: "frac",
+    pressure: "hPa",
+    snow: "m",
+    groundwater: "m",
+    lakes: "m",
     temperature: "°C",
     temp_anomaly: "°C",
     ocean_current: "m/s",

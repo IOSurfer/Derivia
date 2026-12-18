@@ -394,7 +394,31 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
   assert.ok(eras.civHistory.length >= 1);
   assert.ok(eras.factions[0].scaleId);
   assert.ok(eras.finalYear[0].windEastMS?.length === data.mesh.centers.length);
+  assert.ok(
+    eras.finalYear[0].surfacePressureHPa?.length === data.mesh.centers.length,
+  );
+  assert.ok(eras.finalYear[0].snowDepthM?.length === data.mesh.centers.length);
+  assert.ok(
+    eras.finalYear[0].groundwaterM?.length === data.mesh.centers.length,
+  );
   assert.ok(eras.finalYear[0].meanLandSoilMoisture != null);
+
+  const pVals = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "pressure",
+    stack: "crust",
+    element: 0,
+    process: "",
+    seasonMonth: 0,
+  });
+  assert.ok(pVals.min > 300 && pVals.max < 1100);
+  const gwVals = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "groundwater",
+    stack: "crust",
+    element: 0,
+    process: "",
+    seasonMonth: 0,
+  });
+  assert.ok(gwVals.min >= 0 && gwVals.max > 0);
 
   const nppVals = values(run, run.fixedFrame(), data.configuration.steps, {
     field: "npp",

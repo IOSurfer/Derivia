@@ -42,6 +42,10 @@ const surfaceFields = [
   "elevation",
   "precipitation",
   "moisture",
+  "pressure",
+  "snow",
+  "groundwater",
+  "lakes",
   "temperature",
   "temp_anomaly",
   "ocean_current",
@@ -282,6 +286,21 @@ function inspect() {
           (cellSurf.temperatureAnomalyC >= 0 ? "+" : "") +
           pretty(cellSurf.temperatureAnomalyC) +
           " °C",
+        "Hydro & pressure":
+          pretty(
+            sm?.surfacePressureHPa?.[id] ??
+              1013.25 * Math.exp(-Math.max(0, cellSurf.elevationMeters) / 8400),
+          ) +
+          " hPa · Snowline " +
+          pretty(sm?.snowlineElevM?.[id] ?? 0) +
+          " m",
+        "Snow / GW / Lake":
+          pretty(sm?.snowDepthM?.[id] ?? 0) +
+          " m · GW " +
+          pretty(sm?.groundwaterM?.[id] ?? 0) +
+          " m · Lake " +
+          pretty(sm?.lakeDepthM?.[id] ?? cellSurf.lakeDepthMeters) +
+          " m",
         "Ocean current":
           cellSurf.waterDepthMeters > 0
             ? pretty(ocSpeed) +
