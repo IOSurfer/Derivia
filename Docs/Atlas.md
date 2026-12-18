@@ -53,7 +53,11 @@ flowchart TD
 
 ## Read a map
 
-Drag to turn the globe. Use the wheel or zoom controls, then click a
+Drag to turn the globe. Switch to **3D Low-Poly** in the scene toolbar to
+inspect the displaced icosphere planet in flat-shaded 3D with directional sun
+lighting, adjustable relief exaggeration, a sea-level vs. seafloor bathymetry
+toggle, interactive cell picking, and **Export Planet OBJ** (exporting `g land`
+and `g ocean` groups in kilometers). Use the wheel or zoom controls, then click a
 parcel. Map switches to a global equirectangular projection. Use the
 parcel number box to locate the same parcel after changing fields.
 The crosshair centers the current selection. On small screens the map
