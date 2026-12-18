@@ -155,4 +155,124 @@ Scenario Parse(std::string_view config, std::string_view compositions, std::stri
   return s;
 }
 
+Geo::PetrologyCatalog ParsePetrologyCatalog(std::string_view petrologyJson)
+{
+  const auto j = Json::parse(petrologyJson);
+  if (!j.is_object() || !j.contains("rocks") || !j.contains("deposits") || !j.at("rocks").is_array() || !j.at("deposits").is_array())
+    throw std::invalid_argument("Expected petrology catalog with rocks and deposits arrays");
+
+  auto parseProcess = [](const std::string& key)
+  {
+    if (key == "erosion")
+      return Geo::Process::Erosion;
+    if (key == "subduction")
+      return Geo::Process::Subduction;
+    if (key == "collision")
+      return Geo::Process::Collision;
+    if (key == "rifting")
+      return Geo::Process::Rifting;
+    if (key == "transform")
+      return Geo::Process::Transform;
+    if (key == "melting")
+      return Geo::Process::Melting;
+    if (key == "emplacement")
+      return Geo::Process::Emplacement;
+    if (key == "leaching")
+      return Geo::Process::Leaching;
+    if (key == "precipitation")
+      return Geo::Process::Precipitation;
+    if (key == "relocation")
+      return Geo::Process::Relocation;
+    if (key == "diffusion")
+      return Geo::Process::Diffusion;
+    throw std::invalid_argument("Unknown petrology process: " + key);
+  };
+  auto parseLithology = [](const std::string& key)
+  {
+    if (key == "sedimentary_felsic")
+      return Geo::LithologyClass::SedimentaryFelsic;
+    if (key == "granitic")
+      return Geo::LithologyClass::Granitic;
+    if (key == "metamorphic_gneiss")
+      return Geo::LithologyClass::MetamorphicGneiss;
+    if (key == "basaltic")
+      return Geo::LithologyClass::Basaltic;
+    if (key == "gabbroic")
+      return Geo::LithologyClass::Gabbroic;
+    if (key == "hydrothermal_vein")
+      return Geo::LithologyClass::HydrothermalVeinRock;
+    if (key == "carbonate")
+      return Geo::LithologyClass::CarbonatePlatform;
+    if (key == "impact_breccia")
+      return Geo::LithologyClass::ImpactBreccia;
+    throw std::invalid_argument("Unknown lithology class: " + key);
+  };
+  auto parseDeposit = [](const std::string& key)
+  {
+    if (key == "unenriched")
+      return Geo::DepositClass::UnenrichedHost;
+    if (key == "porphyry_cu")
+      return Geo::DepositClass::PorphyryCu;
+    if (key == "hydrothermal_vein")
+      return Geo::DepositClass::HydrothermalVein;
+    if (key == "magmatic_ni_cu")
+      return Geo::DepositClass::MagmaticNiCu;
+    if (key == "pegmatite_rare_metal")
+      return Geo::DepositClass::PegmatiteRareMetal;
+    if (key == "placer")
+      return Geo::DepositClass::PlacerConcentration;
+    throw std::invalid_argument("Unknown deposit class: " + key);
+  };
+
+  Geo::PetrologyCatalog out;
+  for (const auto& item : j.at("rocks"))
+  {
+    if (!item.is_object())
+      throw std::invalid_argument("Invalid rock rule");
+    Geo::RockRule rule;
+    rule.name = item.at("name").get<std::string>();
+    rule.lithology = parseLithology(item.at("lithology").get<std::string>());
+    rule.minerals = item.at("minerals").get<std::vector<std::string>>();
+    if (item.contains("processes"))
+      for (const auto& p : item.at("processes"))
+        rule.processes.push_back(parseProcess(p.get<std::string>()));
+    rule.minUcc = item.value("min_ucc", 0.0);
+    rule.maxUcc = item.value("max_ucc", 1.0);
+    rule.minLcc = item.value("min_lcc", 0.0);
+    rule.maxLcc = item.value("max_lcc", 1.0);
+    rule.minMorb = item.value("min_morb", 0.0);
+    rule.maxMorb = item.value("max_morb", 1.0);
+    rule.minTempC = item.value("min_temp_c", -200.0);
+    rule.maxTempC = item.value("max_temp_c", 2000.0);
+    rule.minPressureGPa = item.value("min_pressure_gpa", 0.0);
+    rule.maxPressureGPa = item.value("max_pressure_gpa", 10.0);
+    rule.priority = item.value("priority", 0);
+    out.rocks.push_back(std::move(rule));
+  }
+  for (const auto& item : j.at("deposits"))
+  {
+    if (!item.is_object())
+      throw std::invalid_argument("Invalid deposit rule");
+    Geo::DepositRule rule;
+    rule.name = item.at("name").get<std::string>();
+    rule.deposit = parseDeposit(item.at("deposit").get<std::string>());
+    rule.oreMinerals = item.at("ore_minerals").get<std::vector<std::string>>();
+    if (item.contains("processes"))
+      for (const auto& p : item.at("processes"))
+        rule.processes.push_back(parseProcess(p.get<std::string>()));
+    for (const auto& crit : item.at("elements"))
+    {
+      rule.elements.push_back({ crit.at("symbol").get<std::string>(), crit.value("min_enrichment", 1.0), crit.value("min_ppm", 0.0) });
+    }
+    rule.minTempC = item.value("min_temp_c", -200.0);
+    rule.maxTempC = item.value("max_temp_c", 2000.0);
+    rule.minPressureGPa = item.value("min_pressure_gpa", 0.0);
+    rule.maxPressureGPa = item.value("max_pressure_gpa", 10.0);
+    rule.priority = item.value("priority", 0);
+    out.deposits.push_back(std::move(rule));
+  }
+  out.Validate();
+  return out;
+}
+
 } // namespace Derivia::Runtime

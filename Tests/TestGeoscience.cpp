@@ -1231,3 +1231,94 @@ TEST_CASE("Hierarchical low-poly terrain combines coarse slopes with fine subcel
   badParams.vertexJitterFraction = 0.6;
   CHECK_THROWS(Geo::BuildLowPolyTerrain(chunk, badParams));
 }
+
+TEST_CASE("Data-driven petrology catalog classifies rock assemblages and metallogenic systems")
+{
+  const auto petrologyCatalog = Runtime::ParsePetrologyCatalog(Load("petrology"));
+  CHECK(petrologyCatalog.rocks.size() >= 12);
+  CHECK(petrologyCatalog.deposits.size() >= 8);
+  CHECK_THROWS(Runtime::ParsePetrologyCatalog("{}"));
+  CHECK_THROWS(Runtime::ParsePetrologyCatalog(R"({"rocks":[{"name":"X","lithology":"unknown","minerals":[]}],"deposits":[]})"));
+
+  const auto scenario = Example();
+  const auto& cat = scenario.elements;
+  const int catSize = static_cast<int>(cat.size());
+  auto elIdx = [&](const std::string& sym) { return static_cast<Eigen::Index>(std::distance(cat.begin(), cat.find(sym))); };
+
+  auto makeSubcell = [&](double areaM2, const Geo::Mixture& kg, std::uint64_t origin, const std::string& enrichSym, double enrichRatio)
+  {
+    Geo::Subcell sub{};
+    sub.areaM2 = areaM2;
+    Eigen::VectorXd elems = Eigen::VectorXd::Zero(catSize);
+    for (int i = 0; const auto& [sym, comp] : cat)
+      elems[i++] = comp.fraction.dot(kg);
+    if (!enrichSym.empty())
+      elems[elIdx(enrichSym)] *= enrichRatio;
+    Geo::Layer layer{ 1.0, kg, origin, elems };
+    const double rho = (kg[0] > 0.5 * kg.sum()) ? 2700.0 : 3000.0;
+    const double thick = kg.sum() / rho / areaM2;
+    sub.thicknessMeters = thick;
+    sub.surfaceMeters = thick - 12000.0;
+    sub.strata.push_back({ 0, 0, thick, 0.0, thick, layer });
+    return sub;
+  };
+
+  std::vector<Geo::Event> events{
+    { .timeMyr = 1.0,
+      .from = 0,
+      .to = 0,
+      .sourceMyr = 0.0,
+      .kg = Geo::Mixture::Zero(),
+      .process = Geo::Process::Emplacement,
+      .source = Geo::Reservoir::Melt,
+      .destination = Geo::Reservoir::Crust,
+      .id = 101,
+      .parent = 0,
+      .speedCmYr = 0.0 },
+    { .timeMyr = 1.0,
+      .from = 0,
+      .to = 0,
+      .sourceMyr = 0.0,
+      .kg = Geo::Mixture::Zero(),
+      .process = Geo::Process::Precipitation,
+      .source = Geo::Reservoir::Fluid,
+      .destination = Geo::Reservoir::Crust,
+      .id = 102,
+      .parent = 0,
+      .speedCmYr = 0.0 },
+  };
+  const double area = 1.0e8;
+  const Geo::ThermalProfile shallowThermal{ 20.0, 25.0, 9.81 };
+  const Geo::ThermalProfile deepThermal{ 450.0, 30.0, 9.81 };
+
+  // Shallow emplacement felsic + Cu enrichment -> Granite / Granodiorite / Porphyry Cu-Mo-Au
+  const auto porphyrySub = makeSubcell(area, Geo::Mixture(2700.0 * 5000.0 * area, 0.0, 0.0), 101, "Cu", 3.0);
+  const auto porphyryCore = Geo::SampleCore(porphyrySub, 5000.0, cat, events, shallowThermal, &petrologyCatalog);
+  REQUIRE(porphyryCore.intervals.size() == 1);
+  CHECK(porphyryCore.intervals[0].rockName == "Granite");
+  CHECK_FALSE(porphyryCore.intervals[0].minerals.empty());
+  CHECK(porphyryCore.intervals[0].deposit == Geo::DepositClass::PorphyryCu);
+  CHECK(porphyryCore.intervals[0].depositName == "Porphyry Cu-Mo-Au");
+  CHECK_FALSE(porphyryCore.intervals[0].oreMinerals.empty());
+
+  // Precipitation + Cu enrichment -> Quartz-Sulfide Hydrothermal Vein / Hydrothermal Cu-Zn Vein
+  const auto veinSub = makeSubcell(area, Geo::Mixture(2700.0 * 500.0 * area, 0.0, 0.0), 102, "Cu", 2.5);
+  const auto veinCore = Geo::SampleCore(veinSub, 500.0, cat, events, shallowThermal, &petrologyCatalog);
+  CHECK(veinCore.intervals[0].rockName == "Quartz-Sulfide Hydrothermal Vein");
+  CHECK(veinCore.intervals[0].deposit == Geo::DepositClass::HydrothermalVein);
+  CHECK(veinCore.intervals[0].depositName == "Hydrothermal Cu-Zn Vein");
+
+  // Deep high-pressure mafic + Ni enrichment -> Eclogite / Magmatic Ni-Cu-PGE
+  const auto eclogiteSub = makeSubcell(area, Geo::Mixture(0.0, 0.0, 3000.0 * 85000.0 * area), 0, "Ni", 2.5);
+  const auto eclogiteCore = Geo::SampleCore(eclogiteSub, 85000.0, cat, events, deepThermal, &petrologyCatalog);
+  CHECK(eclogiteCore.intervals[0].facies == Geo::MetamorphicFacies::Eclogite);
+  CHECK(eclogiteCore.intervals[0].rockName == "Eclogite");
+  CHECK(eclogiteCore.intervals[0].deposit == Geo::DepositClass::MagmaticNiCu);
+  CHECK(eclogiteCore.intervals[0].depositName == "Magmatic Ni-Cu-PGE");
+
+  // Rare-metal La enrichment -> LCT Rare-Metal Pegmatite
+  const auto pegSub = makeSubcell(area, Geo::Mixture(2700.0 * 5000.0 * area, 0.0, 0.0), 101, "La", 3.0);
+  const auto pegCore = Geo::SampleCore(pegSub, 5000.0, cat, events, shallowThermal, &petrologyCatalog);
+  CHECK(pegCore.intervals[0].deposit == Geo::DepositClass::PegmatiteRareMetal);
+  CHECK(pegCore.intervals[0].depositName == "LCT Rare-Metal Pegmatite");
+}

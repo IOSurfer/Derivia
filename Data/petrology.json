@@ -1,0 +1,183 @@
+{
+  "rocks": [
+    {
+      "name": "Quartz-Sulfide Hydrothermal Vein",
+      "lithology": "hydrothermal_vein",
+      "minerals": ["Quartz", "Pyrite", "Chalcopyrite", "Calcite"],
+      "processes": ["precipitation"],
+      "priority": 100
+    },
+    {
+      "name": "Eclogite",
+      "lithology": "metamorphic_gneiss",
+      "minerals": ["Omphacite", "Pyrope Garnet", "Rutile", "Kyanite"],
+      "min_morb": 0.4,
+      "min_temp_c": 480.0,
+      "min_pressure_gpa": 1.2,
+      "priority": 95
+    },
+    {
+      "name": "Blueschist",
+      "lithology": "metamorphic_gneiss",
+      "minerals": ["Glaucophane", "Lawsonite", "Epidote", "Aragonite"],
+      "min_morb": 0.4,
+      "min_temp_c": 150.0,
+      "max_temp_c": 480.0,
+      "min_pressure_gpa": 0.6,
+      "priority": 90
+    },
+    {
+      "name": "Granulite Gneiss",
+      "lithology": "metamorphic_gneiss",
+      "minerals": ["K-Feldspar", "Quartz", "Orthopyroxene", "Sillimanite", "Garnet"],
+      "max_morb": 0.6,
+      "min_temp_c": 700.0,
+      "min_pressure_gpa": 0.35,
+      "priority": 85
+    },
+    {
+      "name": "Amphibolite",
+      "lithology": "metamorphic_gneiss",
+      "minerals": ["Hornblende", "Plagioclase", "Garnet", "Epidote"],
+      "min_temp_c": 500.0,
+      "max_temp_c": 700.0,
+      "min_pressure_gpa": 0.25,
+      "priority": 80
+    },
+    {
+      "name": "Greenschist Metabasalt",
+      "lithology": "metamorphic_gneiss",
+      "minerals": ["Chlorite", "Actinolite", "Epidote", "Albite"],
+      "min_morb": 0.45,
+      "min_temp_c": 280.0,
+      "max_temp_c": 500.0,
+      "min_pressure_gpa": 0.15,
+      "max_pressure_gpa": 0.6,
+      "priority": 75
+    },
+    {
+      "name": "Granodiorite",
+      "lithology": "granitic",
+      "minerals": ["Plagioclase", "Quartz", "Hornblende", "Biotite"],
+      "processes": ["emplacement", "melting"],
+      "min_ucc": 0.25,
+      "min_lcc": 0.2,
+      "max_morb": 0.45,
+      "min_pressure_gpa": 0.05,
+      "priority": 70
+    },
+    {
+      "name": "Granite",
+      "lithology": "granitic",
+      "minerals": ["Quartz", "Orthoclase", "Plagioclase", "Biotite", "Muscovite"],
+      "processes": ["emplacement", "melting"],
+      "min_ucc": 0.45,
+      "min_pressure_gpa": 0.05,
+      "priority": 65
+    },
+    {
+      "name": "Rhyolite",
+      "lithology": "granitic",
+      "minerals": ["Quartz", "Sanidine", "Plagioclase", "Volcanic Glass"],
+      "processes": ["emplacement", "melting"],
+      "min_ucc": 0.5,
+      "max_pressure_gpa": 0.05,
+      "priority": 60
+    },
+    {
+      "name": "Gabbro",
+      "lithology": "gabbroic",
+      "minerals": ["Ca-Plagioclase", "Clinopyroxene", "Olivine", "Magnetite"],
+      "min_morb": 0.5,
+      "min_pressure_gpa": 0.05,
+      "priority": 55
+    },
+    {
+      "name": "Basalt",
+      "lithology": "basaltic",
+      "minerals": ["Plagioclase", "Augite", "Olivine", "Ilmenite"],
+      "min_morb": 0.5,
+      "max_pressure_gpa": 0.05,
+      "priority": 50
+    },
+    {
+      "name": "Clastic Sandstone & Shale",
+      "lithology": "sedimentary_felsic",
+      "minerals": ["Quartz", "Feldspar", "Clay Minerals", "Muscovite"],
+      "min_ucc": 0.4,
+      "max_temp_c": 250.0,
+      "priority": 20
+    }
+  ],
+  "deposits": [
+    {
+      "name": "Porphyry Cu-Mo-Au",
+      "deposit": "porphyry_cu",
+      "ore_minerals": ["Chalcopyrite", "Bornite", "Molybdenite", "Pyrite"],
+      "processes": ["emplacement"],
+      "elements": [{ "symbol": "Cu", "min_enrichment": 1.3, "min_ppm": 0.0 }],
+      "priority": 100
+    },
+    {
+      "name": "Hydrothermal Cu-Zn Vein",
+      "deposit": "hydrothermal_vein",
+      "ore_minerals": ["Chalcopyrite", "Sphalerite", "Pyrite", "Galena"],
+      "processes": ["precipitation"],
+      "elements": [{ "symbol": "Cu", "min_enrichment": 1.3, "min_ppm": 0.0 }],
+      "priority": 95
+    },
+    {
+      "name": "Epithermal Au-Ag Vein",
+      "deposit": "hydrothermal_vein",
+      "ore_minerals": ["Electrum", "Native Gold", "Argentite", "Quartz"],
+      "processes": ["precipitation", "leaching"],
+      "elements": [{ "symbol": "Au", "min_enrichment": 1.5, "min_ppm": 0.0 }],
+      "max_temp_c": 350.0,
+      "max_pressure_gpa": 0.2,
+      "priority": 90
+    },
+    {
+      "name": "Volcanogenic Massive Sulfide",
+      "deposit": "hydrothermal_vein",
+      "ore_minerals": ["Pyrite", "Chalcopyrite", "Sphalerite", "Barite"],
+      "processes": ["precipitation"],
+      "elements": [
+        { "symbol": "Zn", "min_enrichment": 1.4, "min_ppm": 0.0 },
+        { "symbol": "Cu", "min_enrichment": 1.2, "min_ppm": 0.0 }
+      ],
+      "max_temp_c": 400.0,
+      "priority": 85
+    },
+    {
+      "name": "Magmatic Ni-Cu-PGE",
+      "deposit": "magmatic_ni_cu",
+      "ore_minerals": ["Pentlandite", "Pyrrhotite", "Chalcopyrite", "Sperrylite"],
+      "elements": [{ "symbol": "Ni", "min_enrichment": 1.3, "min_ppm": 0.0 }],
+      "priority": 80
+    },
+    {
+      "name": "LCT Rare-Metal Pegmatite",
+      "deposit": "pegmatite_rare_metal",
+      "ore_minerals": ["Spodumene", "Lepidolite", "Monazite", "Beryl"],
+      "elements": [{ "symbol": "La", "min_enrichment": 1.5, "min_ppm": 0.0 }],
+      "priority": 75
+    },
+    {
+      "name": "IOCG & Uranium Vein",
+      "deposit": "pegmatite_rare_metal",
+      "ore_minerals": ["Uraninite", "Hematite", "Chalcopyrite", "Magnetite"],
+      "elements": [{ "symbol": "U", "min_enrichment": 1.5, "min_ppm": 0.0 }],
+      "priority": 70
+    },
+    {
+      "name": "Heavy-Mineral Placer",
+      "deposit": "placer",
+      "ore_minerals": ["Zircon", "Rutile", "Ilmenite", "Monazite"],
+      "processes": ["erosion", "diffusion"],
+      "elements": [{ "symbol": "Zr", "min_enrichment": 1.25, "min_ppm": 0.0 }],
+      "max_temp_c": 150.0,
+      "max_pressure_gpa": 0.05,
+      "priority": 40
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include "DeriviaCore/Geoscience/Evolution.hpp"
+#include "DeriviaCore/Geoscience/Petrology.hpp"
 #include <string_view>
 
 namespace Derivia::Runtime
@@ -30,6 +31,8 @@ struct Scenario
 /// Merge a typed JSON override object before validation.
 std::string Configure(std::string_view base, std::string_view overrides);
 Scenario Parse(std::string_view config, std::string_view compositions, std::string_view reference);
+/// Parse data-driven rock assemblage and metallogenic deposit classification rules from JSON.
+Geo::PetrologyCatalog ParsePetrologyCatalog(std::string_view petrologyJson);
 struct Abundance
 {
   double knownKg, coveredKg, totalKg;
