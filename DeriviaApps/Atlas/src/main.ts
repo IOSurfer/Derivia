@@ -1,0 +1,506 @@
+import {
+  Run,
+  stacks,
+  coordinates,
+  sum,
+  type Parcel,
+  type Stack,
+  type Movement,
+} from "./model.ts";
+import {
+  values,
+  labels,
+  composition,
+  pretty,
+  thickness,
+  type Options,
+  type Field,
+} from "./fields.ts";
+import { AtlasMap } from "./map.ts";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
+const select = (id: string) => $<HTMLSelectElement>(id);
+const input = (id: string) => $<HTMLInputElement>(id);
+const button = (id: string) => $<HTMLButtonElement>(id);
+const set = (id: string, text: string) => ($(id).textContent = text);
+const number = (n: number) => n.toLocaleString("en-US");
+const coord = (p: Parcel) => {
+  const [lon, lat] = coordinates(p.normal);
+  return (
+    Math.abs(lat).toFixed(1) +
+    "°" +
+    (lat < 0 ? "S" : "N") +
+    "  " +
+    Math.abs(lon).toFixed(1) +
+    "°" +
+    (lon < 0 ? "W" : "E")
+  );
+};
+const stats = (items: Record<string, string>) =>
+  '<div class="stats">' +
+  Object.entries(items)
+    .map(
+      ([key, val]) => "<div><small>" + key + "</small><b>" + val + "</b></div>",
+    )
+    .join("") +
+  "</div>";
+function options(id: string, entries: string[]) {
+  select(id).replaceChildren(
+    ...entries.map((v) => new Option(v || "All processes", v)),
+  );
+}
+let run: Run,
+  frame: Parcel[],
+  layers: ReturnType<typeof values>,
+  step = 0,
+  id = 0,
+  tab = "strata",
+  origin = 0,
+  timer = 0;
+const o: Options = {
+  field: "thickness",
+  stack: "crust",
+  element: 0,
+  process: "",
+};
+const map = new AtlasMap(
+  document.querySelector("canvas")!,
+  (i) => pick(i, false),
+  (i) => {
+    set(
+      "hover",
+      i < 0
+        ? "Drag to rotate · Select a parcel"
+        : "#" + i + " · " + coord(frame[i]) + " · " + display(i),
+    );
+  },
+);
+function display(i: number) {
+  const n = layers.data[i];
+  return !Number.isFinite(n)
+    ? "No data"
+    : o.field === "plate"
+      ? "Plate " + n
+      : pretty(n) + " " + layers.unit;
+}
+function pick(i: number, focus = true) {
+  if (!frame[i]) return;
+  id = map.selected = i;
+  if (focus) map.focus(i);
+  if (tab === "trace") tab = "strata";
+  map.request();
+  inspect();
+}
+function inspect() {
+  const p = frame[id],
+    stack = p[o.stack],
+    symbol = run.data.element_order[o.element],
+    a = composition(run, stack, o.element);
+  input("parcel").value = String(id);
+  $("summary").innerHTML =
+    "<small>" +
+    coord(p) +
+    " · Plate " +
+    p.plate +
+    "</small><h2>" +
+    display(id) +
+    "</h2><small>" +
+    labels[o.field] +
+    "</small>" +
+    stats({
+      [o.field === "thickness" ? "Reservoir mass" : "Crust thickness"]:
+        o.field === "thickness"
+          ? pretty(a.total) + " kg"
+          : pretty(p.crust.reduce((s, l) => s + thickness(l, run.area), 0)) +
+            " km",
+      ["Layers in " + o.stack]: String(stack.length),
+      [symbol + " in " + o.stack]: Number.isFinite(a.ppm)
+        ? pretty(a.ppm) + " ppm"
+        : "No data",
+      "Source coverage": pretty(a.covered * 100) + "%",
+    });
+  for (const b of $("tabs").querySelectorAll("button"))
+    b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
+  const panel = $("panel");
+  if (tab === "strata") {
+    panel.innerHTML = "<h3>" + o.stack + " · Newest first</h3>";
+    if (!stack.length) {
+      panel.innerHTML += "<p>No material at this step.</p>";
+      return;
+    }
+    const list = stack.slice().reverse();
+    panel.innerHTML +=
+      '<div class="stack">' +
+      list
+        .map(
+          (l, i) =>
+            '<i style="width:' +
+            (100 * sum(l.kg)) / a.total +
+            "%;background:hsl(" +
+            ((175 + i * 47) % 360) +
+            ' 44% 59%)"></i>',
+        )
+        .join("") +
+      "</div><small>Mass share · Select a layer for provenance</small>";
+    let cards = "";
+    list.forEach((l, i) => {
+      const event = run.byId.get(l.origin);
+      const c = composition(run, [l], o.element);
+      cards +=
+        '<button class="item" data-origin="' +
+        l.origin +
+        '" style="border-left:3px solid hsl(' +
+        ((175 + i * 47) % 360) +
+        ' 44% 59%)"><div class="row"><b>' +
+        (event?.process ?? "Initial rock") +
+        "</b><span>" +
+        pretty(l.time_myr) +
+        " Myr</span></div><small>#" +
+        l.origin +
+        " · " +
+        pretty(c.total) +
+        " kg</small><small>" +
+        symbol +
+        " " +
+        (Number.isFinite(c.ppm)
+          ? pretty(c.ppm) + " ppm"
+          : "Incomplete coverage") +
+        "</small></button>";
+    });
+    panel.insertAdjacentHTML("beforeend", cards);
+  } else if (tab === "events") {
+    const events = run.activity[id]
+      .filter(
+        (e) =>
+          Math.round(e.time_myr / run.data.configuration.step_myr) <= step &&
+          (!o.process || e.process === o.process),
+      )
+      .reverse();
+    panel.innerHTML =
+      "<h3>" +
+      events.length +
+      " events through this step</h3>" +
+      events.map((e) => eventCard(e, false)).join("");
+  } else {
+    if (!origin) {
+      panel.innerHTML = "<p>No layer in this reservoir.</p>";
+      return;
+    }
+    const chain = run.trace(origin);
+    panel.innerHTML =
+      "<h3>Provenance · #" +
+      origin +
+      "</h3><p>Newest to oldest. Select a record to locate its destination at the displayed step.</p>" +
+      chain.map((e) => eventCard(e, true)).join("");
+    const root = chain.at(-1)?.parent ?? origin;
+    if (root)
+      panel.innerHTML +=
+        '<div class="item">Initial layer #' +
+        root +
+        "<small>0 Myr</small></div>";
+  }
+}
+function eventCard(e: Movement, trace: boolean) {
+  const route =
+    e.process === "relocation"
+      ? "Cell " + e.target_cell
+      : e.source + " #" + e.from + " → " + e.destination + " #" + e.to;
+  return (
+    '<button class="item" ' +
+    (trace ? 'data-locate="' + e.to + '"' : 'data-origin="' + e.id + '"') +
+    '><div class="row"><b>' +
+    e.process +
+    "</b><span>" +
+    pretty(e.time_myr) +
+    " Myr</span></div><small>" +
+    route +
+    "</small><small>#" +
+    e.id +
+    " · " +
+    (e.parent ? pretty(sum(e.kg)) + " kg" : pretty(e.speed_cm_yr) + " cm/yr") +
+    "</small></button>"
+  );
+}
+function paint() {
+  const end = run.data.configuration.steps;
+  if (step < end && o.field === "magnetic") o.field = "thickness";
+  layers = values(run, frame, step, o);
+  map.colors = layers.colors;
+  map.request();
+  for (const b of $("fields").querySelectorAll("button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.field === o.field));
+    b.disabled = b.dataset.field === "magnetic" && step !== end;
+    if (b.dataset.field === "magnetic")
+      b.title = "Available on the final snapshot only";
+  }
+  const suffix =
+    o.field === "chemistry"
+      ? run.data.element_order[o.element] + " · " + o.stack
+      : ["layers", "inventory"].includes(o.field)
+        ? o.stack
+        : o.field === "activity"
+          ? o.process || "All processes"
+          : "";
+  set("title", labels[o.field]);
+  set(
+    "subtitle",
+    [
+      suffix,
+      step === end ? "Final snapshot" : "Reconstructed",
+      number(frame.length) + " parcels",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  const { min, max, unit, palette, missing } = layers;
+  $("legend").innerHTML =
+    o.field === "plate"
+      ? new Set(frame.map((p) => p.plate)).size + " plates · categorical"
+      : missing === frame.length
+        ? "No measured values in this reservoir"
+        : pretty(min) +
+          '<span class="ramp" style="background:linear-gradient(90deg,' +
+          palette.join(",") +
+          ')"></span>' +
+          pretty(max) +
+          " " +
+          unit +
+          (missing ? " · " + number(missing) + " unavailable" : "");
+  inspect();
+}
+function at(i: number, reuse = false) {
+  const end = run.data.configuration.steps;
+  step = Math.max(0, Math.min(i, end));
+  frame = run.frame(step);
+  if (!reuse) map.setFrame(frame);
+  if (tab === "trace") tab = "events";
+  input("step").value = String(step);
+  button("prev").disabled = step === 0;
+  button("next").disabled = step === end;
+  set(
+    "clock",
+    pretty(step * run.data.configuration.step_myr) +
+      " Myr · " +
+      step +
+      " / " +
+      end,
+  );
+  set("eventCount", number(run.byStep[step].length) + " events this step");
+  $("bars")
+    .querySelectorAll("i")
+    .forEach((b, n) => b.classList.toggle("on", n === step));
+  paint();
+}
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+  set("play", "Play");
+}
+function view(flat: boolean) {
+  map.flat = flat;
+  for (const name of ["globe", "flat"])
+    button(name).setAttribute(
+      "aria-pressed",
+      String((name === "flat") === flat),
+    );
+  button("plus").disabled = button("minus").disabled = flat;
+  map.request();
+}
+function load(data: unknown) {
+  stop();
+  const next = new Run(data as import("./model.ts").Snapshot);
+  map.setFrame(next.data.parcels);
+  run = next;
+  const { steps, seed, step_myr } = run.data.configuration;
+  const names = run.data.element_order;
+  options("element", names);
+  o.element = Math.max(0, names.indexOf("Cu"));
+  select("element").selectedIndex = o.element;
+  options("process", ["", ...new Set(run.data.events.map((e) => e.process))]);
+  o.process = "";
+  o.stack = "crust";
+  o.field = "thickness";
+  tab = "strata";
+  select("stack").value = o.stack;
+  input("step").max = String(steps);
+  input("parcel").max = String(run.data.parcels.length - 1);
+  const peak = run.byStep.reduce((v, list) => Math.max(list.length, v), 1);
+  $("bars").innerHTML = run.byStep
+    .map(
+      (list) =>
+        '<i style="width:' +
+        Math.min(5, 70 / (steps + 1)) +
+        "%;height:" +
+        Math.max(4, (100 * list.length) / peak) +
+        '%"></i>',
+    )
+    .join("");
+  set("end", pretty(steps * step_myr) + " Myr");
+  set(
+    "meta",
+    "SEED " + seed + "  /  " + number(run.data.events.length) + " EVENTS",
+  );
+  $("welcome").hidden = true;
+  document.querySelector("main")!.hidden = false;
+  button("details").disabled = false;
+  button("play").disabled = !steps;
+  frame = run.data.parcels;
+  const candidate = frame.findIndex(
+    (p) => p.crust.some((l) => l.time_myr > 0) && Math.abs(p.normal[2]) < 0.4,
+  );
+  id = map.selected = Math.max(0, candidate);
+  map.zoom = 1;
+  map.focus(id);
+  at(steps, true);
+}
+async function openFile(file?: File) {
+  if (!file) return;
+  stop();
+  $("status").hidden = false;
+  set("status", "Reading " + file.name + "…");
+  try {
+    load(JSON.parse(await file.text()));
+    $("status").hidden = true;
+  } catch (error) {
+    set("status", error instanceof Error ? error.message : "Cannot open file.");
+  }
+  input("file").value = "";
+}
+$("status").onclick = () => {
+  $("status").hidden = true;
+};
+options("stack", [...stacks]);
+for (const [key, label] of Object.entries(labels)) {
+  const b = document.createElement("button");
+  b.dataset.field = key;
+  b.textContent = label;
+  b.onclick = () => {
+    o.field = key as Field;
+    paint();
+  };
+  $("fields").append(b);
+}
+select("element").onchange = () => {
+  o.element = select("element").selectedIndex;
+  o.field = "chemistry";
+  paint();
+};
+select("stack").onchange = () => {
+  o.stack = select("stack").value as Stack;
+  tab = "strata";
+  if (!["chemistry", "inventory", "layers"].includes(o.field))
+    o.field = "inventory";
+  paint();
+};
+select("process").onchange = () => {
+  o.process = select("process").value;
+  tab = "events";
+  o.field = "activity";
+  paint();
+};
+$("grid").onchange = () => {
+  map.grid = input("grid").checked;
+  map.request();
+};
+$("edges").onchange = () => {
+  map.edges = input("edges").checked;
+  map.request();
+};
+$("globe").onclick = () => view(false);
+$("flat").onclick = () => view(true);
+$("plus").onclick = () => map.magnify(1.3);
+$("minus").onclick = () => map.magnify(1 / 1.3);
+$("focus").onclick = () => map.focus(id);
+$("prev").onclick = () => {
+  stop();
+  at(step - 1);
+};
+$("next").onclick = () => {
+  stop();
+  at(step + 1);
+};
+input("step").oninput = () => {
+  stop();
+  at(+input("step").value);
+};
+$("play").onclick = () => {
+  if (timer) {
+    stop();
+    return;
+  }
+  if (step === run.data.configuration.steps) at(0);
+  set("play", "Pause");
+  timer = window.setInterval(() => {
+    at(step + 1);
+    if (step === run.data.configuration.steps) stop();
+  }, 800);
+};
+$("tabs").onclick = (e) => {
+  const t = (e.target as HTMLElement).dataset.tab;
+  if (!t) return;
+  tab = t;
+  if (t === "trace") origin = frame[id][o.stack].at(-1)?.origin ?? 0;
+  inspect();
+};
+$("panel").onclick = (e) => {
+  const b = (e.target as HTMLElement).closest("button");
+  if (!b) return;
+  if (b.dataset.origin) {
+    tab = "trace";
+    origin = +b.dataset.origin;
+    inspect();
+  } else if (b.dataset.locate) {
+    id = map.selected = +b.dataset.locate;
+    map.focus(id);
+    inspect();
+  }
+};
+$("search").onsubmit = (e) => {
+  e.preventDefault();
+  pick(+input("parcel").value);
+};
+$("details").onclick = () => {
+  const rows = Object.values(run.data.elements);
+  const symbol = run.data.element_order[o.element],
+    entry = run.data.elements[symbol];
+  const residual = Math.max(
+    ...rows.map(
+      (e) => Math.abs(e.initial_kg - e.final_kg) / Math.max(e.initial_kg, 1),
+    ),
+  );
+  $("diagnostics").innerHTML =
+    stats({
+      Events: number(run.data.events.length),
+      Elements: String(rows.length),
+      "Partial coverage": String(
+        rows.filter((e) => e.coverage < 1 - 1e-10).length,
+      ),
+      "Reported drift": pretty(residual),
+    }) +
+    "<h3>" +
+    symbol +
+    " · Global ledger</h3>" +
+    stats({
+      "Initial inventory": pretty(entry.initial_kg) + " kg",
+      "Final inventory": pretty(entry.final_kg) + " kg",
+      "Source coverage": pretty(entry.coverage * 100) + "%",
+      "Net change": pretty(entry.final_kg - entry.initial_kg) + " kg",
+    }) +
+    "<h3>Effective configuration</h3><pre></pre>";
+  document.querySelector("pre")!.textContent = JSON.stringify(
+    run.data.configuration,
+    null,
+    2,
+  );
+  document.querySelector("dialog")!.showModal();
+};
+$("close").onclick = () => document.querySelector("dialog")!.close();
+input("file").onchange = () => openFile(input("file").files?.[0]);
+document.ondragover = (e) => e.preventDefault();
+document.ondrop = (e) => {
+  e.preventDefault();
+  openFile(e.dataTransfer?.files[0]);
+};
+const embedded = JSON.parse($("embedded").textContent!);
+if (embedded) load(embedded);

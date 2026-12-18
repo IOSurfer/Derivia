@@ -42,3 +42,4 @@ build
 # debug information files
 *.dwo
 /Workspace/
+/DeriviaApps/Atlas/node_modules/

@@ -1,0 +1,82 @@
+import { chromium } from "playwright-core";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { strict as assert } from "node:assert";
+const dir = resolve("../../Workspace");
+const browser = await chromium.launch({
+  channel: process.env.ATLAS_BROWSER || "chrome",
+  headless: true,
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 },
+  });
+  page.setDefaultTimeout(18000);
+  const errors = [];
+  page.on("pageerror", (e) => {
+    console.error(e.message);
+    errors.push(e.message);
+  });
+  page.on("request", (r) => assert.equal(new URL(r.url()).protocol, "file:"));
+  await page.goto(pathToFileURL(resolve("../../build/Atlas/index.html")).href);
+  const start = performance.now();
+  await page
+    .locator("#file")
+    .setInputFiles(resolve(process.argv[2] || "../../Workspace/crust-v2.json"));
+  await page.locator("main").waitFor();
+  await page.locator("#legend").waitFor();
+  console.log("Loaded in ms", Math.round(performance.now() - start));
+  const heap = await page.evaluate(() => performance.memory?.usedJSHeapSize);
+  if (heap) console.log("Approximate JS heap MiB", Math.round(heap / 1048576));
+  await page.screenshot({ path: resolve(dir, "Atlas-test.png") });
+  const canvas = page.locator("canvas");
+  const box = await canvas.boundingBox();
+  const from = await page.inputValue("#parcel");
+  await canvas.click({
+    position: { x: box.width / 2 + 60, y: box.height / 2 },
+  });
+  assert.notEqual(await page.inputValue("#parcel"), from);
+  const end = await page.locator("#clock").innerText();
+  await page.click("#flat");
+  await page.selectOption("#element", "Cu");
+  await page.selectOption("#stack", "mantle");
+  await page.click("[data-field=chemistry]");
+  await page.click("#prev");
+  assert.notEqual(await page.locator("#clock").innerText(), end);
+  assert(await page.locator("[data-field=magnetic]").isDisabled());
+  await page.click("#next");
+  await page.locator("[data-field=magnetic]").click();
+  await page.click("#globe");
+  await page.fill("#parcel", "0");
+  await page.click("#search button");
+  await page.click("[data-tab=strata]");
+  await page.locator("[data-origin]").first().click();
+  assert.match(await page.locator("#panel").innerText(), /Initial layer/);
+  await page.click("#details");
+  await page.locator("dialog[open]").waitFor();
+  await page.click("#close");
+  await page.locator("#file").setInputFiles({
+    name: "bad.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{}"),
+  });
+  await page.locator("#status").waitFor();
+  assert(await page.locator("main").isVisible());
+  await page.click("#status");
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  if (process.argv[3]) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(pathToFileURL(resolve(process.argv[3])).href);
+    await page.locator("main").waitFor();
+    await page.click("#play");
+    await page.waitForFunction(
+      () => document.getElementById("step").value === "1",
+    );
+    await page.click("#play");
+  }
+  assert.deepEqual(errors, []);
+  console.log("Atlas browser checks passed");
+} finally {
+  await browser.close();
+}

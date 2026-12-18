@@ -1,0 +1,21 @@
+{
+  "name": "derivia-atlas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "dependencies": {
+    "d3-geo": "3.1.1",
+    "d3-geo-voronoi": "2.1.0"
+  },
+  "devDependencies": {
+    "@types/d3-geo": "3.1.0",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.56.1",
+    "prettier": "3.6.2",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Derivia Atlas · Planetary geology</title>
+    <style>
+      /*CSS*/
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg
+        width="35"
+        height="35"
+        viewBox="0 0 40 40"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        aria-hidden="true"
+      >
+        <circle cx="20" cy="20" r="17" />
+        <path
+          d="M4 16Q11 22 19 14T36 13M3 21Q11 27 20 19T37 18M5 27Q11 32 21 24T36 24M11 34Q16 35 24 29T34 29"
+        />
+      </svg>
+      <h1>Derivia <b>Atlas</b></h1>
+      <span class="badge">V2</span><span id="meta">Planetary geology</span>
+      <button id="details" disabled>Run details</button
+      ><label id="open"
+        >Open snapshot<input
+          id="file"
+          type="file"
+          accept=".json,application/json"
+      /></label>
+    </header>
+    <div id="status" role="status" hidden></div>
+    <section id="welcome">
+      <div class="mark">◎</div>
+      <h2>Explore a planetary history</h2>
+      <p>
+        Drop a crust v2 snapshot here or open a JSON file.<br />All processing
+        stays on this device.
+      </p>
+      <code
+        >DeriviaSim --config Data/example.json --output
+        Workspace/crust.json</code
+      >
+    </section>
+    <main hidden>
+      <aside id="sidebar">
+        <h3>Map layers</h3>
+        <nav id="fields"></nav>
+        <hr />
+        <label>Reservoir<select id="stack"></select></label>
+        <label>Element<select id="element"></select></label>
+        <label>Process<select id="process"></select></label>
+        <hr />
+        <label class="toggle"
+          ><input type="checkbox" id="grid" checked /> Graticule</label
+        >
+        <label class="toggle"
+          ><input type="checkbox" id="edges" /> Parcel edges</label
+        >
+        <p class="muted">
+          Cells show nearest parcels. Areas on the map do not represent material
+          mass.
+        </p>
+      </aside>
+      <div class="center">
+        <div id="scene">
+          <div class="toolbar">
+            <div>
+              <h2 id="title"></h2>
+              <small id="subtitle"></small>
+            </div>
+            <div class="switch">
+              <button id="globe" aria-pressed="true">Globe</button
+              ><button id="flat" aria-pressed="false">Map</button>
+            </div>
+          </div>
+          <div class="viewport">
+            <canvas
+              aria-label="Planet. Drag to rotate, scroll to zoom or click a parcel."
+            ></canvas>
+            <div id="tools">
+              <button id="plus" title="Zoom in">+</button
+              ><button id="minus" title="Zoom out">−</button
+              ><button id="focus" title="Center on selected parcel">⌖</button>
+            </div>
+            <output id="hover">Drag to rotate · Select a parcel</output>
+          </div>
+          <div id="legend"></div>
+        </div>
+        <section id="timeline">
+          <div class="row">
+            <h3>Geological time</h3>
+            <output id="clock"></output>
+          </div>
+          <div id="scrub">
+            <button id="prev" aria-label="Previous step">‹</button
+            ><button id="play">Play</button>
+            <div id="chart">
+              <div id="bars"></div>
+              <input
+                id="step"
+                type="range"
+                min="0"
+                aria-label="Simulation step"
+              />
+            </div>
+            <button id="next" aria-label="Next step">›</button>
+          </div>
+          <div class="row muted">
+            <span>Initial</span><span id="eventCount"></span
+            ><span id="end"></span>
+          </div>
+        </section>
+      </div>
+      <aside id="right">
+        <div class="row">
+          <h3>Parcel inspector</h3>
+          <form id="search">
+            <label for="parcel">#</label
+            ><input
+              id="parcel"
+              type="number"
+              min="0"
+              required
+              aria-label="Parcel ID"
+            /><button>Go</button>
+          </form>
+        </div>
+        <div id="summary"></div>
+        <div class="switch" id="tabs">
+          <button data-tab="strata">Layers</button
+          ><button data-tab="events">Events</button
+          ><button data-tab="trace">Origin</button>
+        </div>
+        <div id="panel"></div>
+      </aside>
+    </main>
+    <dialog>
+      <div class="row">
+        <h2>Run details</h2>
+        <button id="close">Close</button>
+      </div>
+      <div id="diagnostics"></div>
+    </dialog>
+    <script id="embedded" type="application/json">
+      null
+    </script>
+    <script>
+      /*JS*/
+    </script>
+  </body>
+</html>

@@ -1,0 +1,168 @@
+import {
+  dot,
+  sum,
+  type Parcel,
+  type Stack,
+  type Layer,
+  type Run,
+} from "./model.ts";
+export const labels = {
+  thickness: "Crust thickness",
+  plate: "Plate identity",
+  rate: "Plate speed",
+  chemistry: "Element abundance",
+  inventory: "Reservoir mass",
+  layers: "Layer count",
+  activity: "Event frequency",
+  magnetic: "Magnetic intensity",
+};
+export type Field = keyof typeof labels;
+export interface Options {
+  field: Field;
+  stack: Stack;
+  element: number;
+  process: string;
+}
+export const pretty = (n: number) =>
+  !Number.isFinite(n)
+    ? "—"
+    : n === 0
+      ? "0"
+      : Math.abs(n) < 0.01 || Math.abs(n) >= 1e5
+        ? n.toExponential(2)
+        : String(+n.toPrecision(4));
+export const thickness = (l: Layer, area: number) =>
+  dot(l.kg, [1 / 2700, 1 / 2900, 1 / 3000]) / area / 1000;
+export function composition(run: Run, layers: Layer[], index: number) {
+  let total = 0,
+    covered = 0,
+    known = 0;
+  const mask = run.data.elements[run.data.element_order[index]].known;
+  for (const l of layers) {
+    total += sum(l.kg);
+    covered += dot(l.kg, mask);
+    known += run.amount(l, index);
+  }
+  return {
+    ppm: total && covered >= total * (1 - 1e-10) ? (1e6 * known) / total : NaN,
+    covered: total ? covered / total : 0,
+    known,
+    total,
+  };
+}
+export const plates = [
+  "#57b4ac",
+  "#e7a66c",
+  "#809dd9",
+  "#c48bbd",
+  "#a0bb76",
+  "#d57c66",
+  "#7485af",
+  "#6db6d6",
+  "#e3c977",
+  "#bb8092",
+  "#87a77e",
+  "#b59ad8",
+  "#479696",
+  "#d89649",
+];
+const terrain = [
+  "#0a2440",
+  "#195889",
+  "#278ba0",
+  "#7fc1b4",
+  "#ded499",
+  "#d69257",
+  "#9c5437",
+  "#fff1d8",
+];
+const heat = [
+  "#162b42",
+  "#354f75",
+  "#367996",
+  "#3fa39d",
+  "#93c383",
+  "#f6da84",
+  "#ff995a",
+];
+export function values(run: Run, frame: Parcel[], step: number, o: Options) {
+  const counts = new Uint32Array(frame.length);
+  for (const e of run.byStep[step])
+    if (!o.process || o.process === e.process) {
+      counts[e.from]++;
+      if (e.to !== e.from) counts[e.to]++;
+    }
+  const data = frame.map((p, i) => {
+    const stack = p[o.stack];
+    switch (o.field) {
+      case "plate":
+        return p.plate;
+      case "thickness":
+        return p.crust.reduce((v, l) => v + thickness(l, run.area), 0);
+      case "chemistry":
+        return composition(run, stack, o.element).ppm;
+      case "layers":
+        return stack.length;
+      case "inventory":
+        return stack.reduce((v, l) => v + sum(l.kg), 0);
+      case "activity":
+        return counts[i];
+      case "magnetic":
+        return step === run.data.configuration.steps
+          ? Math.hypot(...p.field_nT) / 1000
+          : NaN;
+      case "rate": {
+        const w = run.data.omega_rad_myr[p.plate];
+        return (
+          (Math.sqrt(Math.max(0, dot(w, w) - dot(w, p.normal) ** 2)) *
+            run.data.configuration.radius_km) /
+          10
+        );
+      }
+    }
+  });
+  const unit = {
+    plate: "ID",
+    thickness: "km",
+    chemistry: "ppm",
+    layers: "layers",
+    inventory: "kg",
+    activity: "events / step",
+    magnetic: "µT",
+    rate: "cm/yr",
+  }[o.field];
+  const palette = o.field === "thickness" ? terrain : heat;
+  const finite = data.filter(Number.isFinite);
+  let min = finite.reduce((a, b) => Math.min(a, b), Infinity),
+    max = finite.reduce((a, b) => Math.max(a, b), -Infinity);
+  if (o.field === "thickness") {
+    min = 0;
+    max = 48;
+  }
+  const colors = data.map((v) => {
+    if (!Number.isFinite(v)) return "#444658";
+    if (o.field === "plate")
+      return plates[v] ?? "hsl(" + v * 137.508 + " 46% 59%)";
+    const t =
+        Math.min(1, Math.max(0, (v - min) / (max - min || 1))) *
+        (palette.length - 1),
+      i = Math.floor(t);
+    const rgb = [1, 3, 5].map((offset) => {
+      const channel = (j: number) =>
+        parseInt(palette[j].slice(offset, offset + 2), 16);
+      return Math.round(
+        channel(i) + (channel(Math.ceil(t)) - channel(i)) * (t - i),
+      );
+    });
+    return "rgb(" + rgb.join(",") + ")";
+  });
+  return {
+    data,
+    colors,
+    min,
+    max,
+    unit,
+    palette,
+    missing: data.length - finite.length,
+  };
+}

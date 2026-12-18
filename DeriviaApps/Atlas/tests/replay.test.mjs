@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  mkdirSync,
+} from "node:fs";
+import { resolve, join } from "node:path";
+import { Run, stacks } from "../src/model.ts";
+import { composition, values } from "../src/fields.ts";
+const root = resolve("../..");
+const exe =
+  process.env.DERIVIA_SIM ||
+  resolve(
+    root,
+    "build/world/Geoscience/DeriviaSim" +
+      (process.platform === "win32" ? ".exe" : ""),
+  );
+const workspace = join(root, "Workspace");
+mkdirSync(workspace, { recursive: true });
+const temp = mkdtempSync(join(workspace, "atlas-test-"));
+function generate(steps) {
+  const patch = join(temp, "options.json"),
+    output = join(temp, "snapshot.json");
+  writeFileSync(
+    patch,
+    JSON.stringify({
+      steps,
+      rings: 10,
+      plate_speed_cm_yr: 24,
+      plate_count: 6,
+      log_level: "quiet",
+    }),
+  );
+  execFileSync(
+    exe,
+    ["--config", "Data/example.json", "--override", patch, "--output", output],
+    { cwd: root },
+  );
+  return JSON.parse(readFileSync(output));
+}
+test("Reconstructed history matches independent stops in the C++ engine", (t) => {
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const data = generate(6),
+    run = new Run(data);
+  assert.ok(data.events.some((e) => e.process === "relocation"));
+  assert.ok(data.events.some((e) => e.elements_kg));
+  for (const step of [0, 1, 3, 5]) {
+    const frame = run.frame(step),
+      reference = generate(step);
+    for (const [i, parcel] of frame.entries()) {
+      const expected = reference.parcels[i];
+      assert.ok(
+        parcel.normal.every((x, k) => Math.abs(x - expected.normal[k]) < 1e-12),
+      );
+      for (const stack of stacks) {
+        const layers = parcel[stack];
+        assert.deepEqual(
+          layers.map((l) => l.origin),
+          expected[stack].map((l) => l.origin),
+        );
+        layers.forEach((l, k) => {
+          const actual = expected[stack][k];
+          assert.equal(l.time_myr, actual.time_myr);
+          for (let j = 0; j < data.element_order.length; j++) {
+            const kg = run.amount(actual, j);
+            assert.ok(Math.abs(run.amount(l, j) - kg) < 1e-9 * Math.max(1, kg));
+          }
+        });
+      }
+    }
+  }
+  const au = data.element_order.indexOf("Au");
+  assert.ok(Number.isNaN(composition(run, run.frame(0)[0].mantle, au).ppm));
+  const event = data.events.find((e) => run.trace(e.id).length > 1);
+  assert.equal(run.trace(event.id)[1].id, event.parent);
+  const field = values(run, run.frame(0), 0, {
+    stack: "crust",
+    field: "magnetic",
+    element: 0,
+    process: "",
+  });
+  assert.equal(field.missing, data.parcels.length);
+  assert.throws(() => run.frame(7));
+  assert.throws(() => new Run({ ...data, format: "derivia.crust.v1" }));
+  const broken = structuredClone(data);
+  broken.events[0].parent = broken.events[0].id;
+  assert.throws(() => new Run(broken));
+});
