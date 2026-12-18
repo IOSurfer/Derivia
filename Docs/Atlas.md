@@ -55,9 +55,13 @@ flowchart TD
 
 Drag to turn the globe. Switch to **3D Low-Poly** in the scene toolbar to
 inspect the displaced icosphere planet in flat-shaded 3D with directional sun
-lighting, adjustable relief exaggeration, a sea-level vs. seafloor bathymetry
-toggle, interactive cell picking, and **Export Planet OBJ** (exporting `g land`
-and `g ocean` groups in kilometers). Use the wheel or zoom controls, then click a
+lighting, adjustable relief exaggeration, **Terrain detail** (1-level watertight
+subdivision with ridged mountain and valley relief mapped onto the sphere),
+**Day / Night** (solar terminator band coupled to active seasonal declination
+with night-side settlement lights), **Spin axis** (`N`/`S` rotation axis and
+dashed Equator reference ring), a sea-level vs. seafloor bathymetry toggle,
+interactive cell picking, and **Export Planet OBJ** (exporting `g land` and
+`g ocean` groups in kilometers). Use the wheel or zoom controls, then click a
 parcel. Map switches to a global equirectangular projection. Use the
 parcel number box to locate the same parcel after changing fields.
 The crosshair centers the current selection. On small screens the map
