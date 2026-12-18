@@ -40,6 +40,14 @@ try {
     );
     assert.match(await page.innerText("#panel"), /Parcel #/);
     await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });
+    await page.click('[data-tab="local"]');
+    await page.locator("svg.local-map polygon[data-subcell]").first().waitFor();
+    const polygons = page.locator("svg.local-map polygon[data-subcell]");
+    const polyCount = await polygons.count();
+    assert.ok(polyCount >= 4);
+    await polygons.nth(Math.min(1, polyCount - 1)).click();
+    assert.match(await page.innerText("#panel"), /Tile \(/);
+    await page.screenshot({ path: resolve(dir, "Atlas-local.png") });
     await page.locator("[data-origin]").first().click();
     assert.match(await page.innerText("#panel"), /Initial layer/);
     await page.uncheck("#remap");

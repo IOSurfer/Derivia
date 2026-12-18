@@ -58,10 +58,146 @@ export interface Snapshot {
   parcels: Parcel[];
   events: Movement[];
 }
+export type LocalStratum = {
+  layer: Layer;
+  parcel: number;
+  plate: number;
+  thicknessKm: number;
+  topDepthKm: number;
+  bottomDepthKm: number;
+};
+export type LocalSubcell = {
+  eastIndex: number;
+  northIndex: number;
+  eastKm: number;
+  northKm: number;
+  polygonKm: [number, number][];
+  areaM2: number;
+  dominantParcel: number;
+  dominantPlate: number;
+  plateBoundary: boolean;
+  thicknessKm: number;
+  surfaceKm: number;
+  parcel: Parcel;
+  strata: LocalStratum[];
+};
+export type LocalCellView = {
+  cell: number;
+  resolution: number;
+  areaM2: number;
+  minSurfaceKm: number;
+  maxSurfaceKm: number;
+  subcells: LocalSubcell[];
+};
 export const dot = (v: Vec, w: Vec) => v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
 export const sum = (v: Vec) => v[0] + v[1] + v[2];
 export function add(a: Vec, b: Vec): Vec {
   return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+function cross(a: Vec, b: Vec): Vec {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+function normalize(v: Vec): Vec {
+  const len = Math.hypot(...v);
+  return len > 0 ? [v[0] / len, v[1] / len, v[2] / len] : [0, 0, 0];
+}
+function localFrame(direction: Vec) {
+  const up = normalize(direction);
+  const rawEast: Vec = [-up[1], up[0], 0];
+  const east =
+    Math.hypot(...rawEast) > 1e-12 ? normalize(rawEast) : ([0, 1, 0] as Vec);
+  const north = normalize(cross(up, east));
+  return { east, north, up };
+}
+function tangentOffset(
+  frame: { east: Vec; north: Vec; up: Vec },
+  direction: Vec,
+  scale = 1,
+): [number, number] {
+  const denom = dot(direction, frame.up);
+  return [
+    (scale * dot(direction, frame.east)) / denom,
+    (scale * dot(direction, frame.north)) / denom,
+  ];
+}
+function deduplicate(poly: Vec[]) {
+  const out: Vec[] = [];
+  for (const v of poly) {
+    const prev = out.at(-1);
+    if (
+      !prev ||
+      (v[0] - prev[0]) ** 2 + (v[1] - prev[1]) ** 2 + (v[2] - prev[2]) ** 2 >
+        1e-24
+    )
+      out.push(v);
+  }
+  while (out.length >= 2) {
+    const a = out[0],
+      b = out.at(-1)!;
+    if ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 > 1e-24)
+      break;
+    out.pop();
+  }
+  return out;
+}
+function clipPolygon(poly: Vec[], normal: Vec) {
+  if (!poly.length) return [];
+  const out: Vec[] = [];
+  let a = poly.at(-1)!;
+  let x = dot(a, normal);
+  for (const b of poly) {
+    const y = dot(b, normal);
+    if ((x < 0 && y > 0) || (x > 0 && y < 0)) {
+      const s = Math.abs(y),
+        t = Math.abs(x);
+      out.push(
+        normalize([
+          s * a[0] + t * b[0],
+          s * a[1] + t * b[1],
+          s * a[2] + t * b[2],
+        ]),
+      );
+    }
+    if (y >= 0) out.push(b);
+    a = b;
+    x = y;
+  }
+  return deduplicate(out);
+}
+function triangleArea(a: Vec, b: Vec, c: Vec) {
+  const ab: Vec = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ac: Vec = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  return (
+    2 *
+    Math.atan2(
+      Math.abs(dot(a, cross(ab, ac))),
+      1 + dot(a, b) + dot(b, c) + dot(c, a),
+    )
+  );
+}
+function polygonArea(poly: Vec[]) {
+  let area = 0;
+  for (let i = 2; i < poly.length; i++)
+    area += triangleArea(poly[0], poly[i - 1], poly[i]);
+  return area;
+}
+function polygonCentroid(poly: Vec[]) {
+  let accum: Vec = [0, 0, 0];
+  for (let i = 2; i < poly.length; i++) {
+    const w = triangleArea(poly[0], poly[i - 1], poly[i]);
+    const tri = normalize(add(add(poly[0], poly[i - 1]), poly[i]));
+    accum = [
+      accum[0] + w * tri[0],
+      accum[1] + w * tri[1],
+      accum[2] + w * tri[2],
+    ];
+  }
+  if (dot(accum, accum) <= 1e-30) for (const v of poly) accum = add(accum, v);
+  return normalize(accum);
 }
 export function center(id: number, rings: number): Vec {
   const width = 2 * rings,
@@ -373,6 +509,230 @@ export class Run {
       }
       return cell;
     });
+  }
+  subdivideCell(cell: number, resolution = 4): LocalCellView {
+    const mesh = this.data.mesh;
+    if (!mesh?.overlaps) throw Error("Missing final remap.");
+    valid(
+      Number.isInteger(cell) && cell >= 0 && cell < this.data.parcels.length,
+      "Invalid cell index.",
+    );
+    valid(
+      Number.isInteger(resolution) && resolution >= 1 && resolution <= 32,
+      "Invalid subcell resolution.",
+    );
+    const frame = localFrame(mesh.centers[cell]);
+    const vertices: Vec[] = [];
+    for (const [a, b, u, v] of mesh.edges) {
+      if (a === cell || b === cell) {
+        vertices.push(u, v);
+      }
+    }
+    vertices.sort(
+      (p, q) =>
+        Math.atan2(dot(frame.north, p), dot(frame.east, p)) -
+        Math.atan2(dot(frame.north, q), dot(frame.east, q)),
+    );
+    const boundary = deduplicate(vertices);
+    valid(boundary.length >= 3, "Invalid cell polygon.");
+    const pts = boundary.map((v) => tangentOffset(frame, v, 1));
+    const minX = Math.min(...pts.map((p) => p[0])),
+      maxX = Math.max(...pts.map((p) => p[0])),
+      minY = Math.min(...pts.map((p) => p[1])),
+      maxY = Math.max(...pts.map((p) => p[1]));
+    const cellSolid = mesh.solid_angles[cell];
+    const tiles: {
+      eastIndex: number;
+      northIndex: number;
+      center: Vec;
+      solidAngle: number;
+      boundary: Vec[];
+    }[] = [];
+    for (let northIndex = 0; northIndex < resolution; northIndex++) {
+      const y0 = minY + ((maxY - minY) * northIndex) / resolution,
+        y1 = minY + ((maxY - minY) * (northIndex + 1)) / resolution;
+      for (let eastIndex = 0; eastIndex < resolution; eastIndex++) {
+        let tile = boundary;
+        if (resolution > 1) {
+          const x0 = minX + ((maxX - minX) * eastIndex) / resolution,
+            x1 = minX + ((maxX - minX) * (eastIndex + 1)) / resolution;
+          tile = clipPolygon(tile, [
+            frame.east[0] - x0 * frame.up[0],
+            frame.east[1] - x0 * frame.up[1],
+            frame.east[2] - x0 * frame.up[2],
+          ]);
+          if (tile.length < 3) continue;
+          tile = clipPolygon(tile, [
+            x1 * frame.up[0] - frame.east[0],
+            x1 * frame.up[1] - frame.east[1],
+            x1 * frame.up[2] - frame.east[2],
+          ]);
+          if (tile.length < 3) continue;
+          tile = clipPolygon(tile, [
+            frame.north[0] - y0 * frame.up[0],
+            frame.north[1] - y0 * frame.up[1],
+            frame.north[2] - y0 * frame.up[2],
+          ]);
+          if (tile.length < 3) continue;
+          tile = clipPolygon(tile, [
+            y1 * frame.up[0] - frame.north[0],
+            y1 * frame.up[1] - frame.north[1],
+            y1 * frame.up[2] - frame.north[2],
+          ]);
+          if (tile.length < 3) continue;
+        }
+        const solidAngle = polygonArea(tile);
+        if (solidAngle <= cellSolid * 1e-13) continue;
+        tiles.push({
+          eastIndex,
+          northIndex,
+          center: polygonCentroid(tile),
+          solidAngle,
+          boundary: tile,
+        });
+      }
+    }
+    const row = mesh.overlaps[cell];
+    const rawAreas = tiles.map(() => new Float64Array(row.length));
+    const sourceSums = new Float64Array(row.length);
+    for (let m = 0; m < row.length; m++) {
+      const j = row[m][0];
+      const pj = this.data.parcels[j].normal;
+      let bestQ = 0,
+        bestArea = -1;
+      for (let q = 0; q < tiles.length; q++) {
+        let piece = tiles[q].boundary,
+          copies = 1;
+        for (let other = 0; other < row.length; other++) {
+          const k = row[other][0];
+          if (j === k) continue;
+          const pk = this.data.parcels[k].normal;
+          const n: Vec = [pj[0] - pk[0], pj[1] - pk[1], pj[2] - pk[2]];
+          if (n[0] === 0 && n[1] === 0 && n[2] === 0) {
+            copies++;
+            continue;
+          }
+          piece = clipPolygon(piece, n);
+          if (piece.length < 3) break;
+        }
+        const a = piece.length >= 3 ? polygonArea(piece) / copies : 0;
+        if (a > bestArea) {
+          bestArea = a;
+          bestQ = q;
+        }
+        if (a > tiles[q].solidAngle * 1e-13) {
+          rawAreas[q][m] = a;
+          sourceSums[m] += a;
+        }
+      }
+      if (!(sourceSums[m] > 0) && bestArea > 0) {
+        rawAreas[bestQ][m] = bestArea;
+        sourceSums[m] = bestArea;
+      }
+    }
+    const radiusKm = this.data.configuration.radius_km;
+    const scale = (radiusKm * 1000) ** 2;
+    let minSurfaceKm = Infinity,
+      maxSurfaceKm = -Infinity;
+    const subcells: LocalSubcell[] = tiles.map((tile, q) => {
+      const overlaps: { parcel: number; area: number; weight: number }[] = [];
+      for (let m = 0; m < row.length; m++) {
+        const a = rawAreas[q][m];
+        if (a > 0)
+          overlaps.push({
+            parcel: row[m][0],
+            area: a,
+            weight: row[m][2] * (a / sourceSums[m]),
+          });
+      }
+      const dominant = overlaps.reduce((best, cur) =>
+        cur.area > best.area ||
+        (cur.area === best.area && cur.parcel < best.parcel)
+          ? cur
+          : best,
+      );
+      const dominantParcel = dominant.parcel;
+      const dominantPlate = this.data.parcels[dominantParcel].plate;
+      const plateBoundary =
+        new Set(overlaps.map((ov) => this.data.parcels[ov.parcel].plate)).size >
+        1;
+      const parcel: Parcel = {
+        ...this.data.parcels[dominantParcel],
+        normal: tile.center,
+        crust: [],
+        mantle: [],
+        melt: [],
+        fluid: [],
+      };
+      const rawStrata: { layer: Layer; parcel: number; plate: number }[] = [];
+      for (const key of stacks) {
+        for (const ov of overlaps) {
+          const src = this.data.parcels[ov.parcel];
+          for (const l of src[key]) {
+            const scaled: Layer = {
+              ...l,
+              sourceParcel: ov.parcel,
+              kg: l.kg.map((x) => x * ov.weight) as Vec,
+              elements_kg: l.elements_kg?.map((x) => x * ov.weight),
+            };
+            parcel[key].push(scaled);
+            if (key === "crust")
+              rawStrata.push({
+                layer: scaled,
+                parcel: ov.parcel,
+                plate: src.plate,
+              });
+          }
+        }
+        parcel[key].sort((a, b) => a.origin - b.origin);
+      }
+      rawStrata.sort((a, b) =>
+        a.layer.origin !== b.layer.origin
+          ? a.layer.origin - b.layer.origin
+          : a.parcel - b.parcel,
+      );
+      const areaM2 = tile.solidAngle * scale;
+      let depthKm = 0;
+      const strata: LocalStratum[] = rawStrata.map((s) => ({
+        ...s,
+        thicknessKm:
+          dot(s.layer.kg, [1 / 2700, 1 / 2900, 1 / 3000]) / areaM2 / 1000,
+        topDepthKm: 0,
+        bottomDepthKm: 0,
+      }));
+      for (let i = strata.length - 1; i >= 0; i--) {
+        strata[i].topDepthKm = depthKm;
+        depthKm += strata[i].thicknessKm;
+        strata[i].bottomDepthKm = depthKm;
+      }
+      const surfaceKm = depthKm - 12;
+      minSurfaceKm = Math.min(minSurfaceKm, surfaceKm);
+      maxSurfaceKm = Math.max(maxSurfaceKm, surfaceKm);
+      const [eastKm, northKm] = tangentOffset(frame, tile.center, radiusKm);
+      return {
+        eastIndex: tile.eastIndex,
+        northIndex: tile.northIndex,
+        eastKm,
+        northKm,
+        polygonKm: tile.boundary.map((v) => tangentOffset(frame, v, radiusKm)),
+        areaM2,
+        dominantParcel,
+        dominantPlate,
+        plateBoundary,
+        thicknessKm: depthKm,
+        surfaceKm,
+        parcel,
+        strata,
+      };
+    });
+    return {
+      cell,
+      resolution,
+      areaM2: this.areas[cell],
+      minSurfaceKm,
+      maxSurfaceKm,
+      subcells,
+    };
   }
   trace(id: number) {
     const chain: Movement[] = [];

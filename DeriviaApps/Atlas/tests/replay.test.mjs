@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import {
@@ -24,6 +24,7 @@ const exe =
 const workspace = join(root, "Workspace");
 mkdirSync(workspace, { recursive: true });
 const temp = mkdtempSync(join(workspace, "atlas-test-"));
+after(() => rmSync(temp, { recursive: true, force: true }));
 function generate(steps) {
   const patch = join(temp, "options.json"),
     output = join(temp, "snapshot.json");
@@ -45,8 +46,7 @@ function generate(steps) {
   );
   return JSON.parse(readFileSync(output));
 }
-test("Reconstructed history matches independent stops in the C++ engine", (t) => {
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+test("Reconstructed history matches independent stops in the C++ engine", () => {
   const data = generate(6),
     run = new Run(data);
   assert.ok(data.events.some((e) => e.process === "relocation"));
@@ -128,4 +128,63 @@ test("Reconstructed history matches independent stops in the C++ engine", (t) =>
   const broken = structuredClone(data);
   broken.events[0].parent = broken.events[0].id;
   assert.throws(() => new Run(broken));
+});
+
+test("Local cell subdivision in Atlas conserves areas, stratigraphy and element budgets", () => {
+  const data = generate(6),
+    run = new Run(data);
+  const subTotals = new Map(
+    stacks.map((k) => [k, new Float64Array(data.element_order.length)]),
+  );
+  let foundBoundary = false;
+
+  for (let cell = 0; cell < data.parcels.length; cell++) {
+    const one = run.subdivideCell(cell, 1);
+    assert.equal(one.subcells.length, 1);
+    assert.ok(Math.abs(one.subcells[0].areaM2 / run.areas[cell] - 1) < 1e-10);
+
+    const local = run.subdivideCell(cell, 4);
+    assert.ok(local.subcells.length >= 4);
+    let area = 0;
+    for (const s of local.subcells) {
+      area += s.areaM2;
+      foundBoundary ||= s.plateBoundary;
+      assert.ok(s.polygonKm.length >= 3);
+      assert.ok(s.surfaceKm >= local.minSurfaceKm - 1e-9);
+      assert.ok(s.surfaceKm <= local.maxSurfaceKm + 1e-9);
+      if (s.strata.length > 0) {
+        let depth = 0;
+        for (let k = s.strata.length - 1; k >= 0; k--) {
+          const st = s.strata[k];
+          assert.ok(Math.abs(st.topDepthKm - depth) < 1e-10);
+          depth += st.thicknessKm;
+          assert.ok(Math.abs(st.bottomDepthKm - depth) < 1e-10);
+        }
+        assert.ok(Math.abs(depth - s.thicknessKm) < 1e-10);
+      }
+      for (const key of stacks) {
+        const totals = subTotals.get(key);
+        for (const l of s.parcel[key])
+          for (let j = 0; j < data.element_order.length; j++)
+            totals[j] += run.amount(l, j);
+      }
+    }
+    assert.ok(Math.abs(area / run.areas[cell] - 1) < 1e-9);
+  }
+  assert.ok(foundBoundary);
+  for (const key of stacks) {
+    const actual = subTotals.get(key);
+    data.element_order.forEach((name, i) => {
+      const expected = data.parcels.reduce(
+        (s, p) => s + p[key].reduce((m, l) => m + run.amount(l, i), 0),
+        0,
+      );
+      assert.ok(
+        Math.abs(actual[i] - expected) <= 1e-10 * Math.max(1, expected),
+        `${key}:${name}`,
+      );
+    });
+  }
+  assert.throws(() => run.subdivideCell(-1, 4));
+  assert.throws(() => run.subdivideCell(0, 0));
 });

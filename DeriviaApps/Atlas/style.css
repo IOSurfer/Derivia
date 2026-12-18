@@ -293,6 +293,7 @@ input {
   background: transparent;
   color: var(--muted);
   font-size: 13px;
+  padding: 6px 5px;
   flex: 1;
 }
 .switch button[aria-pressed="true"] {
@@ -474,6 +475,36 @@ select {
   height: 11px;
   border-radius: 3px;
   margin: 10px 0;
+}
+.local-map {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  height: auto;
+  margin: 10px auto 4px;
+  background: #08131c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.local-map polygon {
+  cursor: pointer;
+  stroke: #08131c;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.local-map polygon.boundary {
+  stroke: #f6da84;
+  stroke-dasharray: 4 2;
+}
+.local-map polygon.selected {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+.local-caption {
+  display: block;
+  text-align: center;
+  margin-bottom: 10px;
 }
 dialog {
   width: min(610px, 92vw);

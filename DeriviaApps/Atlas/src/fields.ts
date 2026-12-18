@@ -85,7 +85,13 @@ const heat = [
   "#f6da84",
   "#ff995a",
 ];
-export function values(run: Run, frame: Parcel[], step: number, o: Options) {
+export function values(
+  run: Run,
+  frame: Parcel[],
+  step: number,
+  o: Options,
+  areas = run.areas,
+) {
   const counts = new Uint32Array(frame.length);
   for (const e of run.byStep[step])
     if (!o.process || o.process === e.process) {
@@ -98,7 +104,7 @@ export function values(run: Run, frame: Parcel[], step: number, o: Options) {
       case "plate":
         return p.plate;
       case "thickness":
-        return p.crust.reduce((v, l) => v + thickness(l, run.areas[i]), 0);
+        return p.crust.reduce((v, l) => v + thickness(l, areas[i]), 0);
       case "chemistry":
         return composition(run, stack, o.element).ppm;
       case "layers":

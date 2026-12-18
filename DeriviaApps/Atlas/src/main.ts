@@ -56,6 +56,7 @@ let run: Run,
   layers: ReturnType<typeof values>,
   step = 0,
   id = 0,
+  subcell = 0,
   tab = "strata",
   origin = 0,
   timer = 0;
@@ -88,6 +89,7 @@ function display(i: number) {
 function pick(i: number, focus = true) {
   if (!frame[i]) return;
   id = map.selected = i;
+  subcell = 0;
   if (focus) map.focus(i);
   if (tab === "trace") tab = "strata";
   map.request();
@@ -196,6 +198,130 @@ function inspect() {
         " · " +
         pretty(c.total) +
         " kg</small><small>" +
+        symbol +
+        " " +
+        (Number.isFinite(c.ppm)
+          ? pretty(c.ppm) + " ppm"
+          : "Incomplete coverage") +
+        "</small></button>";
+    });
+    panel.insertAdjacentHTML("beforeend", cards);
+  } else if (tab === "local" && fixed) {
+    const local = run.subdivideCell(id, 4);
+    subcell = Math.min(subcell, Math.max(0, local.subcells.length - 1));
+    const tileValues = values(
+      run,
+      local.subcells.map((s) => s.parcel),
+      step,
+      o,
+      local.subcells.map((s) => s.areaM2),
+    );
+    const allPts = local.subcells.flatMap((s) => s.polygonKm);
+    const minX = Math.min(...allPts.map((p) => p[0])),
+      maxX = Math.max(...allPts.map((p) => p[0])),
+      minY = Math.min(...allPts.map((p) => -p[1])),
+      maxY = Math.max(...allPts.map((p) => -p[1]));
+    const span = Math.max(maxX - minX, maxY - minY, 1);
+    const pad = span * 0.06;
+    const viewBox = [minX - pad, minY - pad, span + 2 * pad, span + 2 * pad]
+      .map((n) => n.toFixed(2))
+      .join(" ");
+    const boundaries = local.subcells.filter((s) => s.plateBoundary).length;
+    const active = local.subcells[subcell];
+    const diffCount = active.strata.filter((s) => s.layer.elements_kg).length;
+    panel.innerHTML =
+      "<h3>Local tangent grid · 4 × 4</h3>" +
+      stats({
+        Subcells: String(local.subcells.length),
+        "Surface relief":
+          pretty(local.minSurfaceKm) +
+          " – " +
+          pretty(local.maxSurfaceKm) +
+          " km",
+        "Boundary tiles": String(boundaries),
+        "Diff. in tile": String(diffCount),
+      }) +
+      '<svg class="local-map" viewBox="' +
+      viewBox +
+      '" aria-label="Subcell layout">' +
+      local.subcells
+        .map((s, q) => {
+          const pts = s.polygonKm
+            .map(([x, y]) => x.toFixed(2) + "," + (-y).toFixed(2))
+            .join(" ");
+          const cls = [
+            s.plateBoundary ? "boundary" : "",
+            q === subcell ? "selected" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            '<polygon data-subcell="' +
+            q +
+            '" points="' +
+            pts +
+            '" fill="' +
+            tileValues.colors[q] +
+            '"' +
+            (cls ? ' class="' + cls + '"' : "") +
+            "></polygon>"
+          );
+        })
+        .join("") +
+      '</svg><small class="local-caption">N ↑ · E → · Dashed border marks plate contact</small>' +
+      "<h3>Tile (" +
+      active.eastIndex +
+      ", " +
+      active.northIndex +
+      ") · " +
+      pretty(Math.abs(active.eastKm)) +
+      " km " +
+      (active.eastKm < 0 ? "W" : "E") +
+      ", " +
+      pretty(Math.abs(active.northKm)) +
+      " km " +
+      (active.northKm < 0 ? "S" : "N") +
+      "</h3>" +
+      stats({
+        "Dominant plate":
+          "Plate " + active.dominantPlate + " (#" + active.dominantParcel + ")",
+        Setting: active.plateBoundary ? "Plate contact" : "Plate interior",
+        "Surface elevation": pretty(active.surfaceKm) + " km",
+        "Crust thickness": pretty(active.thicknessKm) + " km",
+      });
+    const list = active.strata.slice().reverse();
+    let cards = "";
+    list.forEach((st, idx) => {
+      const event = run.byId.get(st.layer.origin);
+      const c = composition(run, [st.layer], o.element);
+      const tags = [
+        idx === 0 ? "Outcrop" : "",
+        st.layer.elements_kg ? "Differentiated" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      cards +=
+        '<button class="item" data-origin="' +
+        st.layer.origin +
+        '" style="border-left:3px solid hsl(' +
+        ((175 + idx * 47) % 360) +
+        ' 44% 59%)"><div class="row"><b>' +
+        (event?.process ?? "Initial rock") +
+        "</b><span>" +
+        pretty(st.topDepthKm) +
+        "–" +
+        pretty(st.bottomDepthKm) +
+        " km</span></div><small>#" +
+        st.layer.origin +
+        " · Parcel #" +
+        st.parcel +
+        " (Plate " +
+        st.plate +
+        ")" +
+        (tags ? " · " + tags : "") +
+        "</small><small>" +
+        pretty(c.total) +
+        " kg · " +
         symbol +
         " " +
         (Number.isFinite(c.ppm)
@@ -317,14 +443,20 @@ function at(i: number, reuse = false) {
   fixed = toggle.checked;
   set("inspector", fixed ? "Cell inspector" : "Parcel inspector");
   select("process").disabled = fixed;
+  document.querySelector<HTMLButtonElement>('[data-tab="local"]')!.disabled =
+    !fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
     o.field = "thickness";
-  if (fixed) tab = "strata";
+  if (fixed && tab === "events") tab = "strata";
+  if (!fixed && tab === "local") tab = "strata";
   frame = fixed ? run.fixedFrame() : run.frame(step);
   if (!reuse) map.setFrame(frame);
-  if (keepPoint && map.mesh) id = map.selected = map.mesh.find(...keepPoint);
+  if (keepPoint && map.mesh) {
+    id = map.selected = map.mesh.find(...keepPoint);
+    subcell = 0;
+  }
   if (tab === "trace") tab = "strata";
   input("step").value = String(step);
   button("prev").disabled = step === 0;
@@ -417,6 +549,7 @@ function load(data: unknown) {
     (p) => p.crust.some((l) => l.time_myr > 0) && Math.abs(p.normal[2]) < 0.4,
   );
   id = map.selected = Math.max(0, candidate);
+  subcell = 0;
   map.zoom = 1;
   map.focus(id);
   at(steps, true);
@@ -519,6 +652,12 @@ $("tabs").onclick = (e) => {
   inspect();
 };
 $("panel").onclick = (e) => {
+  const poly = (e.target as Element).closest<SVGElement>("[data-subcell]");
+  if (poly) {
+    subcell = +poly.dataset.subcell!;
+    inspect();
+    return;
+  }
   const b = (e.target as HTMLElement).closest("button");
   if (!b) return;
   if (b.dataset.origin) {
@@ -531,6 +670,7 @@ $("panel").onclick = (e) => {
       at(step);
     }
     id = map.selected = +b.dataset.locate;
+    subcell = 0;
     map.focus(id);
     inspect();
   }
