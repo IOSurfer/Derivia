@@ -24,8 +24,18 @@ struct SurfaceParameters
   double orographicScale = 1.8;               ///< Dimensionless orographic condensation efficiency.
   double glacierTempThresholdC = -2.0;        ///< Mean annual surface temperature threshold for ice accumulation (deg C).
   double glacierMaxMeters = 3000.0;           ///< Equilibrium shallow-ice thickness cap (m).
-  int climateIterations = 28;                 ///< Upwind moisture advection relaxation sweeps.
+  int climateIterations = 28;                 ///< Upwind moisture and thermal advection relaxation sweeps.
+  double oceanHeatTransport = 0.55;           ///< Oceanic thermal advection-diffusion strength (0 disables ocean heat transport).
+  double atmosphereHeatTransport = 0.45;      ///< Atmospheric wind thermal advection-diffusion strength (0 disables).
+  double subsidenceDryness = 0.45;            ///< Fractional precipitation suppression under subtropical subsidence.
+  double subsidenceWarmingC = 4.0;            ///< Adiabatic warming amplitude in descending branches (deg C).
+  double stommelBoundaryFraction = 0.08;      ///< Stommel western boundary width fraction delta_S / R in [0.02, 0.40].
   void Validate() const;
+
+  /// Coarse geological-epoch climate/ocean preset for global deep-time feedback.
+  static SurfaceParameters GeologicalCoarse();
+  /// Fine regional hydro-climatic preset with sharper western boundary currents.
+  static SurfaceParameters RegionalFine();
 };
 
 struct CellSurface
@@ -36,7 +46,14 @@ struct CellSurface
   double thermalSubsidenceMeters;  ///< Water-loaded GDH1 oceanic thermal subsidence contribution (m).
   double crustalAgeMyr;            ///< Mass-weighted crustal age (Myr).
   double oceanFraction;            ///< NMORB mass fraction in [0, 1].
-  double temperatureC;             ///< Surface air temperature (deg C).
+  double radiativeTempC;           ///< Uncoupled radiative equilibrium surface temperature (deg C).
+  double temperatureC;             ///< Coupled surface air temperature (deg C).
+  double temperatureAnomalyC;      ///< Coupled thermal anomaly relative to radiative equilibrium (deg C).
+  Math::Vec surfaceWindMS;         ///< Horizontal surface wind velocity in 3D Cartesian coordinates (m / s).
+  Math::Vec upperWindMS;           ///< Horizontal upper-tropospheric wind velocity with jets in 3D Cartesian coordinates (m / s).
+  double verticalWindMS;           ///< 3-cell overturning vertical motion (> 0 ascent, < 0 subsidence, m / s).
+  double oceanStreamfunction;      ///< Stommel barotropic ocean transport streamfunction Psi (0 on land, Sv).
+  Math::Vec oceanCurrentMS;        ///< Near-surface ocean current velocity in 3D Cartesian coordinates (0 on land, m / s).
   double precipitationMetersYr;    ///< Mean annual precipitation (m / yr).
   double iceThicknessMeters;       ///< Equilibrium continental glacier thickness (m).
   double filledElevationMeters;    ///< Priority-Flood hydrologically conditioned surface relative to sea level (m).

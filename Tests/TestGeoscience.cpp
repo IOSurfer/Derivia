@@ -6,6 +6,7 @@
 #include "DeriviaCore/Geoscience/Structure.hpp"
 #include "DeriviaCore/Geoscience/Surface.hpp"
 #include "DeriviaCore/Geoscience/SurfaceProcesses.hpp"
+#include "DeriviaCore/Geoscience/Terrain.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -1060,4 +1061,173 @@ TEST_CASE("Darcy and Kozeny-Carman karst evolution focuses flow into high-permea
   const auto insoluble = Geo::EvolveAquifer(chunk, { .steps = 10, .carbonateFraction = 0.0 });
   CHECK(insoluble.totalDissolvedKg == 0.0);
   CHECK(insoluble.breakthroughCount == 0);
+}
+
+TEST_CASE("3D three-cell circulation, Stommel ocean gyres and heat transport couple into temperature")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 3;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 5; ++k)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  const Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+
+  const Geo::SurfaceParameters coupledParams;
+  const auto coupled = Geo::ComputeSurface(s.Grid(), index, coupledParams);
+
+  double omegaWeighted = 0.0, omegaScaleSum = 0.0;
+  double eqOmega = 0.0, eqArea = 0.0, subtropOmega = 0.0, subtropArea = 0.0;
+  double oceanMaxPsi = 0.0, oceanMaxSpeed = 0.0, warmOceanAnomaly = 0.0, coldOceanAnomaly = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    const auto& cell = coupled.cells[i];
+    const auto c = s.Grid().Center(i);
+    const auto frame = Math::LocalFrame(c);
+    const double a = s.Grid().CellArea(i, radius);
+    const double latDeg = std::abs(std::asin(std::clamp(c.z(), -1.0, 1.0))) * 180.0 / 3.14159265358979323846;
+
+    omegaWeighted += a * cell.verticalWindMS;
+    omegaScaleSum += 0.02 * a;
+    CHECK(std::abs((cell.surfaceWindMS + cell.upperWindMS).dot(frame.north)) <= 1e-11);
+
+    if (latDeg < 10.0)
+    {
+      eqOmega += a * cell.verticalWindMS;
+      eqArea += a;
+    }
+    else if (latDeg > 22.0 && latDeg < 38.0)
+    {
+      subtropOmega += a * cell.verticalWindMS;
+      subtropArea += a;
+    }
+
+    if (cell.waterDepthMeters == 0.0)
+    {
+      CHECK(cell.oceanStreamfunction == 0.0);
+      CHECK(cell.oceanCurrentMS.norm() == 0.0);
+    }
+    else
+    {
+      oceanMaxPsi = std::max(oceanMaxPsi, std::abs(cell.oceanStreamfunction));
+      oceanMaxSpeed = std::max(oceanMaxSpeed, cell.oceanCurrentMS.norm());
+      warmOceanAnomaly = std::max(warmOceanAnomaly, cell.temperatureAnomalyC);
+      coldOceanAnomaly = std::min(coldOceanAnomaly, cell.temperatureAnomalyC);
+    }
+    CHECK(std::abs(cell.temperatureAnomalyC - (cell.temperatureC - cell.radiativeTempC)) <= 1e-12);
+  }
+  CHECK(std::abs(omegaWeighted) <= 1e-11 * omegaScaleSum);
+  CHECK(eqOmega / eqArea > 0.005);
+  CHECK(subtropOmega / subtropArea < -0.005);
+  CHECK(oceanMaxPsi > 1.0);
+  CHECK(oceanMaxSpeed > 0.02);
+  CHECK(warmOceanAnomaly > 0.3);
+  CHECK(coldOceanAnomaly < -0.3);
+
+  auto uncoupledParams = coupledParams;
+  uncoupledParams.oceanHeatTransport = 0.0;
+  uncoupledParams.atmosphereHeatTransport = 0.0;
+  uncoupledParams.subsidenceWarmingC = 0.0;
+  const auto uncoupled = Geo::ComputeSurface(s.Grid(), index, uncoupledParams);
+  double maxUncoupledAnomaly = 0.0;
+  for (const auto& cell : uncoupled.cells)
+    maxUncoupledAnomaly = std::max(maxUncoupledAnomaly, std::abs(cell.temperatureAnomalyC));
+  CHECK(maxUncoupledAnomaly <= 1e-12);
+
+  auto bad = coupledParams;
+  bad.oceanHeatTransport = -0.1;
+  CHECK_THROWS(Geo::ComputeSurface(s.Grid(), index, bad));
+  bad = coupledParams;
+  bad.atmosphereHeatTransport = 12.0;
+  CHECK_THROWS(Geo::ComputeSurface(s.Grid(), index, bad));
+  bad = coupledParams;
+  bad.subsidenceDryness = 1.0;
+  CHECK_THROWS(Geo::ComputeSurface(s.Grid(), index, bad));
+  bad = coupledParams;
+  bad.stommelBoundaryFraction = 0.005;
+  CHECK_THROWS(Geo::ComputeSurface(s.Grid(), index, bad));
+
+  const auto coarse = Geo::ComputeSurface(s.Grid(), index, Geo::SurfaceParameters::GeologicalCoarse());
+  const auto fine = Geo::ComputeSurface(s.Grid(), index, Geo::SurfaceParameters::RegionalFine());
+  double coarsePeak = 0.0, finePeak = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    coarsePeak = std::max(coarsePeak, coarse.cells[i].oceanCurrentMS.norm());
+    finePeak = std::max(finePeak, fine.cells[i].oceanCurrentMS.norm());
+  }
+  CHECK(finePeak >= coarsePeak);
+}
+
+TEST_CASE("Hierarchical low-poly terrain combines coarse slopes with fine subcell relief")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 4; ++k)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  const Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+  const auto surface = Geo::ComputeSurface(s.Grid(), index, Geo::SurfaceParameters::GeologicalCoarse());
+
+  int targetCell = 0;
+  for (int cell = 0; cell < s.Grid().Size(); ++cell)
+    if (index.Subdivide(cell, 4).subcells.size() >= 6)
+    {
+      targetCell = cell;
+      break;
+    }
+
+  const auto chunk = index.Subdivide(targetCell, 4);
+  auto params = Geo::MakeLowPolyParameters(s.Grid(), surface, targetCell, radius, 7);
+  params.resolution = 12;
+  const auto terrain = Geo::BuildLowPolyTerrain(chunk, params, &s.Catalog(), s.Events());
+
+  REQUIRE(terrain.vertices.size() == 13 * 13);
+  REQUIRE(terrain.triangles.size() == 12 * 12 * 2);
+  CHECK(terrain.maxElevationMeters >= terrain.minElevationMeters);
+
+  // Perimeter vertices must remain unjittered on the bounding rectangle for watertight stitching.
+  double minE = terrain.vertices.front().eastMeters, maxE = minE;
+  double minN = terrain.vertices.front().northMeters, maxN = minN;
+  for (const auto& v : terrain.vertices)
+  {
+    minE = std::min(minE, v.eastMeters);
+    maxE = std::max(maxE, v.eastMeters);
+    minN = std::min(minN, v.northMeters);
+    maxN = std::max(maxN, v.northMeters);
+  }
+  for (int iy = 0; iy <= params.resolution; ++iy)
+  {
+    for (int ix = 0; ix <= params.resolution; ++ix)
+    {
+      const auto& v = terrain.vertices[static_cast<size_t>(iy) * (params.resolution + 1) + ix];
+      if (ix == 0)
+        CHECK(std::abs(v.eastMeters - minE) < 1e-6);
+      if (ix == params.resolution)
+        CHECK(std::abs(v.eastMeters - maxE) < 1e-6);
+      if (iy == 0)
+        CHECK(std::abs(v.northMeters - minN) < 1e-6);
+      if (iy == params.resolution)
+        CHECK(std::abs(v.northMeters - maxN) < 1e-6);
+    }
+  }
+  for (const auto& tri : terrain.triangles)
+  {
+    CHECK(std::abs(tri.normal.norm() - 1.0) < 1e-9);
+    CHECK(tri.normal.z() > 0.0);
+    CHECK(tri.slopeRadians >= 0.0);
+  }
+
+  const auto faulted = Geo::ApplyFault(chunk, { 0.0, 0.0, 0.0, 0.8, 12000.0 });
+  const auto faultedTerrain = Geo::BuildLowPolyTerrain(faulted, params, &s.Catalog(), s.Events());
+  CHECK(faultedTerrain.meanSlopeRadians > terrain.meanSlopeRadians);
+
+  const std::string obj = Geo::ExportLowPolyOBJ(faultedTerrain);
+  CHECK(obj.find("v ") != std::string::npos);
+  CHECK(obj.find("vn ") != std::string::npos);
+  CHECK(obj.find("f ") != std::string::npos);
+
+  auto badParams = params;
+  badParams.vertexJitterFraction = 0.6;
+  CHECK_THROWS(Geo::BuildLowPolyTerrain(chunk, badParams));
 }

@@ -1,0 +1,314 @@
+#include "Terrain.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace Derivia::Geo
+{
+namespace
+{
+double Hash01(uint64_t seed, int cell, int ix, int iy, int channel)
+{
+  uint64_t x = seed ^ (static_cast<uint64_t>(cell) * 0x9e3779b97f4a7c15ULL);
+  x ^= static_cast<uint64_t>(ix) * 0xbf58476d1ce4e5b9ULL;
+  x ^= static_cast<uint64_t>(iy) * 0x94d049bb133111ebULL;
+  x ^= static_cast<uint64_t>(channel) * 0x517cc1b727220a95ULL;
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebULL;
+  x ^= x >> 31;
+  return static_cast<double>(x >> 11) * (1.0 / 9007199254740992.0);
+}
+
+struct SubcellSurfaceTag
+{
+  LithologyClass lithology = LithologyClass::Basaltic;
+  MetamorphicFacies facies = MetamorphicFacies::Unmetamorphosed;
+  double roughness = 0.6;
+  bool isOutcrop = false;
+};
+
+double RoughnessForLithology(LithologyClass lithology)
+{
+  switch (lithology)
+  {
+    case LithologyClass::SedimentaryFelsic: return 0.35;
+    case LithologyClass::CarbonatePlatform: return 0.45;
+    case LithologyClass::ImpactBreccia: return 0.85;
+    case LithologyClass::Basaltic: return 0.70;
+    case LithologyClass::Gabbroic: return 0.90;
+    case LithologyClass::Granitic: return 1.05;
+    case LithologyClass::MetamorphicGneiss: return 1.20;
+    case LithologyClass::HydrothermalVeinRock: return 1.10;
+  }
+  return 0.6;
+}
+} // namespace
+
+void LowPolyParameters::Validate() const
+{
+  if (resolution < 2 || resolution > 256)
+    throw std::invalid_argument("terrain_resolution");
+  auto checkFinite = [](double value, const char* key)
+  {
+    if (!std::isfinite(value))
+      throw std::invalid_argument(key);
+  };
+  checkFinite(coarseElevationMeters, "coarse_elevation_m");
+  checkFinite(coarseSlopeEast, "coarse_slope_east");
+  checkFinite(coarseSlopeNorth, "coarse_slope_north");
+  checkFinite(waterLevelMeters, "water_level_m");
+  if (!std::isfinite(detailAmplitudeMeters) || detailAmplitudeMeters < 0.0 || detailAmplitudeMeters > 100.0)
+    throw std::invalid_argument("detail_amplitude_m");
+  if (!std::isfinite(iceThicknessMeters) || iceThicknessMeters < 0.0)
+    throw std::invalid_argument("ice_thickness_m");
+  if (!std::isfinite(lithologyReliefMeters) || lithologyReliefMeters < 0.0)
+    throw std::invalid_argument("lithology_relief_m");
+  if (!std::isfinite(vertexJitterFraction) || vertexJitterFraction < 0.0 || vertexJitterFraction > 0.45)
+    throw std::invalid_argument("vertex_jitter_fraction");
+}
+
+LowPolyParameters MakeLowPolyParameters(const Math::SurfaceGrid& grid, const PlanetarySurface& surface, int cell, double radiusMeters, uint64_t seed)
+{
+  if (cell < 0 || cell >= grid.Size() || static_cast<int>(surface.cells.size()) != grid.Size())
+    throw std::invalid_argument("Invalid cell index or surface size mismatch in MakeLowPolyParameters");
+  if (!std::isfinite(radiusMeters) || radiusMeters <= 0.0)
+    throw std::invalid_argument("Invalid planetary radius in MakeLowPolyParameters");
+
+  LowPolyParameters out;
+  out.seed = seed;
+  out.coarseElevationMeters = surface.cells[cell].elevationMeters;
+  out.iceThicknessMeters = surface.cells[cell].iceThicknessMeters;
+  out.waterLevelMeters = 0.0;
+
+  const Vec c0 = grid.Center(cell);
+  const Math::TangentFrame frame = Math::LocalFrame(c0);
+  double xx = 0.0, xy = 0.0, yy = 0.0, bx = 0.0, by = 0.0;
+  for (int nb : grid.Neighbors(cell))
+  {
+    const Vec dc = (grid.Center(nb) - c0) * radiusMeters;
+    const double de = dc.dot(frame.east);
+    const double dn = dc.dot(frame.north);
+    const double dist2 = de * de + dn * dn;
+    if (!(dist2 > 0.0))
+      continue;
+    const double w = 1.0 / dist2;
+    const double dz = surface.cells[nb].elevationMeters - out.coarseElevationMeters;
+    xx += w * de * de;
+    xy += w * de * dn;
+    yy += w * dn * dn;
+    bx += w * de * dz;
+    by += w * dn * dz;
+  }
+  const double det = xx * yy - xy * xy;
+  if (det > 1e-24 * (xx + yy + 1.0))
+  {
+    out.coarseSlopeEast = (yy * bx - xy * by) / det;
+    out.coarseSlopeNorth = (xx * by - xy * bx) / det;
+  }
+  return out;
+}
+
+LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParameters& params, const Catalog* catalog, std::span<const Event> events)
+{
+  params.Validate();
+  if (chunk.subcells.empty())
+    throw std::invalid_argument("LocalChunk has no subcells");
+
+  const size_t nSub = chunk.subcells.size();
+  double minE = std::numeric_limits<double>::infinity();
+  double maxE = -std::numeric_limits<double>::infinity();
+  double minN = std::numeric_limits<double>::infinity();
+  double maxN = -std::numeric_limits<double>::infinity();
+  double meanSurface = 0.0;
+  double subAreaSum = 0.0;
+
+  std::vector<SubcellSurfaceTag> subTags(nSub);
+  const Catalog emptyCatalog;
+  const Catalog& usedCatalog = catalog ? *catalog : emptyCatalog;
+  const ThermalProfile thermal{};
+
+  for (size_t q = 0; q < nSub; ++q)
+  {
+    const auto& sub = chunk.subcells[q];
+    minE = std::min(minE, sub.eastMeters);
+    maxE = std::max(maxE, sub.eastMeters);
+    minN = std::min(minN, sub.northMeters);
+    maxN = std::max(maxN, sub.northMeters);
+    meanSurface += sub.areaM2 * sub.surfaceMeters;
+    subAreaSum += sub.areaM2;
+
+    if (!sub.strata.empty())
+    {
+      const double depth = std::max(1.0, std::min(500.0, 0.5 * sub.thicknessMeters));
+      const auto core = SampleCore(sub, depth, usedCatalog, events, thermal);
+      if (!core.intervals.empty())
+      {
+        const auto& top = core.intervals.front();
+        subTags[q].lithology = top.lithology;
+        subTags[q].facies = top.facies;
+        subTags[q].roughness = RoughnessForLithology(top.lithology);
+        subTags[q].isOutcrop = top.stratum.layer.origin != 0 || top.lithology != LithologyClass::SedimentaryFelsic;
+      }
+    }
+  }
+  meanSurface = subAreaSum > 0.0 ? meanSurface / subAreaSum : 0.0;
+
+  const double defaultHalf = 0.5 * std::sqrt(std::max(1.0, chunk.areaM2));
+  if (!(maxE - minE > 1.0))
+  {
+    minE = chunk.subcells.front().eastMeters - defaultHalf;
+    maxE = chunk.subcells.front().eastMeters + defaultHalf;
+  }
+  if (!(maxN - minN > 1.0))
+  {
+    minN = chunk.subcells.front().northMeters - defaultHalf;
+    maxN = chunk.subcells.front().northMeters + defaultHalf;
+  }
+
+  const int R = params.resolution;
+  const double spanE = maxE - minE;
+  const double spanN = maxN - minN;
+  const double stepE = spanE / R;
+  const double stepN = spanN / R;
+  const double invSigma2 = 1.0 / std::max(1.0, chunk.areaM2 / static_cast<double>(nSub));
+
+  LowPolyTerrain terrain{};
+  terrain.cell = chunk.cell;
+  terrain.resolution = R;
+  terrain.minElevationMeters = std::numeric_limits<double>::infinity();
+  terrain.maxElevationMeters = -std::numeric_limits<double>::infinity();
+
+  const int stride = R + 1;
+  terrain.vertices.reserve(static_cast<size_t>(stride) * stride);
+
+  auto nearestSubcell = [&](double e, double n) -> size_t
+  {
+    size_t best = 0;
+    double bestD2 = std::numeric_limits<double>::infinity();
+    for (size_t q = 0; q < nSub; ++q)
+    {
+      const double de = e - chunk.subcells[q].eastMeters;
+      const double dn = n - chunk.subcells[q].northMeters;
+      const double d2 = de * de + dn * dn;
+      if (d2 < bestD2)
+      {
+        bestD2 = d2;
+        best = q;
+      }
+    }
+    return best;
+  };
+
+  for (int iy = 0; iy <= R; ++iy)
+  {
+    for (int ix = 0; ix <= R; ++ix)
+    {
+      const bool boundary = (ix == 0 || ix == R || iy == 0 || iy == R);
+      double e = minE + (static_cast<double>(ix) / R) * spanE;
+      double n = minN + (static_cast<double>(iy) / R) * spanN;
+      if (!boundary && params.vertexJitterFraction > 0.0)
+      {
+        e += (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 1) - 1.0) * params.vertexJitterFraction * stepE;
+        n += (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 2) - 1.0) * params.vertexJitterFraction * stepN;
+      }
+
+      double wSum = 0.0, reliefSum = 0.0, roughSum = 0.0;
+      for (size_t q = 0; q < nSub; ++q)
+      {
+        const double de = e - chunk.subcells[q].eastMeters;
+        const double dn = n - chunk.subcells[q].northMeters;
+        const double w = std::exp(-0.5 * (de * de + dn * dn) * invSigma2);
+        wSum += w;
+        reliefSum += w * (chunk.subcells[q].surfaceMeters - meanSurface);
+        roughSum += w * subTags[q].roughness;
+      }
+      const double localDetail = wSum > 0.0 ? params.detailAmplitudeMeters * (reliefSum / wSum) : 0.0;
+      const double roughness = wSum > 0.0 ? roughSum / wSum : 0.6;
+      const double facetJitter = (2.0 * Hash01(params.seed, chunk.cell, ix, iy, 3) - 1.0) * params.lithologyReliefMeters * roughness;
+      const double elev = params.coarseElevationMeters + params.coarseSlopeEast * e + params.coarseSlopeNorth * n + localDetail + facetJitter;
+
+      terrain.minElevationMeters = std::min(terrain.minElevationMeters, elev);
+      terrain.maxElevationMeters = std::max(terrain.maxElevationMeters, elev);
+      terrain.vertices.push_back({ e, n, elev, boundary });
+    }
+  }
+
+  terrain.triangles.reserve(static_cast<size_t>(R) * R * 2);
+  double slopeSum = 0.0;
+  auto pushTri = [&](int a, int b, int c)
+  {
+    const auto& p0 = terrain.vertices[a];
+    const auto& p1 = terrain.vertices[b];
+    const auto& p2 = terrain.vertices[c];
+    const Vec v0(p0.eastMeters, p0.northMeters, p0.elevationMeters);
+    const Vec v1(p1.eastMeters, p1.northMeters, p1.elevationMeters);
+    const Vec v2(p2.eastMeters, p2.northMeters, p2.elevationMeters);
+    Vec nVec = (v1 - v0).cross(v2 - v0);
+    if (nVec.z() < 0.0)
+    {
+      std::swap(b, c);
+      nVec = -nVec;
+    }
+    const double nNorm = nVec.norm();
+    const Vec unitN = nNorm > 0.0 ? (nVec / nNorm).eval() : Vec(0.0, 0.0, 1.0);
+    const double slope = std::acos(std::clamp(unitN.z(), -1.0, 1.0));
+    slopeSum += slope;
+
+    const double ce = (p0.eastMeters + p1.eastMeters + p2.eastMeters) / 3.0;
+    const double cn = (p0.northMeters + p1.northMeters + p2.northMeters) / 3.0;
+    const double cz = (p0.elevationMeters + p1.elevationMeters + p2.elevationMeters) / 3.0;
+    const size_t q = nearestSubcell(ce, cn);
+    const bool isWater = cz < params.waterLevelMeters;
+    const bool isIce = !isWater && params.iceThicknessMeters > 1.0;
+
+    terrain.triangles.push_back(
+      { a, b, c, unitN, slope, subTags[q].lithology, subTags[q].facies, isWater, isIce, subTags[q].isOutcrop && !isWater && !isIce, chunk.subcells[q].plateBoundary });
+  };
+
+  for (int iy = 0; iy < R; ++iy)
+  {
+    for (int ix = 0; ix < R; ++ix)
+    {
+      const int v00 = iy * stride + ix;
+      const int v10 = iy * stride + ix + 1;
+      const int v01 = (iy + 1) * stride + ix;
+      const int v11 = (iy + 1) * stride + ix + 1;
+      if ((ix + iy) % 2 == 0)
+      {
+        pushTri(v00, v10, v11);
+        pushTri(v00, v11, v01);
+      }
+      else
+      {
+        pushTri(v00, v10, v01);
+        pushTri(v10, v11, v01);
+      }
+    }
+  }
+  terrain.meanSlopeRadians = terrain.triangles.empty() ? 0.0 : slopeSum / static_cast<double>(terrain.triangles.size());
+  return terrain;
+}
+
+std::string ExportLowPolyOBJ(const LowPolyTerrain& terrain)
+{
+  std::ostringstream out;
+  out << std::setprecision(9);
+  out << "# Derivia Hierarchical Low-Poly Terrain (cell " << terrain.cell << ", resolution " << terrain.resolution << ")\n";
+  for (const auto& v : terrain.vertices)
+    out << "v " << v.eastMeters << ' ' << v.northMeters << ' ' << v.elevationMeters << '\n';
+  for (const auto& tri : terrain.triangles)
+    out << "vn " << tri.normal.x() << ' ' << tri.normal.y() << ' ' << tri.normal.z() << '\n';
+  for (size_t i = 0; i < terrain.triangles.size(); ++i)
+  {
+    const auto& tri = terrain.triangles[i];
+    const size_t nIdx = i + 1;
+    out << "f " << (tri.v0 + 1) << "//" << nIdx << ' ' << (tri.v1 + 1) << "//" << nIdx << ' ' << (tri.v2 + 1) << "//" << nIdx << '\n';
+  }
+  return out.str();
+}
+} // namespace Derivia::Geo

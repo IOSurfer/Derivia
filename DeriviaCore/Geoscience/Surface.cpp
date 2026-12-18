@@ -1,4 +1,5 @@
 #include "Surface.hpp"
+#include <Eigen/Sparse>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,6 +16,18 @@ namespace
 const Mixture kSpecificVolume(1.0 / 2700.0, 1.0 / 2900.0, 1.0 / 3000.0);
 constexpr double kSecondsPerYr = 31557600.0;
 constexpr double kSecondsPerMyr = 3.15576e13;
+constexpr double kOmegaRadS = 7.292115e-5;
+constexpr double kAirDensityKgM3 = 1.225;
+constexpr double kWindDragCoeff = 1.5e-3;
+constexpr double kGyreDepthMeters = 400.0;
+constexpr double kOmegaScaleMS = 0.02;
+
+struct AtmosphericSample
+{
+  Vec surfaceWindMS;
+  Vec upperWindMS;
+  double verticalRawMS;
+};
 
 double SaturationMoisture(double tempC)
 {
@@ -22,7 +35,7 @@ double SaturationMoisture(double tempC)
   return std::exp(17.67 * t / (t + 243.5)) / std::exp(17.67 * 15.0 / 258.5);
 }
 
-Vec ZonalWind(Vec center)
+AtmosphericSample SampleAtmosphere(Vec center)
 {
   const Math::TangentFrame frame = Math::LocalFrame(center);
   const double lat = std::asin(std::clamp(center.z(), -1.0, 1.0));
@@ -30,26 +43,42 @@ Vec ZonalWind(Vec center)
   const double signLat = lat >= 0.0 ? 1.0 : -1.0;
   constexpr double deg30 = std::numbers::pi / 6.0;
   constexpr double deg60 = std::numbers::pi / 3.0;
+  constexpr double jetWidthRad = 12.0 * std::numbers::pi / 180.0;
+  constexpr double polarJetLatRad = 56.0 * std::numbers::pi / 180.0;
 
-  double uEast = 0.0, uNorth = 0.0;
+  double uEast = 0.0, vNorth = 0.0;
   if (absLat < deg30)
   {
-    uEast = -std::cos(3.0 * absLat);
-    uNorth = -0.25 * signLat * std::sin(6.0 * absLat);
+    uEast = -10.0 * std::cos(3.0 * absLat);
+    vNorth = -3.0 * signLat * std::sin(6.0 * absLat);
   }
   else if (absLat < deg60)
   {
     const double u = (absLat - deg30) / deg30;
-    uEast = std::sin(std::numbers::pi * u);
-    uNorth = 0.25 * signLat * std::sin(std::numbers::pi * u);
+    uEast = 11.0 * std::sin(std::numbers::pi * u);
+    vNorth = 2.6 * signLat * std::sin(std::numbers::pi * u);
   }
   else
   {
     const double u = (absLat - deg60) / deg30;
-    uEast = -0.6 * std::sin(std::numbers::pi * u);
-    uNorth = -0.2 * signLat * std::sin(std::numbers::pi * u);
+    uEast = -6.5 * std::sin(std::numbers::pi * u);
+    vNorth = -2.0 * signLat * std::sin(std::numbers::pi * u);
   }
-  return uEast * frame.east + uNorth * frame.north;
+
+  const double subJet = 34.0 * std::exp(-std::pow((absLat - deg30) / jetWidthRad, 2));
+  const double polarJet = 24.0 * std::exp(-std::pow((absLat - polarJetLatRad) / jetWidthRad, 2));
+  const double uUpperEast = subJet + polarJet - 3.5 * std::cos(3.0 * absLat);
+  const double vUpperNorth = -vNorth;
+
+  // Cos(6*|lat|) captures ITCZ ascent (+), subtropical subsidence (-), subpolar ascent (+), polar subsidence (-).
+  const double verticalRawMS = kOmegaScaleMS * std::cos(6.0 * absLat);
+  return { uEast * frame.east + vNorth * frame.north, uUpperEast * frame.east + vUpperNorth * frame.north, verticalRawMS };
+}
+
+Vec SurfaceWindStress(Vec center)
+{
+  const Vec wind = SampleAtmosphere(center).surfaceWindMS;
+  return (kAirDensityKgM3 * kWindDragCoeff * wind.norm()) * wind;
 }
 
 double SolveSeaLevel(std::span<const double> airElev, std::span<const double> area, double loadFactor, double targetVolume)
@@ -117,6 +146,31 @@ void SurfaceParameters::Validate() const
   finiteNonNeg(glacierMaxMeters, "glacier_max_m");
   if (climateIterations < 1 || climateIterations > 200)
     throw std::invalid_argument("climate_iterations");
+  if (!std::isfinite(oceanHeatTransport) || oceanHeatTransport < 0.0 || oceanHeatTransport > 10.0)
+    throw std::invalid_argument("ocean_heat_transport");
+  if (!std::isfinite(atmosphereHeatTransport) || atmosphereHeatTransport < 0.0 || atmosphereHeatTransport > 10.0)
+    throw std::invalid_argument("atmosphere_heat_transport");
+  if (!std::isfinite(subsidenceDryness) || subsidenceDryness < 0.0 || subsidenceDryness > 0.95)
+    throw std::invalid_argument("subsidence_dryness");
+  finiteNonNeg(subsidenceWarmingC, "subsidence_warming_c");
+  if (!std::isfinite(stommelBoundaryFraction) || stommelBoundaryFraction < 0.02 || stommelBoundaryFraction > 0.40)
+    throw std::invalid_argument("stommel_boundary_fraction");
+}
+
+SurfaceParameters SurfaceParameters::GeologicalCoarse()
+{
+  SurfaceParameters params;
+  params.climateIterations = 12;
+  params.stommelBoundaryFraction = 0.12;
+  return params;
+}
+
+SurfaceParameters SurfaceParameters::RegionalFine()
+{
+  SurfaceParameters params;
+  params.climateIterations = 40;
+  params.stommelBoundaryFraction = 0.05;
+  return params;
 }
 
 double ThermalSubsidenceGDH1(double ageMyr, const SurfaceParameters& params)
@@ -234,23 +288,61 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     airElev[i] = H * (params.mantleDensityKgM3 - rhoC) / params.mantleDensityKgM3 - zRef - thermalSub[i] / loadFactor;
   }
 
-  struct WindLink
+  struct NeighborLink
+  {
+    int cell;
+    double width;
+    double distance;
+  };
+  struct AdvectLink
   {
     int from;
-    double weight;
+    double inflowRate;
   };
-  std::vector<std::vector<WindLink>> upwind(n);
+
+  std::vector<Vec> surfaceWind(n), upperWind(n);
+  std::vector<double> verticalWind(n, 0.0), windCurl(n, 0.0);
+  double verticalMean = 0.0;
+  for (int i = 0; i < n; ++i)
+  {
+    const auto atm = SampleAtmosphere(grid.Center(i));
+    surfaceWind[i] = atm.surfaceWindMS;
+    upperWind[i] = atm.upperWindMS;
+    verticalWind[i] = atm.verticalRawMS;
+    verticalMean += area[i] * atm.verticalRawMS;
+  }
+  if (totalArea > 0.0)
+  {
+    verticalMean /= totalArea;
+    for (int i = 0; i < n; ++i)
+      verticalWind[i] -= verticalMean;
+  }
+
+  std::vector<std::vector<NeighborLink>> adj(n);
+  std::vector<std::vector<AdvectLink>> upwind(n);
   std::vector<double> upwindSum(n, 0.0);
   for (const auto& edge : grid.Edges())
   {
+    adj[edge.a].push_back({ edge.b, edge.width, edge.distance });
+    adj[edge.b].push_back({ edge.a, edge.width, edge.distance });
+
     const Vec cA = grid.Center(edge.a);
     const Vec cB = grid.Center(edge.b);
     const Vec mid = (cA + cB).normalized();
+
+    // Stokes' theorem on Voronoi edge gives surface wind-stress curl (N / m^3).
+    const Vec tau = SurfaceWindStress(mid);
+    const Vec dVec = edge.end - edge.start;
+    const double orientA = (edge.start - cA).cross(edge.end - cA).dot(cA) >= 0.0 ? 1.0 : -1.0;
+    const double circ = orientA * tau.dot(dVec) * radius;
+    windCurl[edge.a] += circ;
+    windCurl[edge.b] -= circ;
+
     const Vec tangentVec = cB - cB.dot(mid) * mid;
     if (tangentVec.isZero(0))
       continue;
     const Vec tangent = tangentVec.normalized();
-    const double v = ZonalWind(mid).dot(tangent) * edge.width;
+    const double v = SampleAtmosphere(mid).surfaceWindMS.dot(tangent) * edge.width * radius;
     if (v > 0.0)
     {
       upwind[edge.b].push_back({ edge.a, v });
@@ -262,12 +354,133 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
       upwindSum[edge.a] += -v;
     }
   }
+  for (int i = 0; i < n; ++i)
+    windCurl[i] = area[i] > 0.0 ? windCurl[i] / area[i] : 0.0;
 
-  std::vector<double> elevRelSL(n), waterDepth(n), tempC(n), precip(n), ice(n), lat(n);
+  std::vector<double> elevRelSL(n), waterDepth(n), radTemp(n), tempC(n), tempAnomaly(n), oceanPsi(n, 0.0), precip(n), ice(n), lat(n);
+  std::vector<Vec> oceanCurrent(n, Vec::Zero());
   for (int i = 0; i < n; ++i)
     lat[i] = std::asin(std::clamp(grid.Center(i).z(), -1.0, 1.0));
 
-  auto evaluateClimate = [&](double seaLevel)
+  auto solveOceanGyres = [&]()
+  {
+    std::fill(oceanPsi.begin(), oceanPsi.end(), 0.0);
+    std::fill(oceanCurrent.begin(), oceanCurrent.end(), Vec::Zero());
+    int oceanCount = 0;
+    for (double wd : waterDepth)
+      if (wd > 0.0)
+        ++oceanCount;
+    if (oceanCount == 0)
+      return;
+
+    const double deltaS = params.stommelBoundaryFraction;
+    const double rhsScale = -(1.0e-6 * radius * radius) / (2.0 * kOmegaRadS * std::max(1.0, params.waterDensityKgM3));
+
+    std::vector<Eigen::Triplet<double>> triplets;
+    triplets.reserve(static_cast<size_t>(n) * 8);
+    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
+
+    for (int i = 0; i < n; ++i)
+    {
+      if (waterDepth[i] <= 0.0)
+      {
+        triplets.emplace_back(i, i, 1.0);
+        continue;
+      }
+
+      const Vec cI = grid.Center(i);
+      const Math::TangentFrame frame = Math::LocalFrame(cI);
+      const double solidAngle = grid.SolidAngle(i);
+      const double cosLat = std::max(0.05, std::hypot(cI.x(), cI.y()));
+      double diag = oceanCount == n ? 0.05 : 1.0e-4;
+
+      double denomX = 0.0;
+      std::vector<std::pair<int, double>> eastTerms;
+      eastTerms.reserve(adj[i].size());
+      for (const auto& nb : adj[i])
+      {
+        const Vec dc = grid.Center(nb.cell) - cI;
+        const double dx = dc.dot(frame.east);
+        const Vec dir = dc - dc.dot(cI) * cI;
+        const double dNorm = dir.norm();
+        const double eComp = dNorm > 0.0 ? dir.dot(frame.east) / dNorm : 0.0;
+        if (eComp > 0.0 && dx > 0.0)
+        {
+          const double w = eComp * nb.width;
+          eastTerms.emplace_back(nb.cell, w);
+          denomX += w * dx;
+        }
+        const double diffCoeff = deltaS * nb.width / (solidAngle * nb.distance);
+        diag += diffCoeff;
+        if (waterDepth[nb.cell] > 0.0)
+          triplets.emplace_back(i, nb.cell, -diffCoeff);
+      }
+      if (denomX > 0.0)
+      {
+        for (const auto& et : eastTerms)
+        {
+          const double betaCoeff = cosLat * (et.second / denomX);
+          diag += betaCoeff;
+          if (waterDepth[et.first] > 0.0)
+            triplets.emplace_back(i, et.first, -betaCoeff);
+        }
+      }
+      triplets.emplace_back(i, i, diag);
+      rhs[i] = rhsScale * windCurl[i];
+    }
+
+    Eigen::SparseMatrix<double> mat(n, n);
+    mat.setFromTriplets(triplets.begin(), triplets.end());
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> solver;
+    solver.compute(mat);
+    if (solver.info() != Eigen::Success)
+      throw std::runtime_error("Stommel ocean streamfunction decomposition failed");
+    const Eigen::VectorXd sol = solver.solve(rhs);
+    if (solver.info() != Eigen::Success)
+      throw std::runtime_error("Stommel ocean streamfunction solve failed");
+
+    for (int i = 0; i < n; ++i)
+      if (waterDepth[i] > 0.0)
+        oceanPsi[i] = sol[i];
+
+    for (int i = 0; i < n; ++i)
+    {
+      if (waterDepth[i] <= 0.0)
+        continue;
+      const Vec cI = grid.Center(i);
+      const Math::TangentFrame frame = Math::LocalFrame(cI);
+      double xx = 0.0, xy = 0.0, yy = 0.0, bx = 0.0, by = 0.0;
+      for (const auto& nb : adj[i])
+      {
+        const Vec dc = (grid.Center(nb.cell) - cI) * radius;
+        const double dx = dc.dot(frame.east);
+        const double dy = dc.dot(frame.north);
+        const double dist2 = dx * dx + dy * dy;
+        if (!(dist2 > 0.0))
+          continue;
+        const double w = 1.0 / dist2;
+        const double dPsiM3S = (oceanPsi[nb.cell] - oceanPsi[i]) * 1.0e6;
+        xx += w * dx * dx;
+        xy += w * dx * dy;
+        yy += w * dy * dy;
+        bx += w * dx * dPsiM3S;
+        by += w * dy * dPsiM3S;
+      }
+      const double det = xx * yy - xy * xy;
+      if (det > 1e-24 * (xx + yy + 1.0))
+      {
+        const double gx = (yy * bx - xy * by) / det;
+        const double gy = (xx * by - xy * bx) / det;
+        Vec u = (-gy * frame.east + gx * frame.north) / kGyreDepthMeters;
+        const double spd = u.norm();
+        if (spd > 2.5)
+          u *= 2.5 / spd;
+        oceanCurrent[i] = u;
+      }
+    }
+  };
+
+  auto updateThermalField = [&](double seaLevel)
   {
     for (int i = 0; i < n; ++i)
     {
@@ -282,8 +495,113 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         elevRelSL[i] = -waterDepth[i];
       }
       const double sLat = std::sin(lat[i]);
-      tempC[i] = params.equatorTempC - params.poleTempDropC * sLat * sLat - params.lapseRateCM * std::max(0.0, elevRelSL[i]);
+      radTemp[i] = params.equatorTempC - params.poleTempDropC * sLat * sLat - params.lapseRateCM * std::max(0.0, elevRelSL[i]);
     }
+
+    solveOceanGyres();
+
+    if (params.oceanHeatTransport == 0.0 && params.atmosphereHeatTransport == 0.0 && params.subsidenceWarmingC == 0.0)
+    {
+      tempC = radTemp;
+      std::fill(tempAnomaly.begin(), tempAnomaly.end(), 0.0);
+      return;
+    }
+
+    std::vector<double> sst = radTemp;
+    if (params.oceanHeatTransport > 0.0)
+    {
+      std::vector<std::vector<AdvectLink>> oceanUpwind(n);
+      for (const auto& edge : grid.Edges())
+      {
+        if (waterDepth[edge.a] <= 0.0 || waterDepth[edge.b] <= 0.0)
+          continue;
+        const Vec cA = grid.Center(edge.a);
+        const Vec cB = grid.Center(edge.b);
+        const Vec mid = (cA + cB).normalized();
+        const Vec tVec = cB - cB.dot(mid) * mid;
+        if (tVec.isZero(0))
+          continue;
+        const Vec uMid = 0.5 * (oceanCurrent[edge.a] + oceanCurrent[edge.b]);
+        const double flux = uMid.dot(tVec.normalized()) * edge.width * radius;
+        if (flux > 0.0)
+          oceanUpwind[edge.b].push_back({ edge.a, flux });
+        else if (flux < 0.0)
+          oceanUpwind[edge.a].push_back({ edge.b, -flux });
+      }
+
+      constexpr double kRelaxOcean = 5.0e-8;
+      const double diffScaleOcean = 0.04 * radius * radius * kRelaxOcean * params.oceanHeatTransport;
+      std::vector<double> sstNext = sst;
+      for (int iter = 0; iter < params.climateIterations; ++iter)
+      {
+        for (int i = 0; i < n; ++i)
+        {
+          if (waterDepth[i] <= 0.0)
+            continue;
+          const double relaxW = kRelaxOcean * area[i];
+          double num = relaxW * radTemp[i];
+          double den = relaxW;
+          for (const auto& lk : oceanUpwind[i])
+          {
+            const double w = params.oceanHeatTransport * lk.inflowRate;
+            num += w * sst[lk.from];
+            den += w;
+          }
+          for (const auto& nb : adj[i])
+          {
+            if (waterDepth[nb.cell] <= 0.0)
+              continue;
+            const double w = diffScaleOcean * (nb.width / nb.distance);
+            num += w * sst[nb.cell];
+            den += w;
+          }
+          sstNext[i] = num / den;
+        }
+        sst.swap(sstNext);
+      }
+    }
+
+    constexpr double kRelaxAtm = 1.5e-6;
+    const double diffScaleAtm = 0.03 * radius * radius * kRelaxAtm * params.atmosphereHeatTransport;
+    tempC = radTemp;
+    std::vector<double> tempNext(n);
+    for (int iter = 0; iter < params.climateIterations; ++iter)
+    {
+      for (int i = 0; i < n; ++i)
+      {
+        const double subNorm = std::clamp(-verticalWind[i] / kOmegaScaleMS, 0.0, 1.0);
+        const double adiabatic = params.subsidenceWarmingC * subNorm;
+        const double baseTarget = (waterDepth[i] > 0.0 ? (0.25 * radTemp[i] + 0.75 * sst[i]) : radTemp[i]) + adiabatic;
+        const double relaxW = kRelaxAtm * area[i];
+        double num = relaxW * baseTarget;
+        double den = relaxW;
+        if (params.atmosphereHeatTransport > 0.0)
+        {
+          for (const auto& lk : upwind[i])
+          {
+            const double w = params.atmosphereHeatTransport * lk.inflowRate;
+            num += w * tempC[lk.from];
+            den += w;
+          }
+          for (const auto& nb : adj[i])
+          {
+            const double w = diffScaleAtm * (nb.width / nb.distance);
+            num += w * tempC[nb.cell];
+            den += w;
+          }
+        }
+        tempNext[i] = num / den;
+      }
+      tempC.swap(tempNext);
+    }
+
+    for (int i = 0; i < n; ++i)
+      tempAnomaly[i] = tempC[i] - radTemp[i];
+  };
+
+  auto evaluateClimate = [&](double seaLevel)
+  {
+    updateThermalField(seaLevel);
 
     std::vector<double> q(n), qNext(n);
     for (int i = 0; i < n; ++i)
@@ -299,18 +617,21 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
           double weightedQ = 0.0, weightedH = 0.0;
           for (const auto& link : upwind[i])
           {
-            weightedQ += link.weight * q[link.from];
-            weightedH += link.weight * std::max(0.0, elevRelSL[link.from]);
+            weightedQ += link.inflowRate * q[link.from];
+            weightedH += link.inflowRate * std::max(0.0, elevRelSL[link.from]);
           }
           qIn = weightedQ / upwindSum[i];
           hUp = weightedH / upwindSum[i];
         }
         const double qs = SaturationMoisture(tempC[i]);
+        const double sub = std::clamp(-verticalWind[i] / kOmegaScaleMS, 0.0, 1.0);
+        const double asc = std::clamp(verticalWind[i] / kOmegaScaleMS, 0.0, 1.0);
+        const double vertFactor = std::max(0.05, 1.0 - params.subsidenceDryness * sub + 0.35 * params.subsidenceDryness * asc);
         if (waterDepth[i] > 0.0)
         {
           const double recharged = 0.65 * qIn + 0.35 * (0.9 * qs);
           const double excess = std::max(0.0, recharged - qs);
-          precip[i] = params.basePrecipitationMYr * (0.45 * recharged + 0.55 * excess);
+          precip[i] = params.basePrecipitationMYr * (0.45 * recharged + 0.55 * excess) * vertFactor;
           qNext[i] = std::min(recharged, qs);
         }
         else
@@ -319,7 +640,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
           const double cond = std::max(0.0, qIn - qs) + params.orographicScale * 0.22 * liftKm * qIn;
           const double bg = 0.12 * qIn;
           const double loss = std::min(0.85 * qIn, cond + bg);
-          precip[i] = params.basePrecipitationMYr * (loss / 0.25);
+          precip[i] = params.basePrecipitationMYr * (loss / 0.25) * vertFactor;
           qNext[i] = std::max(0.0, qIn - loss);
         }
       }
@@ -369,21 +690,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     // Re-solve exact ocean volume after final ice volume is fixed so ocean + ice water-equiv is exact.
     const double finalIceEquiv = iceVolume * (params.iceDensityKgM3 / params.waterDensityKgM3);
     seaLevel = SolveSeaLevel(airElev, area, loadFactor, std::max(0.0, targetTotalWaterVolume - finalIceEquiv));
-    for (int i = 0; i < n; ++i)
-    {
-      if (airElev[i] >= seaLevel)
-      {
-        waterDepth[i] = 0.0;
-        elevRelSL[i] = airElev[i] - seaLevel;
-      }
-      else
-      {
-        waterDepth[i] = loadFactor * (seaLevel - airElev[i]);
-        elevRelSL[i] = -waterDepth[i];
-      }
-      const double sLat = std::sin(lat[i]);
-      tempC[i] = params.equatorTempC - params.poleTempDropC * sLat * sLat - params.lapseRateCM * std::max(0.0, elevRelSL[i]);
-    }
+    updateThermalField(seaLevel);
   }
   else
   {
@@ -512,8 +819,9 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   double landArea = 0.0, oceanArea = 0.0, landElevSum = 0.0, oceanDepthSum = 0.0, precipSum = 0.0;
   for (int i = 0; i < n; ++i)
   {
-    result.cells[i] = { airElev[i], elevRelSL[i], waterDepth[i], thermalSub[i], crustalAge[i], oceanFrac[i], tempC[i],
-                        precip[i],  ice[i],       filled[i],     lakeDepth[i],  downstream[i], drainage[i],  discharge[i] };
+    result.cells[i] = { airElev[i], elevRelSL[i],   waterDepth[i],  thermalSub[i], crustalAge[i],   oceanFrac[i], radTemp[i],
+                        tempC[i],   tempAnomaly[i], surfaceWind[i], upperWind[i],  verticalWind[i], oceanPsi[i],  oceanCurrent[i],
+                        precip[i],  ice[i],         filled[i],      lakeDepth[i],  downstream[i],   drainage[i],  discharge[i] };
     precipSum += area[i] * precip[i];
     if (waterDepth[i] > 0.0)
     {
