@@ -12,6 +12,9 @@ struct LandscapeParameters
   double streamPowerMyr = 0.15;           ///< Linear stream-power incision coefficient per Myr.
   double incisionCapMetersMyr = 120.0;    ///< Maximum vertical incision rate in meters per Myr.
   double upliftMetersMyr = 0.0;           ///< Differential bedrock datum uplift rate in meters per Myr.
+  double precipitationMetersYr = 1.0;     ///< Local mean annual precipitation modulating fluvial discharge (m / yr).
+  double seaLevelMeters = -1.0e9;         ///< Sea-level elevation datum; submarine subcells skip fluvial incision (m).
+  double glacierErosionMetersMyr = 0.0;   ///< Basal glacial sliding erosion scale in meters per Myr.
   Mixture erodibility{ 1.0, 0.55, 0.35 }; ///< Relative erodibility multipliers for (UCC, LCC, NMORB).
   void Validate() const;
 };

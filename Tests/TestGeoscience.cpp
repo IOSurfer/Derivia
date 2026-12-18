@@ -1,5 +1,7 @@
 #include "DeriviaCore/Geoscience/Chunks.hpp"
+#include "DeriviaCore/Geoscience/Geodynamics.hpp"
 #include "DeriviaCore/Geoscience/Landscape.hpp"
+#include "DeriviaCore/Geoscience/Surface.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -671,4 +673,196 @@ TEST_CASE("Differential lithology erosion exposes buried strata on uplifted loca
       if (st.layer.elements.size() > 0)
         finalCu += st.layer.elements[cuIdx];
   CHECK(std::abs(finalCu - initialCu) <= 1e-10 * initialCu);
+}
+
+TEST_CASE("Geomagnetic polarity reversals and stationary mantle plumes conserve mass")
+{
+  bool sawNormal = false, sawReversed = false;
+  for (int step = 0; step <= 40; ++step)
+  {
+    const double t = step * 0.5;
+    const int p = Geo::MagneticPolarity(t, 42);
+    REQUIRE((p == 1 || p == -1));
+    CHECK(Geo::MagneticPolarity(t, 42) == p);
+    sawNormal |= p == 1;
+    sawReversed |= p == -1;
+  }
+  CHECK(sawNormal);
+  CHECK(sawReversed);
+  CHECK_THROWS(Geo::MagneticPolarity(-1.0, 42));
+  CHECK_THROWS(Geo::MagneticPolarity(1.0, 42, 0.0));
+
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Geo::Evolution evo(scenario.parameters, scenario.elements);
+  const auto beforeInv = evo.Read().Inventory();
+  const auto beforeElems = evo.Read().Elements(scenario.elements);
+
+  std::vector<Geo::Operator> ops{ Geo::Tectonics(scenario.parameters.processes),
+                                  Geo::MantlePlumes({ .seed = 42, .count = 4, .radiusDegrees = 18.0, .meltRate = 0.2 }),
+                                  Geo::Magmatism(scenario.parameters.processes) };
+  bool sawMelting = false;
+  for (int k = 0; k < 4; ++k)
+    for (const auto& ev : evo.Advance(1.0, ops))
+      if (ev.process == Geo::Process::Melting)
+        sawMelting = true;
+  CHECK(sawMelting);
+  CHECK(evo.Read().Inventory().isApprox(beforeInv, 1e-10));
+  const auto afterElems = evo.Read().Elements(scenario.elements);
+  for (Eigen::Index j = 0; j < afterElems.size(); ++j)
+    CHECK(std::abs(afterElems[j] - beforeElems[j]) <= 1e-10 * std::max(1.0, beforeElems[j]));
+
+  Geo::PlumeParameters bad;
+  bad.count = -1;
+  CHECK_THROWS(Geo::MantlePlumes(bad));
+  bad = {};
+  bad.radiusDegrees = 0.0;
+  CHECK_THROWS(Geo::MantlePlumes(bad));
+}
+
+TEST_CASE("GDH1 subsidence, glacio-eustatic sea level and bimodal hypsometry match physical limits")
+{
+  CHECK(Geo::ThermalSubsidenceGDH1(0.0) == 0.0);
+  const double d20 = Geo::ThermalSubsidenceGDH1(20.0);
+  const double d100 = Geo::ThermalSubsidenceGDH1(100.0);
+  const double d500 = Geo::ThermalSubsidenceGDH1(500.0);
+  CHECK(d20 >= 1500.0);
+  CHECK(d20 <= 1950.0);
+  CHECK(d100 >= 2800.0);
+  CHECK(d100 <= 3160.0);
+  CHECK(std::abs(d500 - 3151.0) < 1.0);
+  CHECK(d20 < d100);
+  CHECK(d100 < d500);
+  CHECK_THROWS(Geo::ThermalSubsidenceGDH1(-1.0));
+
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int step = 0; step < 4; ++step)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  double totalArea = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+    totalArea += s.Grid().CellArea(i, radius);
+
+  const Geo::SurfaceParameters warmParams;
+  const auto warm = Geo::ComputeSurface(s.Grid(), s.Read(), radius, warmParams);
+  const double targetWater = warmParams.meanOceanDepthMeters * totalArea;
+  const double warmWaterEquiv = warm.oceanVolumeM3 + warm.iceVolumeM3 * (warmParams.iceDensityKgM3 / warmParams.waterDensityKgM3);
+  CHECK(std::abs(warmWaterEquiv - targetWater) <= 1e-9 * targetWater);
+  CHECK(warm.landFraction > 0.1);
+  CHECK(warm.landFraction < 0.9);
+  CHECK(warm.meanLandElevationMeters > 0.0);
+  CHECK(warm.meanOceanDepthMeters > 1000.0);
+  CHECK(warm.hypsometry.continentalModeMeters > 0.0);
+  CHECK(warm.hypsometry.oceanicModeMeters < -1500.0);
+  CHECK(warm.hypsometry.bimodalSeparationMeters > 2000.0);
+
+  auto coldParams = warmParams;
+  coldParams.equatorTempC = 10.0;
+  const auto cold = Geo::ComputeSurface(s.Grid(), s.Read(), radius, coldParams);
+  CHECK(cold.iceVolumeM3 > warm.iceVolumeM3);
+  CHECK(cold.seaLevelMeters < warm.seaLevelMeters);
+  const double coldWaterEquiv = cold.oceanVolumeM3 + cold.iceVolumeM3 * (coldParams.iceDensityKgM3 / coldParams.waterDensityKgM3);
+  CHECK(std::abs(coldWaterEquiv - targetWater) <= 1e-9 * targetWater);
+
+  auto wetParams = warmParams;
+  wetParams.meanOceanDepthMeters *= 1.5;
+  const auto wet = Geo::ComputeSurface(s.Grid(), s.Read(), radius, wetParams);
+  CHECK(wet.seaLevelMeters > warm.seaLevelMeters);
+  CHECK(wet.landFraction < warm.landFraction);
+
+  auto dryParams = warmParams;
+  dryParams.meanOceanDepthMeters = 0.0;
+  const auto dry = Geo::ComputeSurface(s.Grid(), s.Read(), radius, dryParams);
+  CHECK(dry.oceanVolumeM3 == 0.0);
+  CHECK(dry.iceVolumeM3 == 0.0);
+  CHECK(dry.landFraction == 1.0);
+}
+
+TEST_CASE("Priority-Flood hydrology is acyclic and climate couples into local landscapes")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int step = 0; step < 4; ++step)
+    s.Tick();
+  const double radius = scenario.parameters.radiusKm * 1000.0;
+  Geo::ChunkIndex index(s.Grid(), s.Read(), radius);
+  const auto surface = Geo::ComputeSurface(s.Grid(), index);
+
+  double expectedLandDischarge = 0.0, oceanInflow = 0.0;
+  double eqTemp = 0.0, eqArea = 0.0, poleTemp = 0.0, poleArea = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    const auto& cell = surface.cells[i];
+    const double a = s.Grid().CellArea(i, radius);
+    CHECK(cell.filledElevationMeters >= cell.elevationMeters - 1e-12);
+    CHECK(cell.lakeDepthMeters >= 0.0);
+
+    const double absZ = std::abs(s.Grid().Center(i).z());
+    if (absZ < 0.26)
+    {
+      eqTemp += a * cell.temperatureC;
+      eqArea += a;
+    }
+    else if (absZ > 0.86)
+    {
+      poleTemp += a * cell.temperatureC;
+      poleArea += a;
+    }
+
+    if (cell.waterDepthMeters > 0.0)
+    {
+      CHECK(cell.downstreamCell == -1);
+      oceanInflow += cell.dischargeM3S;
+    }
+    else
+    {
+      expectedLandDischarge += a * cell.precipitationMetersYr / 31557600.0;
+      int cur = i;
+      int hops = 0;
+      while (cur >= 0 && surface.cells[cur].waterDepthMeters == 0.0 && hops < s.Grid().Size())
+      {
+        cur = surface.cells[cur].downstreamCell;
+        ++hops;
+      }
+      REQUIRE(hops < s.Grid().Size());
+      REQUIRE(cur >= 0);
+      CHECK(surface.cells[cur].waterDepthMeters > 0.0);
+    }
+  }
+  CHECK(eqTemp / eqArea > poleTemp / poleArea);
+  CHECK(std::abs(oceanInflow - expectedLandDischarge) <= 1e-9 * std::max(1.0, expectedLandDischarge));
+
+  int landCell = 0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+    if (surface.cells[i].waterDepthMeters == 0.0 && index.Subdivide(i, 4).subcells.size() >= 6)
+    {
+      landCell = i;
+      break;
+    }
+  const auto chunk = index.Subdivide(landCell, 4);
+  Geo::LandscapeParameters base;
+  base.steps = 12;
+  base.upliftMetersMyr = 200.0;
+
+  auto arid = base;
+  arid.precipitationMetersYr = 0.15;
+  auto humid = base;
+  humid.precipitationMetersYr = 2.5;
+  const auto aridRes = Geo::EvolveLandscape(chunk, arid);
+  const auto humidRes = Geo::EvolveLandscape(chunk, humid);
+  CHECK(humidRes.totalTransportedKg > aridRes.totalTransportedKg);
+
+  auto submerged = humid;
+  submerged.diffusivityKm2Myr = 0.0;
+  submerged.seaLevelMeters = 1.0e6;
+  const auto submergedRes = Geo::EvolveLandscape(chunk, submerged);
+  CHECK(submergedRes.totalTransportedKg == 0.0);
+
+  auto glacial = humid;
+  glacial.glacierErosionMetersMyr = 80.0;
+  const auto glacialRes = Geo::EvolveLandscape(chunk, glacial);
+  CHECK(glacialRes.totalTransportedKg > humidRes.totalTransportedKg);
 }

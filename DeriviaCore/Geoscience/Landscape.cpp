@@ -161,6 +161,10 @@ void LandscapeParameters::Validate() const
   check(streamPowerMyr, 0.0, 1e3, "stream_power_myr");
   check(incisionCapMetersMyr, 0.0, 1e5, "incision_cap_m_myr");
   check(upliftMetersMyr, 0.0, 1e4, "uplift_m_myr");
+  check(precipitationMetersYr, 0.0, 100.0, "precipitation_m_yr");
+  if (!std::isfinite(seaLevelMeters))
+    throw std::invalid_argument("sea_level_m");
+  check(glacierErosionMetersMyr, 0.0, 1e4, "glacier_erosion_m_myr");
   if (!erodibility.allFinite() || erodibility.minCoeff() <= 0.0 || erodibility.maxCoeff() > 1e3)
     throw std::invalid_argument("erodibility");
 }
@@ -302,8 +306,9 @@ LocalLandscape EvolveLandscape(const LocalChunk& initial, const LandscapeParamet
     }
 
     ComputeDrainage(chunk, neighbors8, drainage, downstream, slopeDistance, order);
-    if (params.streamPowerMyr > 0.0 && params.incisionCapMetersMyr > 0.0)
+    if ((params.streamPowerMyr > 0.0 && params.incisionCapMetersMyr > 0.0 && params.precipitationMetersYr > 0.0) || params.glacierErosionMetersMyr > 0.0)
     {
+      const double precipScale = std::sqrt(params.precipitationMetersYr);
       for (int q : order)
       {
         const int sink = downstream[q];
@@ -313,9 +318,19 @@ LocalLandscape EvolveLandscape(const LocalChunk& initial, const LandscapeParamet
         if (!(props.erodibility > 0.0) || !(chunk.subcells[q].thicknessMeters > 0.0))
           continue;
         const double relief = chunk.subcells[q].surfaceMeters - chunk.subcells[sink].surfaceMeters;
-        const double kf = params.streamPowerMyr * props.erodibility;
-        double depth = -relief * std::expm1(-kf * params.dtMyr * std::sqrt(drainage[q]) / slopeDistance[q]);
-        depth = std::min({ depth, params.incisionCapMetersMyr * props.erodibility * params.dtMyr, 0.25 * relief, chunk.subcells[q].thicknessMeters });
+        double depth = 0.0;
+        if (chunk.subcells[q].surfaceMeters > params.seaLevelMeters && params.streamPowerMyr > 0.0 && params.incisionCapMetersMyr > 0.0 && params.precipitationMetersYr > 0.0)
+        {
+          const double kf = params.streamPowerMyr * props.erodibility * precipScale;
+          depth = -relief * std::expm1(-kf * params.dtMyr * std::sqrt(drainage[q]) / slopeDistance[q]);
+          depth = std::min({ depth, params.incisionCapMetersMyr * props.erodibility * params.dtMyr, 0.25 * relief, chunk.subcells[q].thicknessMeters });
+        }
+        if (chunk.subcells[q].surfaceMeters > params.seaLevelMeters && params.glacierErosionMetersMyr > 0.0)
+        {
+          const double slope = std::min(1.0, relief / slopeDistance[q]);
+          const double glacial = params.glacierErosionMetersMyr * props.erodibility * slope * params.dtMyr;
+          depth = std::min({ depth + glacial, 0.25 * relief, chunk.subcells[q].thicknessMeters });
+        }
         if (depth > 0.0)
           requests.push_back({ q, sink, depth * chunk.subcells[q].areaM2 * props.densityKgM3 });
       }
