@@ -80,7 +80,8 @@ Use the flat view and inspector for quantitative comparisons.
 | Crust thickness | Channel mass divided by density and initial area. Fixed palette from 0 to 48 km. Higher values retain the top color. |
 | Isostatic elevation | Water-loaded Airy + GDH1 bathymetry and land relief relative to solved sea level in meters (fixed-cell mode only). |
 | Precipitation | Mean annual rainfall from 3-cell wind moisture advection, subsidence modulation and orographic uplift in m/yr (fixed-cell mode only). |
-| Surface temperature | Coupled ocean–atmosphere air temperature including gyre heat transport and adiabatic subsidence warming in °C (fixed-cell mode only). |
+| Surface temperature | Coupled ocean–atmosphere air temperature including gyre heat transport and adiabatic subsidence warming in °C (fixed-cell mode; updates monthly in **1-Year Cycle**). |
+| Soil moisture &amp; humidity | Fractional soil moisture bucket driven by seasonal rainfall and evaporation (fixed-cell mode only). |
 | Thermal anomaly | Departure $T - T_{\text{rad}}$ from uncoupled radiative equilibrium on a symmetric blue–white–red scale in °C (fixed-cell mode only). |
 | Ocean currents | Barotropic Stommel ocean gyre speed in m/s over ocean cells (zero streamfunction on land; fixed-cell mode only). |
 | 3-cell vertical air | Area-balanced Hadley–Ferrel–Polar vertical velocity in mm/s (+ ascent, − subsidence; fixed-cell mode only). |
@@ -146,7 +147,8 @@ place and inspect net thickness change and drainage area. Selecting a stratum
 opens its **Origin** event chain.
 
 Open the **Eras** tab while remapped to fixed cells to inspect planetary/orbital
-state (obliquity, solar constant, tidal forcing, climate regime), spatial
+state (obliquity, solar constant, tidal forcing, climate regime), live
+**Heliocentric Planet Orbit** and **Lunar Tide** diagrams, spatial
 `ChunkStore` / `WorldDatabase` statistics when exported with `--store`, a polity
 &amp; color-coded diplomacy matrix, an inline 120-month equilibrium SVG time
 series (mean temperature vs. economic balance), and a filterable list of
@@ -155,6 +157,12 @@ biosphere, civilization, equilibrium and custom rule events (`All`, `Biosphere`,
 the map directly on the affected fixed cell. When `--eras` was passed to
 `DeriviaSim`, Atlas hydrates all multi-era fields directly from the C++ output;
 older snapshots fall back cleanly to deterministic client-side previews.
+
+Note on **1-Year Cycle**: while remapped at the final step, enable **1-Year
+Cycle** below the timeline and press **Play Year** or scrub **Jan–Dec** to
+animate monthly changes in atmospheric ITCZ &amp; vertical wind, ocean currents
+&amp; monsoon winds, temperature, soil moisture, river runoff, planetary
+heliocentric position, lunar phase &amp; tides, and harvest productivity.
 
 Open the **Terrain** tab while remapped to fixed cells to inspect the interactive
 3D hierarchical low-poly terrain mesh synthesized from coarse neighbor slopes

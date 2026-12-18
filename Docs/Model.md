@@ -947,7 +947,10 @@ flowchart LR
 5. **10-year equilibrium calibration**: `RunEquilibriumWindow` steps 120 months
    coupling seasonal solar radiation, oceanic vs. continental thermal inertia,
    soil moisture/runoff buckets, NPP harvests, and economic supply–demand balance,
-   reporting bounded year-9-to-year-10 drift (`maxYearToYearTempDriftC < 0.75 C`).
+   reporting bounded year-9-to-year-10 drift (`maxYearToYearTempDriftC < 0.75 C`),
+   and exports all 12 `SeasonalMonthFrame` states of year 10 (orbital angle,
+   lunar phase, tidal factor, ITCZ-shifted vertical air, monsoon wind/current
+   scaling, monthly temperature, precipitation, soil moisture, runoff, and harvest).
 
 ## 15. Bridge layer: specimens, data registry, chunk persistence and ECS
 
