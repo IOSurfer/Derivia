@@ -86,7 +86,23 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
     maxArtifactDensity = std::max(maxArtifactDensity, af.density);
   CHECK(maxArtifactDensity > 0.0);
   for (const auto& fac : civ.factions)
+  {
     CHECK(static_cast<int>(fac.era) <= static_cast<int>(Geo::TechEra::EarlyModern1930s));
+    CHECK(fac.exploredCount > 0);
+    CHECK_FALSE(fac.scaleId.empty());
+  }
+  CHECK(civ.agentExplored.size() == civ.factions.size());
+  CHECK(civ.wildnessIndex.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(civ.civilizationIndex.size() == static_cast<size_t>(s.Grid().Size()));
+  for (size_t i = 0; i < civ.wildnessIndex.size(); ++i)
+  {
+    CHECK(civ.wildnessIndex[i] >= 0.0);
+    CHECK(civ.wildnessIndex[i] <= 1.0);
+    CHECK(std::abs(civ.wildnessIndex[i] + civ.civilizationIndex[i] - 1.0) <= 1.0e-9);
+  }
+  CHECK_FALSE(civ.discoveries.empty());
+  CHECK(civ.history.size() == 12);
+  CHECK(civ.history.back().stepIndex == 31);
 
   const auto eq = Geo::RunEquilibriumWindow(s.Grid(), surface, bio, civ, bio.finalOrbit, radius, 120);
   CHECK(eq.monthsSimulated == 120);
@@ -102,6 +118,15 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
   CHECK(eq.finalYear[0].orbitalRadiusAU > 0.5);
   CHECK(eq.finalYear[0].tidalFactor >= 0.7);
   CHECK(eq.finalYear[0].verticalWindMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].windEastMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].windNorthMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].oceanEastMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].oceanNorthMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].meanLandSoilMoisture > 0.0);
+  double seasonalWindShift = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+    seasonalWindShift += std::abs(eq.finalYear[0].windNorthMS[i] - eq.finalYear[6].windNorthMS[i]);
+  CHECK(seasonalWindShift > 0.0);
 
   double landRange = 0.0, oceanRange = 0.0;
   int landCount = 0, oceanCount = 0;

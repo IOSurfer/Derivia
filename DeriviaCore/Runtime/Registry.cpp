@@ -161,9 +161,37 @@ Geo::ArchetypeRule ParseArchetypeRule(const Json& entry)
   a.growthBonus = entry.value("growth_bonus", 1.0);
   a.tradeBonus = entry.value("trade_bonus", 1.0);
   a.miningBonus = entry.value("mining_bonus", 1.0);
+  if (entry.contains("traits") && entry.at("traits").is_object())
+  {
+    const auto& tr = entry.at("traits");
+    a.traits.expansionism = tr.value("expansionism", a.traits.expansionism);
+    a.traits.mercantilism = tr.value("mercantilism", a.traits.mercantilism);
+    a.traits.militarism = tr.value("militarism", a.traits.militarism);
+    a.traits.scientificCuriosity = tr.value("scientific_curiosity", a.traits.scientificCuriosity);
+    a.traits.maritimeAffinity = tr.value("maritime_affinity", a.traits.maritimeAffinity);
+    a.traits.agrarianFocus = tr.value("agrarian_focus", a.traits.agrarianFocus);
+  }
   if (entry.contains("when"))
     a.when = ParseCondition(entry.at("when"));
   return a;
+}
+
+Geo::TechNodeSpec ParseTechNodeJson(const Json& entry)
+{
+  Geo::TechNodeSpec node;
+  node.id = entry.at("id").get<std::string>();
+  node.name = entry.value("name", node.id);
+  node.unlocksEra = Geo::ParseTechEraKey(entry.value("unlocks_era", std::string("Neolithic")));
+  if (entry.contains("requires") && entry.at("requires").is_array())
+    for (const auto& req : entry.at("requires"))
+      node.prerequisites.push_back(req.get<std::string>());
+  node.minPopulation = entry.value("min_population", 0.0);
+  node.minCulture = entry.value("min_culture", 0.0);
+  node.requiredTag = entry.value("required_tag", std::string());
+  node.expansionBonus = entry.value("expansion_bonus", 1.0);
+  node.maritimeRangeRad = entry.value("maritime_range_rad", 0.0);
+  node.economyBonus = entry.value("economy_bonus", 1.0);
+  return node;
 }
 
 void ApplyHabitabilityJson(const Json& h, Geo::HabitabilityParams& out)
@@ -322,6 +350,12 @@ Geo::CivilizationCatalog ParseCivilizationCatalog(std::string_view jsonText)
     for (const auto& entry : j.at("archetypes"))
       cat.archetypes.push_back(ParseArchetypeRule(entry));
   }
+  if (j.contains("tech_tree") && j.at("tech_tree").is_array())
+  {
+    cat.techTree.clear();
+    for (const auto& entry : j.at("tech_tree"))
+      cat.techTree.push_back(ParseTechNodeJson(entry));
+  }
   if (j.contains("tech_progression"))
     cat.techProgression = ParseStateMachine(j.at("tech_progression"));
   if (j.contains("diplomacy_machine"))
@@ -472,6 +506,9 @@ void DataRegistry::MergeCivilizationOverride(std::string_view civilizationOverri
   if (patch.contains("archetypes") && patch.at("archetypes").is_array())
     for (const auto& entry : patch.at("archetypes"))
       UpsertRuleById(updated.archetypes, ParseArchetypeRule(entry));
+  if (patch.contains("tech_tree") && patch.at("tech_tree").is_array())
+    for (const auto& entry : patch.at("tech_tree"))
+      UpsertRuleById(updated.techTree, ParseTechNodeJson(entry));
   if (patch.contains("tech_progression"))
     updated.techProgression = ParseStateMachine(patch.at("tech_progression"));
   if (patch.contains("diplomacy_machine"))

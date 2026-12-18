@@ -32,6 +32,16 @@ enum class TechEra
   EarlyModern1930s = 5
 };
 
+/// Centralized polity scale ascending with territory, population, infrastructure and technology.
+enum class PolityScale
+{
+  Tribe = 0,
+  Settlement = 1,
+  CityState = 2,
+  Kingdom = 3,
+  Empire = 4
+};
+
 enum class DiplomacyRelation
 {
   Unmet,
@@ -53,6 +63,32 @@ enum class CivEventType
   ClimateFamine
 };
 
+/// Behavioral propensity weights differentiating multi-agent civilization decision-making.
+struct CivTraits
+{
+  double expansionism = 1.0;
+  double mercantilism = 1.0;
+  double militarism = 1.0;
+  double scientificCuriosity = 1.0;
+  double maritimeAffinity = 1.0;
+  double agrarianFocus = 1.0;
+};
+
+/// Node in the data-driven civilization technology discovery DAG.
+struct TechNodeSpec
+{
+  std::string id;
+  std::string name;
+  TechEra unlocksEra = TechEra::Neolithic;
+  std::vector<std::string> prerequisites;
+  double minPopulation = 0.0;
+  double minCulture = 0.0;
+  std::string requiredTag; ///< Optional environmental/agent tag e.g. "coastal" or "high_mineral".
+  double expansionBonus = 1.0;
+  double maritimeRangeRad = 0.0;
+  double economyBonus = 1.0;
+};
+
 /// Declarative rule selecting and parameterizing a civilization archetype from regional conditions.
 struct ArchetypeRule
 {
@@ -64,6 +100,7 @@ struct ArchetypeRule
   double growthBonus = 1.0;
   double tradeBonus = 1.0;
   double miningBonus = 1.0;
+  CivTraits traits;
 };
 
 /// Environmental habitability thresholds for regional settlement scoring.
@@ -75,33 +112,34 @@ struct HabitabilityParams
   double tempSigmaC = 11.0;
   double optimalPrecipMYr = 0.85;
   double riverBonusCap = 0.35;
-  double minFoundingHabitability = 0.25;
+  double minFoundingHabitability = 0.22;
   void Validate() const;
 };
 
 /// Geographic expansion limits and dynamic shrinking time-step bounds.
 struct ExpansionParams
 {
-  int targetFactions = 5;
-  double minCapitalDot = 0.65;
-  double maxGlobalSettledFraction = 0.72;
-  double minExpansionHabitability = 0.30;
-  double expansionProbScale = 0.42;
+  int targetFactions = 6;
+  double minCapitalDot = 0.55;
+  double maxGlobalSettledFraction = 0.68;
+  double minExpansionHabitability = 0.20;
+  double expansionProbScale = 0.68;
   double stepStartYears = 200.0;
   double stepEndYears = 2.0;
   void Validate() const;
 };
 
-/// Data-driven catalog governing habitability, archetypes, tech progression and diplomacy state machines.
+/// Data-driven catalog governing habitability, archetypes, tech tree DAG and diplomacy state machines.
 struct CivilizationCatalog
 {
   HabitabilityParams habitability;
   ExpansionParams expansion;
   std::vector<ArchetypeRule> archetypes;
+  std::vector<TechNodeSpec> techTree;
   StateMachineSpec techProgression;
   StateMachineSpec diplomacyMachine;
 
-  /// Validate sub-configs, unique archetype rules and both state machines.
+  /// Validate sub-configs, unique archetype rules, acyclic tech tree and both state machines.
   void Validate() const;
 
   /// Match the highest-priority ArchetypeRule satisfying ctx, or nullptr if none match.
@@ -114,6 +152,8 @@ struct CivilizationCatalog
 /// Parse/serialize helpers for canonical string keys used in JSON catalogs and state machines.
 TechEra ParseTechEraKey(std::string_view key);
 std::string_view TechEraKey(TechEra era);
+PolityScale ParsePolityScaleKey(std::string_view key);
+std::string_view PolityScaleKey(PolityScale scale);
 DiplomacyRelation ParseDiplomacyKey(std::string_view key);
 std::string_view DiplomacyKey(DiplomacyRelation rel);
 CivArchetype ParseArchetypeKey(std::string_view key);
@@ -157,6 +197,37 @@ struct FactionState
   double cultureScore = 0.0;
   std::string archetypeId;
   std::string eraId = "Neolithic";
+  PolityScale scale = PolityScale::Tribe;
+  std::string scaleId = "Tribe";
+  CivTraits traits{};
+  double controlRadiusRad = 0.25;
+  double maritimeRangeRad = 0.0;
+  int exploredCount = 0;
+  std::vector<std::string> discoveredTechs;
+};
+
+/// Geographic or technological milestone recorded by a polity agent during exploration and advancement.
+struct NaturalDiscovery
+{
+  double year = 0.0;
+  int factionId = 0;
+  int cell = 0;
+  std::string category;
+  std::string summary;
+};
+
+/// Historical snapshot of territorial ownership and polity hierarchy for Atlas timeline playback.
+struct CivHistoryFrame
+{
+  double year = 0.0;
+  int stepIndex = 0;
+  double settledLandFraction = 0.0;
+  std::vector<int> ownerFaction;
+  std::vector<std::string> factionScales;
+  std::vector<std::string> factionEras;
+  std::vector<double> factionPopulations;
+  int settlementCount = 0;
+  int roadCount = 0;
 };
 
 /// Precomputed artifact distribution and preservation map (deferred binding to concrete inventory items).
@@ -206,6 +277,12 @@ struct CivState
   const EventCatalog* eventCatalog = nullptr;
   std::unordered_map<std::string, int> ruleCooldowns;
   std::vector<FiredEvent> customEvents;
+
+  std::vector<std::vector<std::uint8_t>> agentExplored; ///< Per-agent Fog of War visibility mask [faction][cell].
+  std::vector<double> wildnessIndex;                    ///< Cell wildness score in [0, 1] (1 = untamed wilderness).
+  std::vector<double> civilizationIndex;                ///< Cell civilization development index in [0, 1] (1 - wildnessIndex).
+  std::vector<NaturalDiscovery> discoveries;
+  std::vector<CivHistoryFrame> history;
 };
 
 using CivilizationOperator = std::function<void(CivState&, double dtYears)>;
@@ -228,7 +305,7 @@ CivilizationOperator DiplomacyWarfareOperator();
 /// Built-in operator accumulating precomputed artifact density, cultural depth and preservation probability.
 CivilizationOperator ArtifactPrecomputeOperator();
 
-/// Construct the decoupled default civilization DAG: expansion_migration -> tech_culture_economy -> {diplomacy_warfare, artifact_precompute}.
+/// Construct the decoupled default multi-agent civilization DAG.
 MechanismGraph<CivState> DefaultCivilizationPipeline();
 
 /// Run civilization evolution using a caller-supplied MechanismGraph<CivState>, CivilizationCatalog and EventCatalog.

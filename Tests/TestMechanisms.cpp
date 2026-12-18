@@ -5,6 +5,7 @@
 #include "DeriviaCore/Geoscience/Terrain.hpp"
 #include "DeriviaCore/Runtime/Persistence.hpp"
 #include "DeriviaCore/Runtime/Registry.hpp"
+#include "DeriviaCore/Runtime/Session.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
@@ -158,6 +159,8 @@ TEST_CASE("DataRegistry loads era catalogs and drives extensible Biosphere, Civi
   CHECK(reg.biomeCatalog.biomes.size() == 12);
   CHECK(reg.ecology.regimeMachine.states.size() == 3);
   CHECK(reg.civilization.archetypes.size() == 5);
+  CHECK(reg.civilization.techTree.size() >= 8);
+  CHECK(reg.civilization.archetypes.front().traits.scientificCuriosity > 0.0);
   CHECK(reg.civilization.techProgression.states.size() == 6);
   CHECK(reg.civilization.diplomacyMachine.states.size() == 5);
 
@@ -191,6 +194,8 @@ TEST_CASE("DataRegistry loads era catalogs and drives extensible Biosphere, Civi
                               1.0,
                               1.4 });
   CHECK(reg.civilization.archetypes.size() == 6);
+  const auto civInitPipe = Geo::DefaultCivilizationPipeline();
+  REQUIRE_FALSE(civInitPipe.Nodes().empty());
 
   // Build world + coarse surface.
   reg.baseScenario.parameters.level = 2;
@@ -375,4 +380,50 @@ TEST_CASE("Data-driven PlanetProfile, custom EventCatalog rules and WorldDatabas
     CHECK(got.subcells.size() == 4);
   }
   std::filesystem::remove_all(dbDir);
+}
+
+TEST_CASE("Goldschmidt partitioning preset differentiates elemental distributions across crust parcels")
+{
+  const auto merged = Runtime::Configure(LoadDataFile("example.json"), LoadDataFile("geochemistry.json"));
+  auto scenario = Runtime::Parse(merged, LoadDataFile("compositions.json"), LoadDataFile("igrf14-2025.json"));
+  scenario.parameters.level = 2;
+  Runtime::Session s(scenario);
+  for (int k = 0; k < 6; ++k)
+    s.Tick();
+
+  const int n = s.Grid().Size();
+  std::vector<double> cuShare(static_cast<size_t>(n), 0.0);
+  std::vector<double> laShare(static_cast<size_t>(n), 0.0);
+  std::vector<double> niShare(static_cast<size_t>(n), 0.0);
+  for (int i = 0; i < n; ++i)
+  {
+    double tot = 0.0, cuKg = 0.0, laKg = 0.0, niKg = 0.0;
+    for (const auto& l : s.Read().parcels[static_cast<size_t>(i)].layers)
+    {
+      tot += l.kg.sum();
+      cuKg += s.Mass(l, "Cu");
+      laKg += s.Mass(l, "La");
+      niKg += s.Mass(l, "Ni");
+    }
+    if (tot > 0.0)
+    {
+      cuShare[static_cast<size_t>(i)] = cuKg / tot;
+      laShare[static_cast<size_t>(i)] = laKg / tot;
+      niShare[static_cast<size_t>(i)] = niKg / tot;
+    }
+  }
+  double maxRatioSpread = 0.0;
+  double minRatio = 1.0e9, maxRatio = 0.0;
+  for (int i = 0; i < n; ++i)
+  {
+    if (niShare[static_cast<size_t>(i)] > 0.0)
+    {
+      const double r = laShare[static_cast<size_t>(i)] / niShare[static_cast<size_t>(i)];
+      minRatio = std::min(minRatio, r);
+      maxRatio = std::max(maxRatio, r);
+    }
+    maxRatioSpread = std::max(maxRatioSpread, std::abs(cuShare[static_cast<size_t>(i)] - laShare[static_cast<size_t>(i)]));
+  }
+  CHECK(maxRatio > minRatio * 1.05);
+  CHECK(maxRatioSpread > 0.0);
 }

@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <numbers>
+#include <numeric>
 
 namespace
 {
@@ -133,6 +134,8 @@ int main(int argc, char** argv)
     using namespace Derivia;
     using namespace Derivia::Runtime;
     auto input = Configure(Load(config), overridePath.empty() ? "{}" : Load(overridePath));
+    if (exportEras && overridePath.empty() && fs::exists(fs::path(data) / "geochemistry.json"))
+      input = Configure(input, Load(fs::path(data) / "geochemistry.json"));
     spdlog::sink_ptr sink;
     if (!logPath.empty())
     {
@@ -293,10 +296,13 @@ int main(int argc, char** argv)
                                    { "name", f.name },
                                    { "archetype_id", f.archetypeId },
                                    { "era_id", f.eraId },
+                                   { "scale_id", f.scaleId },
                                    { "capital_cell", f.capitalCell },
                                    { "population", f.totalPopulation },
                                    { "treasury", f.treasury },
-                                   { "culture", f.cultureScore } });
+                                   { "culture", f.cultureScore },
+                                   { "explored_count", f.exploredCount },
+                                   { "discovered_techs", f.discoveredTechs } });
         }
         Json dipJson = Json::array();
         for (const auto& row : civ.diplomacy)
@@ -332,11 +338,36 @@ int main(int argc, char** argv)
         Json civEvents = Json::array();
         for (const auto& ev : civ.events)
           civEvents.push_back({ { "year", ev.year }, { "faction_id", ev.factionId }, { "cell", ev.cell }, { "type", CivEventName(ev.type) }, { "summary", ev.summary } });
-        erasJson["civilization"] = { { "elapsed_years", civ.elapsedYears },   { "settled_land_fraction", civ.settledLandFraction },
-                                     { "factions", std::move(factionsJson) }, { "diplomacy", std::move(dipJson) },
-                                     { "owner_faction", civ.ownerFaction },   { "settlements", std::move(settlesJson) },
-                                     { "roads", std::move(roadsJson) },       { "artifact_field", std::move(artifactsJson) },
-                                     { "events", std::move(civEvents) },      { "custom_events", FiredEventsJson(civ.customEvents) } };
+        Json civDiscoveries = Json::array();
+        for (const auto& d : civ.discoveries)
+          civDiscoveries.push_back({ { "year", d.year }, { "faction_id", d.factionId }, { "cell", d.cell }, { "category", d.category }, { "summary", d.summary } });
+        Json civHistory = Json::array();
+        for (const auto& h : civ.history)
+        {
+          civHistory.push_back({ { "year", h.year },
+                                 { "step_index", h.stepIndex },
+                                 { "settled_land_fraction", h.settledLandFraction },
+                                 { "owner_faction", h.ownerFaction },
+                                 { "faction_scales", h.factionScales },
+                                 { "faction_eras", h.factionEras },
+                                 { "faction_populations", h.factionPopulations },
+                                 { "settlement_count", h.settlementCount },
+                                 { "road_count", h.roadCount } });
+        }
+        erasJson["civilization"] = { { "elapsed_years", civ.elapsedYears },
+                                     { "settled_land_fraction", civ.settledLandFraction },
+                                     { "factions", std::move(factionsJson) },
+                                     { "diplomacy", std::move(dipJson) },
+                                     { "owner_faction", civ.ownerFaction },
+                                     { "wildness_index", civ.wildnessIndex },
+                                     { "civilization_index", civ.civilizationIndex },
+                                     { "settlements", std::move(settlesJson) },
+                                     { "roads", std::move(roadsJson) },
+                                     { "artifact_field", std::move(artifactsJson) },
+                                     { "events", std::move(civEvents) },
+                                     { "discoveries", std::move(civDiscoveries) },
+                                     { "history", std::move(civHistory) },
+                                     { "custom_events", FiredEventsJson(civ.customEvents) } };
 
         Json eqMonthly = Json::array();
         for (const auto& m : eq.monthly)
@@ -345,6 +376,7 @@ int main(int argc, char** argv)
                                 { "mean_temp_c", m.meanTempC },
                                 { "mean_precip_m_yr", m.meanPrecipMYr },
                                 { "mean_soil_moisture", m.meanSoilMoisture },
+                                { "mean_land_soil_moisture", m.meanLandSoilMoisture },
                                 { "global_npp", m.globalNpp },
                                 { "economic_balance", m.economicBalance },
                                 { "temp_drift_c", m.temperatureDriftC } });
@@ -373,6 +405,7 @@ int main(int argc, char** argv)
                                     { "mean_temp_c", mf.meanTempC },
                                     { "mean_precip_m_yr", mf.meanPrecipMYr },
                                     { "mean_soil_moisture", mf.meanSoilMoisture },
+                                    { "mean_land_soil_moisture", mf.meanLandSoilMoisture },
                                     { "global_runoff_m3_s", mf.globalRunoffM3S },
                                     { "global_npp", mf.globalNpp },
                                     { "economic_balance", mf.economicBalance },
@@ -383,6 +416,10 @@ int main(int argc, char** argv)
                                     { "vertical_wind_m_s", roundScaled(mf.verticalWindMS, 10000.0) },
                                     { "wind_scale", roundScaled(mf.windScale, 100.0) },
                                     { "ocean_current_scale", roundScaled(mf.oceanCurrentScale, 100.0) },
+                                    { "wind_east_m_s", roundScaled(mf.windEastMS, 100.0) },
+                                    { "wind_north_m_s", roundScaled(mf.windNorthMS, 100.0) },
+                                    { "ocean_east_m_s", roundScaled(mf.oceanEastMS, 100.0) },
+                                    { "ocean_north_m_s", roundScaled(mf.oceanNorthMS, 100.0) },
                                     { "harvest", roundScaled(mf.harvest, 1000.0) } });
         }
         erasJson["equilibrium"] = { { "months_simulated", eq.monthsSimulated },
@@ -402,8 +439,33 @@ int main(int argc, char** argv)
         const int nCells = run.Grid().Size();
         const int limit = chunkLimit == 0 ? nCells : std::min(nCells, chunkLimit);
         const std::uint64_t epochId = static_cast<std::uint64_t>(std::llround(run.Read().timeMyr * 1000.0));
-        for (int c = 0; c < limit; ++c)
+        std::vector<int> cellOrder(static_cast<size_t>(nCells));
+        std::iota(cellOrder.begin(), cellOrder.end(), 0);
+        auto cellPriority = [&](int c)
         {
+          double p = 0.0;
+          const bool isLand = surface.cells[static_cast<size_t>(c)].elevationMeters >= 0.0;
+          if (isLand)
+            p += 2.0;
+          if (exportEras)
+          {
+            if (static_cast<size_t>(c) < civ.ownerFaction.size() && civ.ownerFaction[static_cast<size_t>(c)] >= 0)
+              p += 10.0;
+            if (static_cast<size_t>(c) < civ.habitability.size())
+              p += civ.habitability[static_cast<size_t>(c)];
+            if (static_cast<size_t>(c) < civ.mineralRichness.size())
+              p += civ.mineralRichness[static_cast<size_t>(c)];
+          }
+          else if (isLand)
+          {
+            p += std::clamp(surface.cells[static_cast<size_t>(c)].dischargeM3S / 5000.0, 0.0, 1.0);
+          }
+          return p;
+        };
+        std::stable_sort(cellOrder.begin(), cellOrder.end(), [&](int a, int b) { return cellPriority(a) > cellPriority(b); });
+        for (int idx = 0; idx < limit; ++idx)
+        {
+          const int c = cellOrder[static_cast<size_t>(idx)];
           const auto local = chunks.Subdivide(c, chunkResolution);
           std::string biomeId;
           if (exportEras && static_cast<size_t>(c) < bio.cells.size())
