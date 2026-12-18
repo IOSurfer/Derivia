@@ -40,6 +40,10 @@ try {
     );
     await page.click('[data-field="elevation"]');
     await page.click('[data-field="precipitation"]');
+    await page.click('[data-field="temp_anomaly"]');
+    await page.click('[data-field="ocean_current"]');
+    await page.click('[data-field="vertical_wind"]');
+    await page.check("#vectors");
     await page.click('[data-field="thickness"]');
     assert.match(await page.innerText("#panel"), /Parcel #/);
     await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });

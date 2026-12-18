@@ -1,6 +1,7 @@
 import {
   Run,
   evolveLocalLandscape,
+  sampleDrillCore,
   stacks,
   coordinates,
   sum,
@@ -27,6 +28,15 @@ const input = (id: string) => $<HTMLInputElement>(id);
 const button = (id: string) => $<HTMLButtonElement>(id);
 const set = (id: string, text: string) => ($(id).textContent = text);
 const number = (n: number) => n.toLocaleString("en-US");
+const surfaceFields = [
+  "elevation",
+  "precipitation",
+  "temperature",
+  "temp_anomaly",
+  "ocean_current",
+  "vertical_wind",
+  "discharge",
+];
 const coord = (p: Parcel) => {
   const [lon, lat] = coordinates(p.normal);
   return (
@@ -166,6 +176,18 @@ function inspect() {
           " °C · " +
           pretty(cellSurf.precipitationMetersYr) +
           " m/yr",
+        "Thermal anomaly":
+          (cellSurf.temperatureAnomalyC >= 0 ? "+" : "") +
+          pretty(cellSurf.temperatureAnomalyC) +
+          " °C",
+        "Ocean current":
+          cellSurf.waterDepthMeters > 0
+            ? pretty(Math.hypot(...cellSurf.oceanCurrentMS)) +
+              " m/s · Ψ " +
+              pretty(cellSurf.oceanStreamfunction) +
+              " Sv"
+            : "Land (Ψ = 0)",
+        "Vertical air": pretty(cellSurf.verticalWindMS * 1000) + " mm/s",
       }),
     );
   }
@@ -448,10 +470,16 @@ function inspect() {
             },
       );
     const list = active.strata.slice().reverse();
+    const core = sampleDrillCore(
+      active,
+      fixed ? run.surface().cells[id].temperatureC : 15,
+      run,
+    );
     let cards = "";
     list.forEach((st, idx) => {
       const event = run.byId.get(st.layer.origin);
       const c = composition(run, [st.layer], o.element);
+      const cv = core[idx];
       const tags = [
         idx === 0 ? "Outcrop" : "",
         st.layer.elements_kg ? "Differentiated" : "",
@@ -477,6 +505,17 @@ function inspect() {
         st.plate +
         ")" +
         (tags ? " · " + tags : "") +
+        "</small><small>" +
+        (cv
+          ? cv.lithology +
+            " · " +
+            cv.facies +
+            " (" +
+            pretty(cv.temperatureC) +
+            " °C, " +
+            pretty(cv.pressureGPa) +
+            " GPa)"
+          : "") +
         "</small><small>" +
         pretty(c.total) +
         " kg · " +
@@ -553,12 +592,7 @@ function paint() {
   map.request();
   for (const b of $("fields").querySelectorAll("button")) {
     const fieldName = b.dataset.field!;
-    const surfaceOnly = [
-      "elevation",
-      "precipitation",
-      "temperature",
-      "discharge",
-    ].includes(fieldName);
+    const surfaceOnly = surfaceFields.includes(fieldName);
     b.setAttribute("aria-pressed", String(fieldName === o.field));
     b.disabled =
       (fieldName === "magnetic" && step !== end) ||
@@ -620,11 +654,40 @@ function at(i: number, reuse = false) {
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
     o.field = "thickness";
-  if (
-    !fixed &&
-    ["elevation", "precipitation", "temperature", "discharge"].includes(o.field)
-  )
-    o.field = "thickness";
+  if (!fixed && surfaceFields.includes(o.field)) o.field = "thickness";
+  input("vectors").disabled = !fixed;
+  if (!fixed) {
+    input("vectors").checked = map.showVectors = false;
+    map.vectors = undefined;
+  } else if (run.data.mesh) {
+    const surf = run.surface();
+    map.vectors = surf.cells.map((cell, cellIdx) => {
+      const isOcean = cell.waterDepthMeters > 0;
+      const v = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
+      const spd = Math.hypot(...v);
+      const center = run.data.mesh!.centers[cellIdx];
+      const arc =
+        spd > 0 ? 0.048 * Math.min(1.5, spd / (isOcean ? 0.35 : 10)) : 0;
+      const tipRaw =
+        spd > 0
+          ? ([
+              center[0] + (arc * v[0]) / spd,
+              center[1] + (arc * v[1]) / spd,
+              center[2] + (arc * v[2]) / spd,
+            ] as [number, number, number])
+          : center;
+      const norm = Math.hypot(...tipRaw) || 1;
+      return {
+        site: coordinates(center),
+        tip: coordinates([
+          tipRaw[0] / norm,
+          tipRaw[1] / norm,
+          tipRaw[2] / norm,
+        ]),
+        isOcean,
+      };
+    });
+  }
   if (fixed && tab === "events") tab = "strata";
   if (!fixed && tab === "local") tab = "strata";
   frame = fixed ? run.fixedFrame() : run.frame(step);
@@ -684,6 +747,9 @@ function load(data: unknown) {
     : undefined;
   input("reference").disabled = !geometry;
   input("reference").checked = map.showReference = false;
+  input("vectors").disabled = !geometry?.overlaps;
+  input("vectors").checked = map.showVectors = false;
+  map.vectors = undefined;
   document.querySelector(".badge")!.textContent = geometry
     ? "ICO L" + run.data.configuration.mesh_level
     : "V2";
@@ -792,6 +858,10 @@ $("edges").onchange = () => {
   map.edges = input("edges").checked;
   map.request();
 };
+$("vectors").onchange = () => {
+  map.showVectors = input("vectors").checked;
+  map.request();
+};
 $("globe").onclick = () => view(false);
 $("flat").onclick = () => view(true);
 $("plus").onclick = () => map.magnify(1.3);
@@ -865,6 +935,22 @@ $("details").onclick = () => {
       (e) => Math.abs(e.initial_kg - e.final_kg) / Math.max(e.initial_kg, 1),
     ),
   );
+  const surfStats = run.data.mesh?.overlaps
+    ? (() => {
+        const s = run.surface();
+        return (
+          "<h3>Planetary surface</h3>" +
+          stats({
+            "Sea level": pretty(s.seaLevelMeters) + " m",
+            "Land fraction": pretty(s.landFraction * 100) + "%",
+            "Bimodal sep.": pretty(s.bimodalSeparationMeters) + " m",
+            "Mean precip": pretty(s.meanPrecipitationMetersYr) + " m/yr",
+            "Ocean volume": pretty(s.oceanVolumeM3) + " m³",
+            "Land ice volume": pretty(s.iceVolumeM3) + " m³",
+          })
+        );
+      })()
+    : "";
   $("diagnostics").innerHTML =
     stats({
       Events: number(run.data.events.length),
@@ -874,6 +960,7 @@ $("details").onclick = () => {
       ),
       "Reported drift": pretty(residual),
     }) +
+    surfStats +
     "<h3>" +
     symbol +
     " · Global ledger</h3>" +

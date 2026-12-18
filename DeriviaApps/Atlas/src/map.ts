@@ -22,6 +22,12 @@ export class AtlasMap {
   flat = false;
   grid = true;
   edges = false;
+  showVectors = false;
+  vectors?: {
+    site: [number, number];
+    tip: [number, number];
+    isOcean: boolean;
+  }[];
   reference?: GeoJSON.MultiLineString;
   showReference = false;
   private radius = 0;
@@ -189,6 +195,40 @@ export class AtlasMap {
       ctx.strokeStyle = "#d0edf744";
       ctx.lineWidth = 0.7;
       ctx.stroke();
+    }
+    if (this.showVectors && this.vectors?.length) {
+      ctx.lineWidth = 1.15;
+      for (const vec of this.vectors) {
+        if (
+          !this.flat &&
+          geoDistance(vec.site, [this.lon, this.lat]) >= Math.PI / 2 - 0.05
+        )
+          continue;
+        const p0 = project(vec.site),
+          p1 = project(vec.tip);
+        if (!p0 || !p1) continue;
+        const dx = p1[0] - p0[0],
+          dy = p1[1] - p0[1];
+        const len = Math.hypot(dx, dy);
+        if (!(len > 2) || (this.flat && len > w * 0.25)) continue;
+        const ang = Math.atan2(dy, dx);
+        const head = Math.min(4.5, 0.36 * len);
+        ctx.strokeStyle = vec.isOcean ? "#5ee7ffdd" : "#ffd57acc";
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(
+          p1[0] - head * Math.cos(ang - 0.48),
+          p1[1] - head * Math.sin(ang - 0.48),
+        );
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(
+          p1[0] - head * Math.cos(ang + 0.48),
+          p1[1] - head * Math.sin(ang + 0.48),
+        );
+        ctx.stroke();
+      }
     }
     const point = this.sites[this.selected];
     if (this.flat || geoDistance(point, [this.lon, this.lat]) < Math.PI / 2) {

@@ -11,6 +11,9 @@ export const labels = {
   elevation: "Isostatic elevation",
   precipitation: "Precipitation",
   temperature: "Surface temperature",
+  temp_anomaly: "Thermal anomaly",
+  ocean_current: "Ocean currents",
+  vertical_wind: "3-cell vertical air",
   discharge: "River discharge",
   plate: "Plate identity",
   rate: "Plate speed",
@@ -89,6 +92,15 @@ const heat = [
   "#f6da84",
   "#ff995a",
 ];
+const diverging = [
+  "#1d4e89",
+  "#4c8cc5",
+  "#a9d0eb",
+  "#eef4f8",
+  "#f7b799",
+  "#e06d53",
+  "#9e2420",
+];
 export function values(
   run: Run,
   frame: Parcel[],
@@ -106,7 +118,15 @@ export function values(
     areas === run.areas &&
     frame.length === run.data.parcels.length &&
     run.data.mesh?.overlaps &&
-    ["elevation", "precipitation", "temperature", "discharge"].includes(o.field)
+    [
+      "elevation",
+      "precipitation",
+      "temperature",
+      "temp_anomaly",
+      "ocean_current",
+      "vertical_wind",
+      "discharge",
+    ].includes(o.field)
       ? run.surface()
       : undefined;
   const data = frame.map((p, i) => {
@@ -125,6 +145,16 @@ export function values(
         return surf ? surf.cells[i].precipitationMetersYr : NaN;
       case "temperature":
         return surf ? surf.cells[i].temperatureC : NaN;
+      case "temp_anomaly":
+        return surf ? surf.cells[i].temperatureAnomalyC : NaN;
+      case "ocean_current":
+        return surf
+          ? surf.cells[i].waterDepthMeters > 0
+            ? Math.hypot(...surf.cells[i].oceanCurrentMS)
+            : NaN
+          : NaN;
+      case "vertical_wind":
+        return surf ? surf.cells[i].verticalWindMS * 1000 : NaN;
       case "discharge":
         return surf
           ? surf.cells[i].waterDepthMeters > 0
@@ -159,6 +189,9 @@ export function values(
     elevation: "m",
     precipitation: "m/yr",
     temperature: "°C",
+    temp_anomaly: "°C",
+    ocean_current: "m/s",
+    vertical_wind: "mm/s",
     discharge: "m³/s",
     chemistry: "ppm",
     layers: "layers",
@@ -168,7 +201,11 @@ export function values(
     rate: "cm/yr",
   }[o.field];
   const palette =
-    o.field === "thickness" || o.field === "elevation" ? terrain : heat;
+    o.field === "thickness" || o.field === "elevation"
+      ? terrain
+      : o.field === "temp_anomaly" || o.field === "vertical_wind"
+        ? diverging
+        : heat;
   const finite = data.filter(Number.isFinite);
   let min = finite.reduce((a, b) => Math.min(a, b), Infinity),
     max = finite.reduce((a, b) => Math.max(a, b), -Infinity);
@@ -178,6 +215,13 @@ export function values(
   } else if (o.field === "elevation" && surf) {
     min = -6000;
     max = 4000;
+  } else if (
+    (o.field === "temp_anomaly" || o.field === "vertical_wind") &&
+    finite.length
+  ) {
+    const absMax = Math.max(Math.abs(min), Math.abs(max), 1e-6);
+    min = -absMax;
+    max = absMax;
   }
   const colors = data.map((v) => {
     if (!Number.isFinite(v)) return "#444658";

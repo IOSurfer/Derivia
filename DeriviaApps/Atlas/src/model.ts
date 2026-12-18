@@ -122,7 +122,14 @@ export type CellSurfaceView = {
   thermalSubsidenceMeters: number;
   crustalAgeMyr: number;
   oceanFraction: number;
+  radiativeTempC: number;
   temperatureC: number;
+  temperatureAnomalyC: number;
+  surfaceWindMS: Vec;
+  upperWindMS: Vec;
+  verticalWindMS: number;
+  oceanStreamfunction: number;
+  oceanCurrentMS: Vec;
   precipitationMetersYr: number;
   iceThicknessMeters: number;
   filledElevationMeters: number;
@@ -130,6 +137,27 @@ export type CellSurfaceView = {
   downstreamCell: number;
   drainageAreaM2: number;
   dischargeM3S: number;
+};
+export type DrillCoreInterval = {
+  topDepthMeters: number;
+  bottomDepthMeters: number;
+  temperatureC: number;
+  pressureGPa: number;
+  facies:
+    | "Unmetamorphosed"
+    | "Zeolite"
+    | "Greenschist"
+    | "Amphibolite"
+    | "Granulite"
+    | "Blueschist"
+    | "Eclogite";
+  lithology:
+    | "Sedimentary"
+    | "Granitic"
+    | "Metamorphic"
+    | "Basaltic"
+    | "Gabbroic"
+    | "Hydrothermal";
 };
 export type PlanetarySurfaceView = {
   timeMyr: number;
@@ -886,53 +914,118 @@ export class Run {
       );
     };
 
+    const kOmegaRadS = 7.292115e-5;
+    const kOmegaScaleMS = 0.02;
+    const kGyreDepthMeters = 400;
+    const kAirDragFactor = 1.225 * 1.5e-3;
+    const sampleAtmosphere = (c: Vec) => {
+      const f = localFrame(c);
+      const latVal = Math.asin(Math.max(-1, Math.min(1, c[2])));
+      const absLat = Math.abs(latVal),
+        signLat = latVal >= 0 ? 1 : -1;
+      const d30 = Math.PI / 6,
+        d60 = Math.PI / 3;
+      const jetW = (12 * Math.PI) / 180;
+      const polarLat = (56 * Math.PI) / 180;
+      let uE = 0,
+        uN = 0;
+      if (absLat < d30) {
+        uE = -10 * Math.cos(3 * absLat);
+        uN = -3 * signLat * Math.sin(6 * absLat);
+      } else if (absLat < d60) {
+        const u = (absLat - d30) / d30;
+        uE = 11 * Math.sin(Math.PI * u);
+        uN = 2.6 * signLat * Math.sin(Math.PI * u);
+      } else {
+        const u = (absLat - d60) / d30;
+        uE = -6.5 * Math.sin(Math.PI * u);
+        uN = -2 * signLat * Math.sin(Math.PI * u);
+      }
+      const subJet = 34 * Math.exp(-(((absLat - d30) / jetW) ** 2));
+      const polarJet = 24 * Math.exp(-(((absLat - polarLat) / jetW) ** 2));
+      const uUpperE = subJet + polarJet - 3.5 * Math.cos(3 * absLat);
+      const uUpperN = -uN;
+      return {
+        surfaceWindMS: [
+          uE * f.east[0] + uN * f.north[0],
+          uE * f.east[1] + uN * f.north[1],
+          uE * f.east[2] + uN * f.north[2],
+        ] as Vec,
+        upperWindMS: [
+          uUpperE * f.east[0] + uUpperN * f.north[0],
+          uUpperE * f.east[1] + uUpperN * f.north[1],
+          uUpperE * f.east[2] + uUpperN * f.north[2],
+        ] as Vec,
+        verticalRawMS: kOmegaScaleMS * Math.cos(6 * absLat),
+      };
+    };
+    const windStressAt = (c: Vec): Vec => {
+      const w = sampleAtmosphere(c).surfaceWindMS;
+      const coeff = kAirDragFactor * Math.hypot(...w);
+      return [coeff * w[0], coeff * w[1], coeff * w[2]];
+    };
+
+    const surfaceWind: Vec[] = new Array(n);
+    const upperWind: Vec[] = new Array(n);
+    const verticalWind = new Float64Array(n);
+    const windCurl = new Float64Array(n);
+    let verticalMean = 0;
+    for (let i = 0; i < n; i++) {
+      const atm = sampleAtmosphere(mesh.centers[i]);
+      surfaceWind[i] = atm.surfaceWindMS;
+      upperWind[i] = atm.upperWindMS;
+      verticalWind[i] = atm.verticalRawMS;
+      verticalMean += area[i] * atm.verticalRawMS;
+    }
+    if (totalArea > 0) {
+      verticalMean /= totalArea;
+      for (let i = 0; i < n; i++) verticalWind[i] -= verticalMean;
+    }
+
+    const adj: { cell: number; width: number; distance: number }[][] =
+      Array.from({ length: n }, () => []);
     const neighbors: number[][] = Array.from({ length: n }, () => []);
     const upwind: { from: number; weight: number }[][] = Array.from(
       { length: n },
       () => [],
     );
     const upwindSum = new Float64Array(n);
-    const windAt = (c: Vec): Vec => {
-      const f = localFrame(c);
-      const lat = Math.asin(Math.max(-1, Math.min(1, c[2])));
-      const absLat = Math.abs(lat),
-        signLat = lat >= 0 ? 1 : -1;
-      const d30 = Math.PI / 6,
-        d60 = Math.PI / 3;
-      let uE = 0,
-        uN = 0;
-      if (absLat < d30) {
-        uE = -Math.cos(3 * absLat);
-        uN = -0.25 * signLat * Math.sin(6 * absLat);
-      } else if (absLat < d60) {
-        const u = (absLat - d30) / d30;
-        uE = Math.sin(Math.PI * u);
-        uN = 0.25 * signLat * Math.sin(Math.PI * u);
-      } else {
-        const u = (absLat - d60) / d30;
-        uE = -0.6 * Math.sin(Math.PI * u);
-        uN = -0.2 * signLat * Math.sin(Math.PI * u);
-      }
-      return [
-        uE * f.east[0] + uN * f.north[0],
-        uE * f.east[1] + uN * f.north[1],
-        uE * f.east[2] + uN * f.north[2],
-      ];
-    };
     for (const [a, b, u, v] of mesh.edges) {
-      neighbors[a].push(b);
-      neighbors[b].push(a);
       const cA = mesh.centers[a],
         cB = mesh.centers[b];
       const arc = Math.atan2(Math.hypot(...cross(u, v)), dot(u, v));
+      const edgeDist = Math.atan2(Math.hypot(...cross(cA, cB)), dot(cA, cB));
+      neighbors[a].push(b);
+      neighbors[b].push(a);
+      if (edgeDist > 0) {
+        adj[a].push({ cell: b, width: arc, distance: edgeDist });
+        adj[b].push({ cell: a, width: arc, distance: edgeDist });
+      }
       const mid = normalize(add(cA, cB));
+      const tau = windStressAt(mid);
+      const dVec: Vec = [v[0] - u[0], v[1] - u[1], v[2] - u[2]];
+      const orient =
+        dot(
+          cross(
+            [u[0] - cA[0], u[1] - cA[1], u[2] - cA[2]],
+            [v[0] - cA[0], v[1] - cA[1], v[2] - cA[2]],
+          ),
+          cA,
+        ) >= 0
+          ? 1
+          : -1;
+      const circ = orient * dot(tau, dVec) * radiusMeters;
+      windCurl[a] += circ;
+      windCurl[b] -= circ;
+
       const d = dot(cB, mid);
       const tang = normalize([
         cB[0] - d * mid[0],
         cB[1] - d * mid[1],
         cB[2] - d * mid[2],
       ]);
-      const flux = dot(windAt(mid), tang) * arc;
+      const flux =
+        dot(sampleAtmosphere(mid).surfaceWindMS, tang) * arc * radiusMeters;
       if (flux > 0) {
         upwind[b].push({ from: a, weight: flux });
         upwindSum[b] += flux;
@@ -941,6 +1034,8 @@ export class Run {
         upwindSum[a] += -flux;
       }
     }
+    for (let i = 0; i < n; i++)
+      windCurl[i] = area[i] > 0 ? windCurl[i] / area[i] : 0;
 
     const satQ = (tC: number) => {
       const t = Math.max(-60, Math.min(60, tC));
@@ -953,11 +1048,134 @@ export class Run {
     );
     const elevRelSL = new Float64Array(n),
       waterDepth = new Float64Array(n),
+      radTemp = new Float64Array(n),
       tempC = new Float64Array(n),
+      tempAnomaly = new Float64Array(n),
+      oceanPsi = new Float64Array(n),
       precip = new Float64Array(n),
       ice = new Float64Array(n);
+    const oceanCurrent: Vec[] = Array.from({ length: n }, () => [0, 0, 0]);
 
-    const evaluateClimate = (sl: number) => {
+    const solveOceanGyres = () => {
+      oceanPsi.fill(0);
+      for (let i = 0; i < n; i++) oceanCurrent[i] = [0, 0, 0];
+      let oceanCount = 0;
+      for (let i = 0; i < n; i++) if (waterDepth[i] > 0) oceanCount++;
+      if (oceanCount === 0) return;
+
+      const deltaS = 0.08;
+      const rhsScale =
+        -(1e-6 * radiusMeters * radiusMeters) / (2 * kOmegaRadS * waterDensity);
+      const rows: { diag: number; rhs: number; off: [number, number][] }[] =
+        new Array(n);
+      for (let i = 0; i < n; i++) {
+        if (waterDepth[i] <= 0) {
+          rows[i] = { diag: 1, rhs: 0, off: [] };
+          continue;
+        }
+        const cI = mesh.centers[i];
+        const f = localFrame(cI);
+        const solidAngle = mesh.solid_angles[i];
+        const cosLat = Math.max(0.05, Math.hypot(cI[0], cI[1]));
+        let diag = oceanCount === n ? 0.05 : 1e-4;
+        let denomX = 0;
+        const eastTerms: [number, number][] = [];
+        const off = new Map<number, number>();
+        for (const nb of adj[i]) {
+          const cJ = mesh.centers[nb.cell];
+          const dc: Vec = [cJ[0] - cI[0], cJ[1] - cI[1], cJ[2] - cI[2]];
+          const dx = dot(dc, f.east);
+          const proj = dot(dc, cI);
+          const dir: Vec = [
+            dc[0] - proj * cI[0],
+            dc[1] - proj * cI[1],
+            dc[2] - proj * cI[2],
+          ];
+          const dNorm = Math.hypot(...dir);
+          const eComp = dNorm > 0 ? dot(dir, f.east) / dNorm : 0;
+          if (eComp > 0 && dx > 0) {
+            const w = eComp * nb.width;
+            eastTerms.push([nb.cell, w]);
+            denomX += w * dx;
+          }
+          const diffCoeff = (deltaS * nb.width) / (solidAngle * nb.distance);
+          diag += diffCoeff;
+          if (waterDepth[nb.cell] > 0)
+            off.set(nb.cell, (off.get(nb.cell) ?? 0) + diffCoeff);
+        }
+        if (denomX > 0) {
+          for (const [cell, w] of eastTerms) {
+            const betaCoeff = cosLat * (w / denomX);
+            diag += betaCoeff;
+            if (waterDepth[cell] > 0)
+              off.set(cell, (off.get(cell) ?? 0) + betaCoeff);
+          }
+        }
+        rows[i] = {
+          diag,
+          rhs: rhsScale * windCurl[i],
+          off: Array.from(off.entries()),
+        };
+      }
+
+      const omega = 1.3;
+      for (let sweep = 0; sweep < 90; sweep++) {
+        for (let i = 0; i < n; i++) {
+          if (waterDepth[i] <= 0) continue;
+          const row = rows[i];
+          let acc = row.rhs;
+          for (const [j, w] of row.off) acc += w * oceanPsi[j];
+          oceanPsi[i] = (1 - omega) * oceanPsi[i] + omega * (acc / row.diag);
+        }
+      }
+
+      for (let i = 0; i < n; i++) {
+        if (waterDepth[i] <= 0) continue;
+        const cI = mesh.centers[i];
+        const f = localFrame(cI);
+        let xx = 0,
+          xy = 0,
+          yy = 0,
+          bx = 0,
+          by = 0;
+        for (const nb of adj[i]) {
+          const cJ = mesh.centers[nb.cell];
+          const dc: Vec = [
+            (cJ[0] - cI[0]) * radiusMeters,
+            (cJ[1] - cI[1]) * radiusMeters,
+            (cJ[2] - cI[2]) * radiusMeters,
+          ];
+          const dx = dot(dc, f.east),
+            dy = dot(dc, f.north);
+          const dist2 = dx * dx + dy * dy;
+          if (!(dist2 > 0)) continue;
+          const w = 1 / dist2;
+          const dPsi = (oceanPsi[nb.cell] - oceanPsi[i]) * 1e6;
+          xx += w * dx * dx;
+          xy += w * dx * dy;
+          yy += w * dy * dy;
+          bx += w * dx * dPsi;
+          by += w * dy * dPsi;
+        }
+        const det = xx * yy - xy * xy;
+        if (det > 1e-24 * (xx + yy + 1)) {
+          const gx = (yy * bx - xy * by) / det;
+          const gy = (xx * by - xy * bx) / det;
+          let ux = (-gy * f.east[0] + gx * f.north[0]) / kGyreDepthMeters;
+          let uy = (-gy * f.east[1] + gx * f.north[1]) / kGyreDepthMeters;
+          let uz = (-gy * f.east[2] + gx * f.north[2]) / kGyreDepthMeters;
+          const spd = Math.hypot(ux, uy, uz);
+          if (spd > 2.5) {
+            ux *= 2.5 / spd;
+            uy *= 2.5 / spd;
+            uz *= 2.5 / spd;
+          }
+          oceanCurrent[i] = [ux, uy, uz];
+        }
+      }
+    };
+
+    const updateThermalField = (sl: number) => {
       for (let i = 0; i < n; i++) {
         if (airElev[i] >= sl) {
           waterDepth[i] = 0;
@@ -967,8 +1185,113 @@ export class Run {
           elevRelSL[i] = -waterDepth[i];
         }
         const sLat = Math.sin(lat[i]);
-        tempC[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
+        radTemp[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
       }
+
+      solveOceanGyres();
+
+      const kOceanHeat = 0.55;
+      const kAtmHeat = 0.45;
+      const oceanUpwind: { from: number; weight: number }[][] = Array.from(
+        { length: n },
+        () => [],
+      );
+      for (const [a, b, u, v] of mesh.edges) {
+        if (waterDepth[a] <= 0 || waterDepth[b] <= 0) continue;
+        const cA = mesh.centers[a],
+          cB = mesh.centers[b];
+        const arc = Math.atan2(Math.hypot(...cross(u, v)), dot(u, v));
+        const mid = normalize(add(cA, cB));
+        const d = dot(cB, mid);
+        const tang = normalize([
+          cB[0] - d * mid[0],
+          cB[1] - d * mid[1],
+          cB[2] - d * mid[2],
+        ]);
+        const uMid: Vec = [
+          0.5 * (oceanCurrent[a][0] + oceanCurrent[b][0]),
+          0.5 * (oceanCurrent[a][1] + oceanCurrent[b][1]),
+          0.5 * (oceanCurrent[a][2] + oceanCurrent[b][2]),
+        ];
+        const flux = dot(uMid, tang) * arc * radiusMeters;
+        if (flux > 0) oceanUpwind[b].push({ from: a, weight: flux });
+        else if (flux < 0) oceanUpwind[a].push({ from: b, weight: -flux });
+      }
+
+      let sst = Float64Array.from(radTemp),
+        sstNext = new Float64Array(n);
+      const kRelaxOcean = 5e-8;
+      const diffOcean =
+        0.04 * radiusMeters * radiusMeters * kRelaxOcean * kOceanHeat;
+      for (let iter = 0; iter < 28; iter++) {
+        for (let i = 0; i < n; i++) {
+          if (waterDepth[i] <= 0) {
+            sstNext[i] = radTemp[i];
+            continue;
+          }
+          const relaxW = kRelaxOcean * area[i];
+          let num = relaxW * radTemp[i],
+            den = relaxW;
+          for (const lk of oceanUpwind[i]) {
+            const w = kOceanHeat * lk.weight;
+            num += w * sst[lk.from];
+            den += w;
+          }
+          for (const nb of adj[i]) {
+            if (waterDepth[nb.cell] <= 0) continue;
+            const w = diffOcean * (nb.width / nb.distance);
+            num += w * sst[nb.cell];
+            den += w;
+          }
+          sstNext[i] = num / den;
+        }
+        const tmp = sst;
+        sst = sstNext;
+        sstNext = tmp;
+      }
+
+      let tAir = Float64Array.from(radTemp),
+        tNext = new Float64Array(n);
+      const kRelaxAtm = 1.5e-6;
+      const diffAtm = 0.03 * radiusMeters * radiusMeters * kRelaxAtm * kAtmHeat;
+      for (let iter = 0; iter < 28; iter++) {
+        for (let i = 0; i < n; i++) {
+          const subNorm = Math.max(
+            0,
+            Math.min(1, -verticalWind[i] / kOmegaScaleMS),
+          );
+          const adiabatic = 4.0 * subNorm;
+          const target =
+            (waterDepth[i] > 0
+              ? 0.25 * radTemp[i] + 0.75 * sst[i]
+              : radTemp[i]) + adiabatic;
+          const relaxW = kRelaxAtm * area[i];
+          let num = relaxW * target,
+            den = relaxW;
+          for (const lk of upwind[i]) {
+            const w = kAtmHeat * lk.weight;
+            num += w * tAir[lk.from];
+            den += w;
+          }
+          for (const nb of adj[i]) {
+            const w = diffAtm * (nb.width / nb.distance);
+            num += w * tAir[nb.cell];
+            den += w;
+          }
+          tNext[i] = num / den;
+        }
+        const tmp = tAir;
+        tAir = tNext;
+        tNext = tmp;
+      }
+      for (let i = 0; i < n; i++) {
+        tempC[i] = tAir[i];
+        tempAnomaly[i] = tempC[i] - radTemp[i];
+      }
+    };
+
+    const evaluateClimate = (sl: number) => {
+      updateThermalField(sl);
       let q = new Float64Array(n),
         qNext = new Float64Array(n);
       for (let i = 0; i < n; i++)
@@ -988,16 +1311,24 @@ export class Run {
             hUp = wH / upwindSum[i];
           }
           const qs = satQ(tempC[i]);
+          const sub = Math.max(
+            0,
+            Math.min(1, -verticalWind[i] / kOmegaScaleMS),
+          );
+          const asc = Math.max(0, Math.min(1, verticalWind[i] / kOmegaScaleMS));
+          const vertFactor = Math.max(0.05, 1 - 0.45 * sub + 0.35 * 0.45 * asc);
           if (waterDepth[i] > 0) {
             const recharged = 0.65 * qIn + 0.35 * (0.9 * qs);
             precip[i] =
-              1.1 * (0.45 * recharged + 0.55 * Math.max(0, recharged - qs));
+              1.1 *
+              (0.45 * recharged + 0.55 * Math.max(0, recharged - qs)) *
+              vertFactor;
             qNext[i] = Math.min(recharged, qs);
           } else {
             const liftKm = Math.max(0, elevRelSL[i] - hUp) / 1000;
             const cond = Math.max(0, qIn - qs) + 1.8 * 0.22 * liftKm * qIn;
             const loss = Math.min(0.85 * qIn, cond + 0.12 * qIn);
-            precip[i] = 1.1 * (loss / 0.25);
+            precip[i] = 1.1 * (loss / 0.25) * vertFactor;
             qNext[i] = Math.max(0, qIn - loss);
           }
         }
@@ -1037,17 +1368,7 @@ export class Run {
       seaLevel = solveSeaLevel(
         Math.max(0, targetWater - (iceVolume * iceDensity) / waterDensity),
       );
-      for (let i = 0; i < n; i++) {
-        if (airElev[i] >= seaLevel) {
-          waterDepth[i] = 0;
-          elevRelSL[i] = airElev[i] - seaLevel;
-        } else {
-          waterDepth[i] = loadFactor * (seaLevel - airElev[i]);
-          elevRelSL[i] = -waterDepth[i];
-        }
-        const sLat = Math.sin(lat[i]);
-        tempC[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
-      }
+      updateThermalField(seaLevel);
     } else ice.fill(0);
 
     // Barnes (2014) Priority-Flood binary min-heap.
@@ -1192,7 +1513,14 @@ export class Run {
         thermalSubsidenceMeters: thermalSub[i],
         crustalAgeMyr: crustalAge[i],
         oceanFraction: oceanFrac[i],
+        radiativeTempC: radTemp[i],
         temperatureC: tempC[i],
+        temperatureAnomalyC: tempAnomaly[i],
+        surfaceWindMS: surfaceWind[i],
+        upperWindMS: upperWind[i],
+        verticalWindMS: verticalWind[i],
+        oceanStreamfunction: oceanPsi[i],
+        oceanCurrentMS: oceanCurrent[i],
         precipitationMetersYr: precip[i],
         iceThicknessMeters: ice[i],
         filledElevationMeters: filled[i],
@@ -1724,4 +2052,64 @@ export function evolveLocalLandscape(
     totalTransportedKg,
     exposedOutcropCount,
   };
+}
+
+/// Top-down drill-core P-T facies and lithology intervals aligned with subcell.strata.slice().reverse().
+export function sampleDrillCore(
+  subcell: LocalSubcell,
+  surfaceTempC: number,
+  run: Run,
+): DrillCoreInterval[] {
+  const topDown = subcell.strata.slice().reverse();
+  const area = Math.max(1, subcell.areaM2);
+  let massAboveKg = 0;
+  return topDown.map((st) => {
+    const m = sum(st.layer.kg);
+    const midMassKg = massAboveKg + 0.5 * m;
+    massAboveKg += m;
+    const pressureGPa = (midMassKg / area) * 9.81 * 1e-9;
+    const midDepthKm = 0.5 * (st.topDepthKm + st.bottomDepthKm);
+    const temperatureC = surfaceTempC + 25 * midDepthKm;
+    let facies: DrillCoreInterval["facies"] = "Unmetamorphosed";
+    if (temperatureC < 150 || pressureGPa < 0.05) facies = "Unmetamorphosed";
+    else if (temperatureC >= 480 && pressureGPa >= 1.2) facies = "Eclogite";
+    else if (temperatureC < 480 && pressureGPa >= 0.6) facies = "Blueschist";
+    else if (temperatureC < 280 && pressureGPa < 0.4) facies = "Zeolite";
+    else if (temperatureC < 500) facies = "Greenschist";
+    else if (temperatureC < 700) facies = "Amphibolite";
+    else facies = "Granulite";
+
+    const ev = run.byId.get(st.layer.origin);
+    const felsic = m > 0 ? (st.layer.kg[0] + st.layer.kg[1]) / m : 0;
+    let lithology: DrillCoreInterval["lithology"];
+    if (ev?.process === "hydrothermal") lithology = "Hydrothermal";
+    else if (
+      facies === "Amphibolite" ||
+      facies === "Granulite" ||
+      facies === "Eclogite"
+    )
+      lithology = "Metamorphic";
+    else if (felsic >= 0.6) {
+      lithology =
+        (midDepthKm < 2 && facies === "Unmetamorphosed") ||
+        ev?.process === "erosion" ||
+        ev?.process === "diffusion"
+          ? "Sedimentary"
+          : "Granitic";
+    } else {
+      lithology =
+        midDepthKm >= 2 || ev?.process === "magmatism"
+          ? "Gabbroic"
+          : "Basaltic";
+    }
+
+    return {
+      topDepthMeters: st.topDepthKm * 1000,
+      bottomDepthMeters: st.bottomDepthKm * 1000,
+      temperatureC,
+      pressureGPa,
+      facies,
+      lithology,
+    };
+  });
 }

@@ -14,6 +14,7 @@ import { geoVoronoi } from "d3-geo-voronoi";
 import {
   Run,
   evolveLocalLandscape,
+  sampleDrillCore,
   stacks,
   coordinates,
 } from "../src/model.ts";
@@ -257,14 +258,31 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   assert.ok(surf.bimodalSeparationMeters > 2000);
 
   let expectedDischarge = 0,
-    oceanInflow = 0;
+    oceanInflow = 0,
+    omegaWeighted = 0,
+    omegaScale = 0,
+    maxPsi = 0,
+    warmAnomaly = 0,
+    coldAnomaly = 0;
   surf.cells.forEach((cell, i) => {
+    omegaWeighted += run.areas[i] * cell.verticalWindMS;
+    omegaScale += 0.02 * run.areas[i];
     assert.ok(cell.filledElevationMeters >= cell.elevationMeters - 1e-12);
     assert.ok(cell.lakeDepthMeters >= 0);
+    assert.ok(
+      Math.abs(
+        cell.temperatureAnomalyC - (cell.temperatureC - cell.radiativeTempC),
+      ) < 1e-12,
+    );
     if (cell.waterDepthMeters > 0) {
       assert.equal(cell.downstreamCell, -1);
       oceanInflow += cell.dischargeM3S;
+      maxPsi = Math.max(maxPsi, Math.abs(cell.oceanStreamfunction));
+      warmAnomaly = Math.max(warmAnomaly, cell.temperatureAnomalyC);
+      coldAnomaly = Math.min(coldAnomaly, cell.temperatureAnomalyC);
     } else {
+      assert.equal(cell.oceanStreamfunction, 0);
+      assert.equal(Math.hypot(...cell.oceanCurrentMS), 0);
       expectedDischarge +=
         (run.areas[i] * cell.precipitationMetersYr) / 31557600;
       let cur = i,
@@ -281,8 +299,22 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
       assert.ok(surf.cells[cur].waterDepthMeters > 0);
     }
   });
+  assert.ok(Math.abs(omegaWeighted) <= 1e-11 * omegaScale);
+  assert.ok(maxPsi > 1);
+  assert.ok(warmAnomaly > 0.2 && coldAnomaly < -0.2);
   assert.ok(
     Math.abs(oceanInflow - expectedDischarge) <=
       1e-9 * Math.max(1, expectedDischarge),
   );
+
+  const subWithStrata = run
+    .subdivideCell(0, 4)
+    .subcells.find((s) => s.strata.length > 0);
+  assert.ok(subWithStrata);
+  const core = sampleDrillCore(subWithStrata, surf.cells[0].temperatureC, run);
+  assert.equal(core.length, subWithStrata.strata.length);
+  for (let k = 1; k < core.length; k++) {
+    assert.ok(core[k].pressureGPa > core[k - 1].pressureGPa);
+    assert.ok(core[k].temperatureC >= core[k - 1].temperatureC);
+  }
 });
