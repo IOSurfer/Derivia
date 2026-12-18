@@ -764,6 +764,76 @@ flowchart LR
   F --> G[Hypsometry & Tier-2 climate coupling]
 ```
 
+## 11. Petrology, P-T metamorphism, drill cores and special surface processes
+
+### Lithostatic pressure, geothermal P-T facies and mineral deposits
+
+`Derivia::Geo::SampleCore` samples any `Subcell` stratigraphic column top-down
+from zero burial depth down to `maxDepthMeters`, integrating exact overlying
+rock load and conductive continental geotherm gradient $G$ ($^\circ\text{C}\,\text{km}^{-1}$):
+
+$$
+P_{\text{mid}}=\frac{g}{A_{iq}}\left(\sum_{\text{above}} m + \frac{m_{\text{interval}}}{2}\right)\times 10^{-9}\;\text{GPa},\qquad
+T_{\text{mid}}=T_{\text{surf}}+G\frac{z_{\text{mid}}}{1000}\;^\circ\text{C}.
+$$
+
+`ClassifyFacies` maps $(T_{\text{mid}}, P_{\text{mid}})$ to standard metamorphic
+facies (`Unmetamorphosed`, `Zeolite`, `Greenschist`, `Amphibolite`, `Granulite`,
+`Blueschist`, `Eclogite`). Combined with channel shares and `Event::process`
+provenance, intervals are classified into lithologies (`LithologyClass`) and
+economic mineral systems (`PorphyryCu`, `HydrothermalVein`, `MagmaticNiCu`,
+`PegmatiteRareMetal`, `PlacerConcentration`) using relative element enrichment
+against bulk catalog fractions without mutating original layer budgets.
+
+### Carbonate reefs, aeolian saltation and crater excavation
+
+`Derivia::Geo::EvaluateReefGrowth` evaluates shallow tropical marine carbonate
+accretion (depth $\le 60\;\text{m}$, $20\;^\circ\text{C}<T<32\;^\circ\text{C}$),
+while `ApplyAeolianTransport` redistributes arid dune strata downwind along
+wind azimuth $\psi$ with strict channel and element conservation.
+`ApplyImpactCrater` excavates a parabolic transient bowl $d(r)=d_{\max}(1-(r/R)^2)$
+for $r<R$ and distributes $100\%$ of excavated packets across the outer ejecta
+annulus proportional to $A_k(R/r_k)^3$.
+
+## 12. Column-integrated 3D structure and Darcy-Kozeny-Carman karst
+
+### Folds, faults, intrusions and Mohr-Coulomb slope collapse
+
+`Derivia::Geo::ApplyFold` and `ApplyFault` deform `Subcell` bedrock datum
+elevations perpendicular to strike $\theta_{\text{strike}}$ while preserving
+every stratigraphic interval and drill-core continuity. `ApplyIntrusion`
+intersects a 3D ellipsoidal body with each subcell column, splits any straddling
+host stratum via residual-preserving mass partitioning, and inserts the
+intrusive stratum at true burial depth. `ApplySlopeCollapse` relaxes
+oversteepened scarps above $\tan\theta_{\max}$ top-down onto neighboring talus.
+
+### Finite-volume Darcy groundwater and karst conduit breakthrough
+
+`Derivia::Geo::EvolveAquifer` solves 2D horizontal finite-volume Darcy head
+$\mathbf h$ ($\text{m}$) over 4-connected subcell transmissivities with
+**Kozeny–Carman** permeability feedback:
+
+$$
+k_q(\phi_q)=\frac{d^2}{180}\frac{\phi_q^3}{(1-\phi_q)^2},\qquad
+K_q=\frac{k_q\rho_w g}{\mu_w},\qquad
+\frac{\Delta\phi_q}{\Delta t}=\frac{k_r}{\rho_{\text{carb}}}(C_{\text{eq}}-C_{\text{in}})f_{\text{carb}}\left(1+10^5|\mathbf q_q|\right).
+$$
+
+Undersaturated meteoric recharge dissolves carbonate rock along high-flux
+pathways, nonlinearly boosting $k_q$, focusing flow into conduits
+(`conduitBreakthrough` when $k_q/k_{q,0}\ge 5$), and precipitating spring
+travertine where solute discharges at valley outlets.
+
+```mermaid
+flowchart LR
+  A[Column-hosted 3D chunk] --> B[Kozeny-Carman permeability k(phi)]
+  B --> C[Eigen SimplicialLDLT Darcy head h]
+  C --> D[Solute advection & undersaturation C_eq - C]
+  D --> E[Matrix dissolution & porosity growth d phi]
+  E --> F[Flow focusing & spring travertine]
+  F -->|Next hydrogeologic step| B
+```
+
 ## References and scope
 
 1. [GPlates finite rotations](https://www.gplates.org/docs/pygplates/generated/pygplates.FiniteRotation.html). Euler pole representation.

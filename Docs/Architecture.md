@@ -25,9 +25,9 @@ global cells down to regional drill-core specimens:
 | Tier | Owns | Time and Spatial Scale |
 | --- | --- | --- |
 | Tier 0 · Planetary Tectonics &amp; Ledger | Plate rotation, boundary/mantle-plume fluxes, 73-element conservation (`Evolution`, `Geodynamics`) | Coarse icosphere parcels, Myr steps |
-| Tier 1 · Planetary Surface Physics | Airy isostasy, GDH1 thermal subsidence, glacio-eustatic sea level, climate, Priority-Flood, hypsometry (`Surface`) | Fixed dual cells after conservative remap |
-| Tier 2 · Local Chunk &amp; Regolith Geomorphology | Gnomonic subcell placement, depth-ordered columns, local relief, outcrops (`Chunks`, `Landscape`) | Fine subcell grid inside one fixed cell |
-| Tier 3 · Regional 3D Structure &amp; Hydrogeology | Stratigraphic-column-hosted faults/folds/intrusions, Darcy/karst conduits, mineral specimens (planned) | Regional play/sampling volume |
+| Tier 1 · Planetary Surface Physics | Airy isostasy, GDH1 thermal subsidence, glacio-eustatic sea level, climate, Priority-Flood, reefs/dunes, hypsometry (`Surface`, `SurfaceProcesses`) | Fixed dual cells after conservative remap |
+| Tier 2 · Local Chunk &amp; Regolith Geomorphology | Gnomonic subcell placement, depth-ordered columns, local relief, outcrops, aeolian/impact redistribution (`Chunks`, `Landscape`, `SurfaceProcesses`) | Fine subcell grid inside one fixed cell |
+| Tier 3 · Regional 3D Structure &amp; Hydrogeology | Stratigraphic-column-hosted faults/folds/intrusions/collapse (`Structure`), Darcy/Kozeny–Carman karst conduits (`Hydrogeology`), P–T facies &amp; drill cores (`Petrology`) | Regional play/sampling volume |
 
 ## Spatial ownership
 
