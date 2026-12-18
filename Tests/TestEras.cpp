@@ -94,6 +94,14 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
   CHECK(eq.isBoundedStable);
   CHECK(eq.maxYearToYearTempDriftC < 0.75);
   CHECK(eq.meanEconomicBalance > 0.0);
+  REQUIRE(eq.finalYear.size() == 12);
+  CHECK(eq.finalYear[3].solarDeclinationDeg > 10.0);
+  CHECK(eq.finalYear[9].solarDeclinationDeg < -10.0);
+  CHECK(eq.finalYear[3].itczShiftDeg > 0.0);
+  CHECK(eq.finalYear[9].itczShiftDeg < 0.0);
+  CHECK(eq.finalYear[0].orbitalRadiusAU > 0.5);
+  CHECK(eq.finalYear[0].tidalFactor >= 0.7);
+  CHECK(eq.finalYear[0].verticalWindMS.size() == static_cast<size_t>(s.Grid().Size()));
 
   double landRange = 0.0, oceanRange = 0.0;
   int landCount = 0, oceanCount = 0;

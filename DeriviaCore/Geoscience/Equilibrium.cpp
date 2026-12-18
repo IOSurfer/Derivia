@@ -65,6 +65,7 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
           const double excessRunoff = std::max(0.0, rawMoist - 1.0);
           st.moisture[i] = std::clamp(rawMoist, 0.02, 1.0);
           const double monthlyRunoff = cs.dischargeM3S * seasonMonsoon + excessRunoff * st.area[i] / 2.6e6;
+          st.runoff[i] = monthlyRunoff;
           st.peakMoist[i] = std::max(st.peakMoist[i], st.moisture[i]);
           st.peakRunoff[i] = std::max(st.peakRunoff[i], monthlyRunoff);
           if (st.month == st.monthsTotal - 1 && excessRunoff > 0.08 && st.events.size() < 64)
@@ -73,6 +74,7 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
         else
         {
           st.moisture[i] = 1.0;
+          st.runoff[i] = 0.0;
           st.peakMoist[i] = 1.0;
         }
       }
@@ -145,6 +147,59 @@ MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
       {
         st.year10TempSum += meanT;
         ++st.year10Months;
+      }
+
+      if (st.month >= st.monthsTotal - 12)
+      {
+        const double phase = (2.0 * std::numbers::pi * static_cast<double>(st.seasonSlice)) / 12.0;
+        const double obliqRad = InstantaneousObliquityRad(st.orbit);
+        const double declRad = obliqRad * std::sin(phase);
+        const double declDeg = declRad * (180.0 / std::numbers::pi);
+        const double itczDeg = 0.55 * declDeg;
+        const double itczRad = itczDeg * (std::numbers::pi / 180.0);
+
+        SeasonalMonthFrame mf{};
+        mf.monthOfYear = st.seasonSlice;
+        mf.solarDeclinationDeg = declDeg;
+        mf.orbitalRadiusAU = st.orbit.positionAU.norm();
+        mf.orbitalAngleRad = std::atan2(st.orbit.positionAU.y(), st.orbit.positionAU.x());
+        mf.moonPhaseRad = st.orbit.moonPhaseRad;
+        mf.tidalFactor = st.tideFactor;
+        mf.itczShiftDeg = itczDeg;
+        mf.meanTempC = meanT;
+        mf.meanPrecipMYr = meanP;
+        mf.meanSoilMoisture = meanM;
+        mf.globalNpp = st.nppTotal;
+        mf.economicBalance = econBal;
+        mf.tempC = st.temp;
+        mf.precipMYr = st.precip;
+        mf.soilMoisture = st.moisture;
+        mf.runoffM3S = st.runoff;
+        mf.harvest = st.harvest;
+        mf.verticalWindMS.resize(n);
+        mf.windScale.resize(n);
+        mf.oceanCurrentScale.resize(n);
+
+        double wArea = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+          if (st.surface->cells[i].waterDepthMeters == 0.0)
+            mf.globalRunoffM3S += st.runoff[i];
+          const double latEff = std::clamp(st.lat[i] - itczRad, -0.5 * std::numbers::pi, 0.5 * std::numbers::pi);
+          const double omega = 0.014 * std::cos(3.0 * latEff) * std::cos(latEff);
+          mf.verticalWindMS[i] = omega;
+          wArea += st.area[i] * omega;
+
+          const double hemi = st.lat[i] >= 0.0 ? 1.0 : -1.0;
+          const bool monsoonLand = st.surface->cells[i].waterDepthMeters == 0.0 && std::abs(st.lat[i]) < 0.45;
+          mf.windScale[i] =
+            monsoonLand ? (1.0 + 0.55 * std::sin(phase) * hemi) * (std::sin(phase) * hemi < -0.5 ? -1.0 : 1.0) : std::clamp(1.0 + 0.25 * std::sin(phase) * hemi, 0.65, 1.45);
+          mf.oceanCurrentScale[i] = std::clamp(st.tideFactor * (1.0 + 0.18 * std::cos(phase - (hemi > 0.0 ? 0.0 : std::numbers::pi))), 0.65, 1.5);
+        }
+        const double wBias = st.totalArea > 0.0 ? wArea / st.totalArea : 0.0;
+        for (int i = 0; i < n; ++i)
+          mf.verticalWindMS[i] -= wBias;
+        st.finalYear.push_back(std::move(mf));
       }
     },
   });
@@ -229,6 +284,7 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
   st.maxT.assign(n, -1e9);
   st.moisture.assign(n, 0.0);
   st.precip.assign(n, 0.0);
+  st.runoff.assign(n, 0.0);
   st.peakMoist.assign(n, 0.0);
   st.peakRunoff.assign(n, 0.0);
   st.harvest.assign(n, 0.0);
@@ -256,6 +312,7 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
   table.monthly = std::move(st.monthly);
   table.events = std::move(st.events);
   table.customEvents = std::move(st.customEvents);
+  table.finalYear = std::move(st.finalYear);
   table.meanEconomicBalance = st.econSum / static_cast<double>(months);
   if (st.year9Months > 0 && st.year10Months > 0)
     table.maxYearToYearTempDriftC = std::abs(st.year10TempSum / st.year10Months - st.year9TempSum / st.year9Months);

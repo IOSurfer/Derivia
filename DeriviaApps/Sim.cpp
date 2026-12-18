@@ -352,11 +352,47 @@ int main(int argc, char** argv)
         Json eqEvents = Json::array();
         for (const auto& ev : eq.events)
           eqEvents.push_back({ { "month", ev.month }, { "cell", ev.cell }, { "type", EqEventName(ev.type) }, { "summary", ev.summary } });
-        erasJson["equilibrium"] = {
-          { "months_simulated", eq.monthsSimulated },           { "is_bounded_stable", eq.isBoundedStable }, { "max_year_to_year_temp_drift_c", eq.maxYearToYearTempDriftC },
-          { "mean_economic_balance", eq.meanEconomicBalance },  { "monthly", std::move(eqMonthly) },         { "events", std::move(eqEvents) },
-          { "custom_events", FiredEventsJson(eq.customEvents) }
+
+        auto roundScaled = [](const std::vector<double>& vals, double scale)
+        {
+          Json arr = Json::array();
+          for (double v : vals)
+            arr.push_back(std::round(v * scale) / scale);
+          return arr;
         };
+        Json finalYearJson = Json::array();
+        for (const auto& mf : eq.finalYear)
+        {
+          finalYearJson.push_back({ { "month_of_year", mf.monthOfYear },
+                                    { "solar_declination_deg", mf.solarDeclinationDeg },
+                                    { "orbital_radius_au", mf.orbitalRadiusAU },
+                                    { "orbital_angle_rad", mf.orbitalAngleRad },
+                                    { "moon_phase_rad", mf.moonPhaseRad },
+                                    { "tidal_factor", mf.tidalFactor },
+                                    { "itcz_shift_deg", mf.itczShiftDeg },
+                                    { "mean_temp_c", mf.meanTempC },
+                                    { "mean_precip_m_yr", mf.meanPrecipMYr },
+                                    { "mean_soil_moisture", mf.meanSoilMoisture },
+                                    { "global_runoff_m3_s", mf.globalRunoffM3S },
+                                    { "global_npp", mf.globalNpp },
+                                    { "economic_balance", mf.economicBalance },
+                                    { "temp_c", roundScaled(mf.tempC, 100.0) },
+                                    { "precip_m_yr", roundScaled(mf.precipMYr, 1000.0) },
+                                    { "soil_moisture", roundScaled(mf.soilMoisture, 1000.0) },
+                                    { "runoff_m3_s", roundScaled(mf.runoffM3S, 10.0) },
+                                    { "vertical_wind_m_s", roundScaled(mf.verticalWindMS, 10000.0) },
+                                    { "wind_scale", roundScaled(mf.windScale, 100.0) },
+                                    { "ocean_current_scale", roundScaled(mf.oceanCurrentScale, 100.0) },
+                                    { "harvest", roundScaled(mf.harvest, 1000.0) } });
+        }
+        erasJson["equilibrium"] = { { "months_simulated", eq.monthsSimulated },
+                                    { "is_bounded_stable", eq.isBoundedStable },
+                                    { "max_year_to_year_temp_drift_c", eq.maxYearToYearTempDriftC },
+                                    { "mean_economic_balance", eq.meanEconomicBalance },
+                                    { "monthly", std::move(eqMonthly) },
+                                    { "events", std::move(eqEvents) },
+                                    { "custom_events", FiredEventsJson(eq.customEvents) },
+                                    { "final_year", std::move(finalYearJson) } };
         header["eras"] = std::move(erasJson);
       }
 

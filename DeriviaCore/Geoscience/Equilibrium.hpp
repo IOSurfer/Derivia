@@ -47,6 +47,32 @@ struct CellCouplingSummary
   double harvestSupplyIndex = 0.0;
 };
 
+/// High-resolution monthly snapshot during the final equilibrium year for seasonal & orbital playback.
+struct SeasonalMonthFrame
+{
+  int monthOfYear = 0; ///< 0..11 (Jan..Dec)
+  double solarDeclinationDeg = 0.0;
+  double orbitalRadiusAU = 1.0;
+  double orbitalAngleRad = 0.0;
+  double moonPhaseRad = 0.0;
+  double tidalFactor = 1.0;
+  double itczShiftDeg = 0.0;
+  double meanTempC = 0.0;
+  double meanPrecipMYr = 0.0;
+  double meanSoilMoisture = 0.0;
+  double globalRunoffM3S = 0.0;
+  double globalNpp = 0.0;
+  double economicBalance = 0.0;
+  std::vector<double> tempC;
+  std::vector<double> precipMYr;
+  std::vector<double> soilMoisture;
+  std::vector<double> runoffM3S;
+  std::vector<double> verticalWindMS;
+  std::vector<double> windScale;
+  std::vector<double> oceanCurrentScale;
+  std::vector<double> harvest;
+};
+
 /// Spatiotemporal coupled table validating non-divergent stability across seasons and resource flows.
 struct CouplingTable
 {
@@ -58,6 +84,7 @@ struct CouplingTable
   std::vector<CellCouplingSummary> cells;
   std::vector<EquilibriumEvent> events;
   std::vector<FiredEvent> customEvents;
+  std::vector<SeasonalMonthFrame> finalYear;
 };
 
 /// Mutable monthly state stepped by MechanismGraph<EquilibriumState>.
@@ -82,6 +109,7 @@ struct EquilibriumState
   std::vector<double> maxT;
   std::vector<double> moisture;
   std::vector<double> precip;
+  std::vector<double> runoff;
   std::vector<double> peakMoist;
   std::vector<double> peakRunoff;
   std::vector<double> harvest;
@@ -106,6 +134,7 @@ struct EquilibriumState
   const EventCatalog* eventCatalog = nullptr;
   std::unordered_map<std::string, int> ruleCooldowns;
   std::vector<FiredEvent> customEvents;
+  std::vector<SeasonalMonthFrame> finalYear;
 };
 
 /// Construct the decoupled monthly equilibrium DAG: orbital_insolation -> thermal_hydrology -> biome_harvest -> economic_balance -> event_rules.
