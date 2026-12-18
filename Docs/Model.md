@@ -804,11 +804,18 @@ $$
 
 `ClassifyFacies` maps $(T_{\text{mid}}, P_{\text{mid}})$ to standard metamorphic
 facies (`Unmetamorphosed`, `Zeolite`, `Greenschist`, `Amphibolite`, `Granulite`,
-`Blueschist`, `Eclogite`). Combined with channel shares and `Event::process`
-provenance, intervals are classified into lithologies (`LithologyClass`) and
-economic mineral systems (`PorphyryCu`, `HydrothermalVein`, `MagmaticNiCu`,
-`PegmatiteRareMetal`, `PlacerConcentration`) using relative element enrichment
-against bulk catalog fractions without mutating original layer budgets.
+`Blueschist`, `Eclogite`). Data-driven classification rules in
+`Data/petrology.json` (parsed into `PetrologyCatalog` via
+`Runtime::ParsePetrologyCatalog`, with built-in parity fallback
+`DefaultPetrologyCatalog`) match priority-ordered `RockRule` and `DepositRule`
+entries against channel fractions (UCC/LCC/NMORB), origin `Event::process`,
+$(T_{\text{mid}}, P_{\text{mid}})$ stability fields, and multi-element
+enrichment thresholds without mutating original layer budgets—naming rock units,
+diagnostic mineral assemblages (`Quartz-Sulfide Hydrothermal Vein`, `Eclogite`,
+`Granite`, `Basalt`, etc.), and economic metallogenic systems (`Porphyry Cu-Mo-Au`,
+`Hydrothermal Cu-Zn Vein`, `Epithermal Au-Ag Vein`, `Volcanogenic Massive Sulfide`,
+`Magmatic Ni-Cu-PGE`, `LCT Rare-Metal Pegmatite`, `IOCG & Uranium Vein`,
+`Heavy-Mineral Placer`) with associated ore minerals.
 
 ### Carbonate reefs, aeolian saltation and crater excavation
 

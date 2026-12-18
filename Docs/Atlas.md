@@ -125,11 +125,19 @@ strata from surface outcrop down to the base. A West–East stratigraphic
 cross-section below the plan view slices the active row by physical base
 and surface elevation (coloring upper, lower, oceanic crust and
 gold-highlighted differentiated layers), while each stratum card reports its
-top-down drill-core lithology, P–T metamorphic facies, temperature and pressure.
-Toggle **Local relief &amp; outcrops**
+top-down drill-core rock unit, diagnostic mineral assemblage, P–T metamorphic
+facies, temperature, pressure and any matched metallogenic deposit system with
+ore minerals. Toggle **Local relief &amp; outcrops**
 to run closed-chunk hillslope diffusion, D8 incision and outcrop stripping in
 place and inspect net thickness change and drainage area. Selecting a stratum
 opens its **Origin** event chain.
+
+Open the **Terrain** tab while remapped to fixed cells to inspect the interactive
+3D hierarchical low-poly terrain mesh synthesized from coarse neighbor slopes
+and refined `LocalChunk` subcell strata. Drag to orbit, scroll to zoom, adjust
+vertical exaggeration, switch flat-shaded modes (**Elevation &amp; ice**, **Rock
+lithology**, **Metallogenic deposits**), toggle **Local relief &amp; outcrops**, or
+download the faceted mesh with **Export OBJ**.
 
 ## Trace one deposit
 
