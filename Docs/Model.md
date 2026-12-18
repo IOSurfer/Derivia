@@ -626,6 +626,69 @@ flowchart LR
   F --> H[Subcell columns, elevation, strata and outcrops]
 ```
 
+### Local geomorphic evolution and outcrop exposure
+
+Once a fixed cell is subdivided into a `LocalChunk`, `Derivia::Geo::EvolveLandscape`
+can relax local topography over short geomorphic intervals $\Delta t$ (Myr) on
+the closed subcell domain without altering planetary parcel totals. Each subcell
+$q$ tracks a bedrock datum elevation $b_q$ (initialized at $z_q - H_q = -12000\;\text{m}$),
+updated by differential uplift $U_q$ ($\text{m}\,\text{Myr}^{-1}$) before each
+substep:
+
+$$
+b_q(t+\Delta t)=b_q(t)+U_q\Delta t,\qquad z_q=b_q+H_q .
+$$
+
+On multi-plate chunks, $U_q$ uplifts the higher dominant plate uniformly; on
+single-plate chunks it imposes a symmetric radial dome across the cell. The
+exposed top stratum $\mathbf m_{q,\text{top}}$ defines an effective density
+$\rho_q$ ($\text{kg}\,\text{m}^{-3}$) and mass-weighted lithological
+erodibility $E_q$ from the channel multipliers $\mathbf e=(e_{\text{UCC}},e_{\text{LCC}},e_{\text{NMORB}})$:
+
+$$
+\rho_q=\frac{\mathbf m_{q,\text{top}}\cdot\mathbf 1}{\mathbf m_{q,\text{top}}\cdot(1/2700,1/2900,1/3000)},\qquad
+E_q=\frac{\mathbf m_{q,\text{top}}\cdot\mathbf e}{\mathbf m_{q,\text{top}}\cdot\mathbf 1} .
+$$
+
+For hillslope diffusivity $D_{\text{km}^2/\text{Myr}}$ across cardinal neighbor
+edges of distance $d_{ab}$ (m) and effective contact width $w_{ab}$ (m), plus D8
+steepest-descent drainage area $A_{\text{drain},q}$ ($\text{m}^2$) and
+stream-power rate $K_{\text{Myr}^{-1}}$, proposed outgoing transfers from
+donor $q$ to receiver $p$ are
+
+$$
+M_{\text{diff},ab}=10^6 D_{\text{km}^2/\text{Myr}}
+\frac{|z_a-z_b|}{d_{ab}} w_{ab} E_{\text{donor}} \rho_{\text{donor}}\Delta t,
+\qquad
+\Delta h_{\text{fluv},q}=\min\!\left(
+-\Delta z\left(e^{-K_{\text{Myr}^{-1}}E_q\Delta t\sqrt{A_{\text{drain},q}}/d_{qp}}-1\right),\,
+c_{\max}E_q\Delta t,\,
+0.25\Delta z,\,
+H_q
+\right).
+$$
+
+Total withdrawals per donor subcell are capped at $15\%$ of available crustal
+mass per substep and withdrawn top-down using the exact residual-preserving
+element and mixture split used in the planetary ledger. Removing an upper cap
+layer strips burial depth to zero on underlying strata (`newlyExposedOutcrop`)
+and flips buried differentiated layers to surface outcrops. The solver assumes
+closed local boundaries (mass redistributed only within the chunk) and rejects
+non-positive `dtMyr`, non-positive `erodibility` or subcell steps outside
+$[0,10000]$.
+
+```mermaid
+flowchart LR
+  A[LocalChunk subcells] --> B[Bedrock uplift b_q]
+  B --> C[Top lithology density & erodibility]
+  C --> D[4-neighbor hillslope & D8 stream power]
+  D --> E[Top-down donor withdrawal]
+  E --> F[Deposit downstream & recompute depths]
+  F --> G[Verify chunk mass & element balance]
+  G -->|Next substep| B
+  G -->|Finished| H[Updated relief, drainage & outcrops]
+```
+
 ## References and scope
 
 1. [GPlates finite rotations](https://www.gplates.org/docs/pygplates/generated/pygplates.FiniteRotation.html). Euler pole representation.

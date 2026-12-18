@@ -58,6 +58,13 @@ stacks. Look up each surviving origin with `Session::Trace` in the same run.
 Keep that event journal alongside the index. Cache keys should include run
 identity, epoch, mesh level, subcell resolution and cell ID.
 
+For finer-scale terrain relaxation and outcrop stripping, `Landscape.hpp`
+inside `DeriviaGeo` provides `LandscapeParameters`, `LocalLandscape` and
+`EvolveLandscape(localChunk, params)`. It evolves differential bedrock datum
+uplift, 4-neighbor hillslope diffusion and 8-neighbor D8 stream-power incision
+over closed subcell columns while keeping every crustal rock channel,
+differentiated element mass and stratum origin strictly conserved.
+
 ## Adding a process
 
 An Operator receives a read-only Step after plate rotation. It returns

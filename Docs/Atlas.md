@@ -110,8 +110,13 @@ gnomonic East-North partition of the selected cell. Colors follow the
 active map field using each tile's physical area, dashed borders mark
 subcells crossed by a plate contact, and selecting any polygon displays
 its local elevation relative to the 12 km datum and depth-ordered crustal
-strata from surface outcrop down to the base. Selecting a stratum opens
-its **Origin** event chain.
+strata from surface outcrop down to the base. A West–East stratigraphic
+cross-section below the plan view slices the active row by physical base
+and surface elevation (coloring upper, lower, oceanic crust and
+gold-highlighted differentiated layers). Toggle **Local relief &amp; outcrops**
+to run closed-chunk hillslope diffusion, D8 incision and outcrop stripping in
+place and inspect net thickness change and drainage area. Selecting a stratum
+opens its **Origin** event chain.
 
 ## Trace one deposit
 
