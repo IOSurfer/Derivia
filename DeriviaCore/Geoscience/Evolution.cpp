@@ -30,6 +30,7 @@ void Parameters::Validate() const
     if (!(value >= low && value <= high))
       throw std::invalid_argument(key);
   };
+  processes.Validate();
   check(rings, 2, 256, "rings");
   check(plateCount, 1, std::min(256, 2 * rings * rings), "plate_count");
   check(radiusKm, 100, 100000, "radius_km");
@@ -74,13 +75,20 @@ Mixture State::Inventory() const
 {
   Mixture total = Mixture::Zero();
   for (auto& parcel : parcels)
+  {
     total += parcel.Inventory();
+    for (auto reservoir : { Reservoir::Mantle, Reservoir::Melt, Reservoir::Fluid })
+      for (auto& layer : parcel.Stack(reservoir))
+        total += layer.kg;
+  }
   return total;
 }
 
-Evolution::Evolution(Parameters p)
+Evolution::Evolution(Parameters p, Catalog input)
   : grid(p.rings)
   , area(grid.Area(p.radiusKm * 1000))
+  , catalog(std::move(input))
+  , controls(p.processes)
 {
   p.Validate();
   Random random{ std::mt19937(p.seed) };
@@ -130,53 +138,14 @@ Evolution::Evolution(Parameters p)
     }
     else
       parcel.layers.push_back({ 0, Mixture(0, 0, 7000 * 3000. * area * thickness) });
+    if (controls.mantleKm > 0)
+      parcel.mantle.push_back({ 0, Mixture(0, 0, controls.mantleKm * 1000 * 3300 * area) });
+    for (auto& layer : parcel.layers)
+      layer.origin = state.nextId++;
+    for (auto& layer : parcel.mantle)
+      layer.origin = state.nextId++;
     state.parcels.push_back(std::move(parcel));
   }
 }
 
-std::vector<Event> Evolution::Advance(double dt, std::span<const Operator> processes)
-{
-  if (!(dt > 0 && dt <= 100))
-    throw std::invalid_argument("Invalid step duration");
-  State next = state;
-  next.timeMyr += dt;
-  for (auto& parcel : next.parcels)
-    parcel.normal = Math::Rotate(parcel.normal, next.omega.at(parcel.plate), dt).normalized();
-  std::vector<Transfer> transfers;
-  for (auto& op : processes)
-  {
-    auto requests = op({ next, grid, area, dt });
-    transfers.insert(transfers.end(), requests.begin(), requests.end());
-  }
-  std::vector<Event> events;
-  for (auto [from, to, kg] : transfers)
-  {
-    if (from == to || !(kg > 0 && std::isfinite(kg)) || to < 0 || to >= grid.Size())
-      throw std::invalid_argument("Invalid transfer");
-    auto& layers = next.parcels.at(from).layers;
-    while (kg > 0)
-    {
-      if (layers.empty())
-        throw std::domain_error("Overdrawn parcel");
-      auto& top = layers.back();
-      double available = top.kg.sum();
-      double amount = std::min(kg, available);
-      Mixture moved = top.kg * (amount / available);
-      events.push_back({ next.timeMyr, from, to, top.depositedMyr, moved });
-      if (amount == available)
-        layers.pop_back();
-      else
-        top.kg -= moved;
-      kg -= amount;
-    }
-  }
-  // Deposits become available only after all withdrawals in the step.
-  for (auto& event : events)
-    next.parcels[event.to].layers.push_back({ event.timeMyr, event.kg });
-  auto before = state.Inventory(), after = next.Inventory();
-  if (!after.allFinite() || ((before - after).cwiseAbs().array() > 1e-10 * before.array().max(1.)).any())
-    throw std::logic_error("Mass balance failed");
-  state = std::move(next);
-  return events;
-}
 } // namespace Derivia::Geo

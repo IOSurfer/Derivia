@@ -12,6 +12,18 @@
   "equatorial_field_uT": 30,
   "tilt_deg": 11,
   "multipole_fraction": 0.12,
+  "processes": {
+    "stream_power_per_myr": 0.02,
+    "gap_reach": 1.25,
+    "mantle_km": 30,
+    "boundary_response": 0.12,
+    "transform_ratio": 1.5,
+    "melt_per_myr": 0.05,
+    "emplacement_per_myr": 0.45,
+    "leaching_per_myr": 0.03,
+    "precipitation_per_myr": 0.5,
+    "partition": { "Cu": 0.25, "Ni": 3, "La": 0.08, "U": 0.05 }
+  },
   "step_myr": 2,
   "steps": 10,
   "log_level": "info"

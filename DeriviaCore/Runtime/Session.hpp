@@ -15,7 +15,7 @@ struct LogRecord
   Level level;
   std::string_view code;
   double timeMyr;
-  size_t transfers;
+  size_t events;
 };
 using LogSink = std::function<void(LogRecord)>;
 struct Scenario
@@ -27,20 +27,36 @@ struct Scenario
   double dt;
   Level verbosity;
 };
+/// Merge a typed JSON override object before validation.
+std::string Configure(std::string_view base, std::string_view overrides);
 Scenario Parse(std::string_view config, std::string_view compositions, std::string_view reference);
 struct Abundance
 {
   double knownKg, coveredKg, totalKg;
 };
+/// A read-only window following a committed geological step. Times are in Myr.
+struct Interval
+{
+  double start, end;
+  std::span<const Geo::Event> events;
+};
+using Observer = std::function<void(const Geo::State&, Interval)>;
+/// Owns one isolated simulation. Observers must not re-enter the session.
 class Session
 {
 public:
   explicit Session(Scenario scenario, LogSink sink = {});
   void Tick();
+  void Tick(double durationMyr, const Observer& afterCommit);
+  /// Return the event chain from newest deposit back to an initial layer.
+  std::vector<std::uint64_t> Trace(std::uint64_t id) const;
+  /// Element kilograms in a layer, including selective extraction.
+  double Mass(const Geo::Layer& layer, const std::string& symbol) const;
   const Geo::State& Read() const { return evolution.Read(); }
   const auto& Events() const { return history; }
   const auto& Catalog() const { return scenario.elements; }
   Math::Vec FieldNT(Math::Vec positionInRadii) const;
+  /// Bulk reference estimate and data coverage before differentiation.
   Abundance Query(const Geo::Mixture& mixture, const std::string& symbol) const;
 
 private:

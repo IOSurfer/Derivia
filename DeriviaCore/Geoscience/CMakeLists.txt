@@ -4,20 +4,32 @@ find_package(CLI11 CONFIG REQUIRED)
 if(MSVC)
   add_compile_options(/EHsc /bigobj)
 endif()
+find_package(spdlog 1.12 CONFIG QUIET)
+if(NOT TARGET spdlog::spdlog)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  include(FetchContent)
+  FetchContent_Declare(spdlog
+    URL https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.15.3
+    URL_HASH SHA256=15a04e69c222eb6c01094b5c7ff8a249b36bb22788d72519646fb85feb267e67
+  )
+  FetchContent_MakeAvailable(spdlog)
+endif()
 
 add_library(DeriviaMath STATIC ../Math/Sphere/Sphere.cpp ../Math/Calculus.cpp)
 target_compile_features(DeriviaMath PUBLIC cxx_std_20)
 target_include_directories(DeriviaMath PUBLIC ${DERIVIA_ROOT_DIR})
 target_link_libraries(DeriviaMath PUBLIC Eigen3::Eigen)
 
-add_library(DeriviaGeo STATIC Evolution.cpp Erosion.cpp)
+add_library(DeriviaGeo STATIC Evolution.cpp Erosion.cpp Ledger.cpp Tectonics.cpp Reconstruction.cpp Geochemistry.cpp)
 target_link_libraries(DeriviaGeo PUBLIC DeriviaMath)
 
-add_library(DeriviaRuntime STATIC ../Runtime/Session.cpp)
+add_library(DeriviaRuntime STATIC ../Runtime/Session.cpp ../Runtime/Configuration.cpp)
 target_link_libraries(DeriviaRuntime PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 
 add_executable(DeriviaSim ../../DeriviaApps/Sim.cpp)
-target_link_libraries(DeriviaSim PRIVATE DeriviaRuntime CLI11::CLI11 nlohmann_json::nlohmann_json)
+target_link_libraries(DeriviaSim PRIVATE DeriviaRuntime spdlog::spdlog CLI11::CLI11 nlohmann_json::nlohmann_json)
 
 if(DERIVIA_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)

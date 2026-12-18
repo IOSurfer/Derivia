@@ -165,3 +165,90 @@ TEST_CASE("Regional crust mixing changes surface chemistry without creating mate
     occupied[parcel.plate] = true;
   CHECK(std::all_of(occupied.begin(), occupied.end(), [](bool b) { return b; }));
 }
+
+TEST_CASE("Selective extraction enriches copper and conserves all known elements near depletion")
+{
+  auto scenario = Example();
+  scenario.parameters.rings = 4;
+  Geo::Evolution e(scenario.parameters, scenario.elements);
+  const auto original = e.Read().Elements(scenario.elements);
+  double stock = e.Read().parcels.front().mantle.back().kg.sum();
+  Geo::Operator melt = [&](const Geo::Step&) { return std::vector<Geo::Transfer>{ { 0, 0, stock * 0.1, Geo::Process::Melting, Geo::Reservoir::Mantle, Geo::Reservoir::Melt } }; };
+  e.Advance(1, std::span(&melt, 1));
+  auto& layer = e.Read().parcels.front().melt.back();
+  auto index = std::distance(scenario.elements.begin(), scenario.elements.find("Cu"));
+  CHECK(layer.elements[index] / layer.kg.sum() > scenario.elements.at("Cu").fraction.z());
+  double mass = layer.kg.sum();
+  Geo::Operator leach = [&](const Geo::Step&)
+  { return std::vector<Geo::Transfer>{ { 0, 0, std::nextafter(mass, 0.), Geo::Process::Leaching, Geo::Reservoir::Melt, Geo::Reservoir::Fluid } }; };
+  e.Advance(1, std::span(&leach, 1));
+  const auto& residue = e.Read().parcels.front().melt.back();
+  CHECK(std::abs(residue.elements.sum() / residue.kg.sum() - 1) < 1e-10);
+  CHECK(e.Read().Elements(scenario.elements).isApprox(original));
+}
+
+TEST_CASE("A committed interval reports ordered provenance and process families")
+{
+  auto scenario = Example();
+  scenario.parameters.rings = 12;
+  Runtime::Session s(scenario);
+  std::array<bool, 10> seen{};
+  int windows = 0;
+  for (int i = 0; i < 8; ++i)
+    s.Tick(3,
+           [&](auto& state, Runtime::Interval tick)
+           {
+             ++windows;
+             CHECK(tick.end == state.timeMyr);
+             CHECK(tick.start == tick.end - 3);
+             for (auto& event : tick.events)
+             {
+               seen[static_cast<int>(event.process)] = true;
+               REQUIRE(event.id > event.parent);
+               if (event.parent)
+               {
+                 auto trace = s.Trace(event.id);
+                 REQUIRE(trace.size() >= 2);
+                 CHECK(trace[1] == event.parent);
+               }
+             }
+           });
+  CHECK(windows == 8);
+  for (int i = 0; i < 10; ++i)
+  {
+    CAPTURE(i);
+    CHECK(seen[i]);
+  }
+  CHECK_THROWS(s.Trace(0));
+}
+
+TEST_CASE("Typed overrides preserve unmodified settings and reject invalid processes")
+{
+  auto config = Runtime::Configure(Load("example"), R"({"processes":{"gap_reach":0},"steps":3})");
+  auto parse = [&](std::string data) { return Runtime::Parse(data, Load("compositions"), ""); };
+  auto s = parse(config);
+  CHECK(s.steps == 3);
+  CHECK(s.parameters.processes.reach == 0);
+  CHECK(s.parameters.processes.partition.at("Ni") == 3);
+  CHECK_THROWS(parse(Runtime::Configure(config, R"({"processes":{"melt_per_myr":-1}})")));
+  CHECK_THROWS(parse(Runtime::Configure(config, R"({"processes":{"partition":{"Xx":1}}})")));
+  CHECK_THROWS(parse(Runtime::Configure(config, R"({"processes":{"typo":0}})")));
+}
+
+TEST_CASE("Drainage-limited incision is bounded by capped erosion")
+{
+  Geo::Parameters p;
+  p.rings = 8;
+  p.continentalFraction = 1;
+  Geo::Evolution e(p);
+  Geo::Step step{ e.Read(), e.Grid(), e.Area(), 1 };
+  auto limited = Geo::Erosion(100, 1e-5)(step);
+  auto capped = Geo::Erosion(100)(step);
+  REQUIRE_FALSE(limited.empty());
+  REQUIRE(limited.size() == capped.size());
+  for (size_t i = 0; i < limited.size(); ++i)
+  {
+    CHECK(limited[i].from == capped[i].from);
+    CHECK(limited[i].kg < capped[i].kg);
+  }
+}
