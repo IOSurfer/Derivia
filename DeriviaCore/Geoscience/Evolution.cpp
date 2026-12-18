@@ -1,10 +1,14 @@
 #include "Evolution.hpp"
-#include <cmath>
+#include "DeriviaCore/Math/Noise.hpp"
 #include <algorithm>
-#include <numeric>
+#include <array>
+#include <cmath>
 #include <numbers>
+#include <numeric>
 #include <random>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_set>
 
 namespace Derivia::Geo
 {
@@ -21,6 +25,33 @@ struct Random
     return { r * std::cos(a), r * std::sin(a), z };
   }
 };
+
+int GeochemicalGroup(std::string_view sym)
+{
+  static const std::unordered_set<std::string_view> chalcophile{ "Cu", "Zn", "Pb", "Ag", "Au", "As", "Sb", "Bi", "Se", "Te", "Hg", "Cd", "S", "Mo", "In", "Tl", "Ge", "Ga" };
+  static const std::unordered_set<std::string_view> siderophile{ "Fe", "Ni", "Co", "Cr", "Mn", "V", "Pt", "Pd", "Ir", "Ru", "Rh", "Os", "W", "Re" };
+  static const std::unordered_set<std::string_view> volatileBasin{ "Cl", "Br", "F", "B", "P", "Li", "Sr", "Ca", "Mg" };
+  if (chalcophile.contains(sym))
+    return 1;
+  if (siderophile.contains(sym))
+    return 2;
+  if (volatileBasin.contains(sym))
+    return 3;
+  return 0; // Lithophile (REE, U, Th, Zr, Nb, Hf, Ta, K, Rb, Cs, Ba, Be, Y, Sc, Ti, Al, Si, O)
+}
+
+bool IsMajorMatrixElement(std::string_view sym)
+{
+  return sym == "O" || sym == "Si" || sym == "Al" || sym == "Ca" || sym == "Na" || sym == "K" || sym == "Mg";
+}
+
+std::uint64_t HashSymbol(std::string_view sym)
+{
+  std::uint64_t h = 14695981039346656037ull;
+  for (unsigned char c : sym)
+    h = (h ^ c) * 1099511628211ull;
+  return h;
+}
 } // namespace
 
 void Parameters::Validate() const
@@ -131,6 +162,7 @@ Evolution::Evolution(Parameters p, Catalog input)
   std::iota(rank.begin(), rank.end(), 0);
   std::stable_sort(rank.begin(), rank.end(), [&](int a, int b) { return scores[a] > scores[b]; });
   std::vector<bool> continental(grid.Size());
+  std::vector<int> contOrder;
   double remaining = 4 * pi * p.continentalFraction;
   for (int id : rank)
   {
@@ -138,8 +170,21 @@ Evolution::Evolution(Parameters p, Catalog input)
     if (remaining < area / 2)
       break;
     continental[id] = true;
+    contOrder.push_back(id);
     remaining -= area;
   }
+  std::vector<double> interiorRank(grid.Size(), 0.0);
+  const int contCount = static_cast<int>(contOrder.size());
+  for (int k = 0; k < contCount; ++k)
+    interiorRank[contOrder[static_cast<size_t>(k)]] = contCount > 1 ? 1.0 - static_cast<double>(k) / static_cast<double>(contCount - 1) : 1.0;
+
+  Math::FractalParameters hypsoFbm{};
+  hypsoFbm.octaves = 4;
+  hypsoFbm.frequency = 2.4;
+  hypsoFbm.lacunarity = 2.1;
+  hypsoFbm.gain = 0.5;
+  hypsoFbm.basis = Math::NoiseBasis::Simplex;
+
   const Vec secondary = random.Direction();
   const Vec mixingAxis = random.Direction();
   for (int i = 0; i < grid.Size(); ++i)
@@ -152,17 +197,22 @@ Evolution::Evolution(Parameters p, Catalog input)
         id = j;
     Parcel parcel{ id, normal, {} };
     double texture = std::sin(7 * normal.dot(secondary));
-    double thickness = 1 + 0.08 * texture;
+    const double reliefNoise = Math::Fbm3D(normal, static_cast<std::uint64_t>(p.seed) ^ 0x51a7u, hypsoFbm);
     if (continental[i])
     {
-      double lower = 20000 * 2900. * area * thickness;
-      double upper = 14000 * 2700. * area * thickness;
+      // McKenzie (1978) passive-margin to cratonic shield thickness profile (m).
+      const double totalKm = std::clamp(17.8 + 11.2 * std::pow(interiorRank[i], 2.2) + 2.4 * reliefNoise, 16.4, 35.0);
+      const double lower = (totalKm * 0.58 * 1000.0) * 2900.0 * area;
+      const double upper = (totalKm * 0.42 * 1000.0) * 2700.0 * area;
       double exchanged = upper * p.crustMixing * (0.5 + 0.5 * std::sin(9 * normal.dot(mixingAxis) + texture));
       parcel.layers.push_back({ 0, Mixture(exchanged, lower - exchanged, 0) });
       parcel.layers.push_back({ 0, Mixture(upper - exchanged, exchanged, 0) });
     }
     else
-      parcel.layers.push_back({ 0, Mixture(0, 0, 7000 * 3000. * area * thickness) });
+    {
+      const double oceanKm = std::clamp(7.0 * (1.0 + 0.08 * reliefNoise), 5.5, 8.5);
+      parcel.layers.push_back({ 0, Mixture(0, 0, oceanKm * 1000.0 * 3000.0 * area) });
+    }
     if (controls.mantleKm > 0)
       parcel.mantle.push_back({ 0, Mixture(0, 0, controls.mantleKm * 1000 * 3300 * area) });
     for (auto& layer : parcel.layers)
@@ -170,6 +220,106 @@ Evolution::Evolution(Parameters p, Catalog input)
     for (auto& layer : parcel.mantle)
       layer.origin = state.nextId++;
     state.parcels.push_back(std::move(parcel));
+  }
+
+  // Initialize Goldschmidt-grouped regional geochemical provinces via conservative Sinkhorn-Knopp scaling.
+  if (controls.partition.size() > 8 && !catalog.empty())
+  {
+    const int nCells = grid.Size();
+    const int nElem = static_cast<int>(catalog.size());
+    std::vector<Layer*> layers;
+    std::vector<int> layerCell;
+    layers.reserve(static_cast<size_t>(nCells) * 2);
+    layerCell.reserve(static_cast<size_t>(nCells) * 2);
+    for (int i = 0; i < nCells; ++i)
+    {
+      for (auto& layer : state.parcels[static_cast<size_t>(i)].layers)
+      {
+        layers.push_back(&layer);
+        layerCell.push_back(i);
+      }
+    }
+    const int nLayers = static_cast<int>(layers.size());
+    if (nLayers > 0)
+    {
+      Math::FractalParameters provFbm{};
+      provFbm.octaves = 4;
+      provFbm.frequency = 3.2;
+      provFbm.lacunarity = 2.15;
+      provFbm.gain = 0.5;
+      provFbm.basis = Math::NoiseBasis::Simplex;
+
+      std::vector<std::array<double, 4>> groupNoise(static_cast<size_t>(nCells));
+      for (int i = 0; i < nCells; ++i)
+      {
+        const Vec c = grid.Center(i);
+        for (int g = 0; g < 4; ++g)
+          groupNoise[static_cast<size_t>(i)][static_cast<size_t>(g)] =
+            Math::Fbm3D(c, static_cast<std::uint64_t>(p.seed) ^ (0x9e3779b97f4a7c15ull * static_cast<std::uint64_t>(g + 1)), provFbm);
+      }
+
+      std::vector<int> elemGroup(static_cast<size_t>(nElem), 0);
+      std::vector<bool> elemMajor(static_cast<size_t>(nElem), false);
+      std::vector<std::uint64_t> elemSeed(static_cast<size_t>(nElem), 0);
+      std::vector<Mixture> elemFrac(static_cast<size_t>(nElem));
+      {
+        int e = 0;
+        for (const auto& [sym, entry] : catalog)
+        {
+          elemGroup[static_cast<size_t>(e)] = GeochemicalGroup(sym);
+          elemMajor[static_cast<size_t>(e)] = IsMajorMatrixElement(sym);
+          elemSeed[static_cast<size_t>(e)] = static_cast<std::uint64_t>(p.seed) ^ HashSymbol(sym);
+          elemFrac[static_cast<size_t>(e)] = entry.fraction;
+          ++e;
+        }
+      }
+
+      Eigen::MatrixXd mat(nLayers, nElem);
+      Eigen::VectorXd rowTarget(nLayers);
+      Eigen::VectorXd colTarget = Eigen::VectorXd::Zero(nElem);
+
+      for (int l = 0; l < nLayers; ++l)
+      {
+        const int cIdx = layerCell[static_cast<size_t>(l)];
+        const Vec c = grid.Center(cIdx);
+        const Mixture& kg = layers[static_cast<size_t>(l)]->kg;
+        rowTarget(l) = kg.sum();
+        for (int e = 0; e < nElem; ++e)
+        {
+          const double baseMass = std::max(0.0, elemFrac[static_cast<size_t>(e)].dot(kg));
+          colTarget(e) += baseMass;
+          if (!(baseMass > 0.0))
+          {
+            mat(l, e) = 0.0;
+            continue;
+          }
+          const double fGrp = groupNoise[static_cast<size_t>(cIdx)][static_cast<size_t>(elemGroup[static_cast<size_t>(e)])];
+          const double fEl = Math::Fbm3D(c, elemSeed[static_cast<size_t>(e)], provFbm);
+          const double amp =
+            elemMajor[static_cast<size_t>(e)] ? std::clamp(std::exp(0.04 * fGrp + 0.03 * fEl), 0.90, 1.12) : std::clamp(std::exp(0.25 * fGrp + 1.05 * fEl), 0.15, 6.5);
+          mat(l, e) = baseMass * amp;
+        }
+      }
+
+      for (int iter = 0; iter < 16; ++iter)
+      {
+        for (int e = 0; e < nElem; ++e)
+        {
+          const double s = mat.col(e).sum();
+          if (s > 0.0 && colTarget(e) > 0.0)
+            mat.col(e) *= (colTarget(e) / s);
+        }
+        for (int l = 0; l < nLayers; ++l)
+        {
+          const double s = mat.row(l).sum();
+          if (s > 0.0 && rowTarget(l) > 0.0)
+            mat.row(l) *= (rowTarget(l) / s);
+        }
+      }
+
+      for (int l = 0; l < nLayers; ++l)
+        layers[static_cast<size_t>(l)]->elements = mat.row(l).transpose();
+    }
   }
 }
 

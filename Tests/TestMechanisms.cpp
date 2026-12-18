@@ -395,27 +395,33 @@ TEST_CASE("Goldschmidt partitioning preset differentiates elemental distribution
   std::vector<double> cuShare(static_cast<size_t>(n), 0.0);
   std::vector<double> laShare(static_cast<size_t>(n), 0.0);
   std::vector<double> niShare(static_cast<size_t>(n), 0.0);
+  std::vector<double> uShare(static_cast<size_t>(n), 0.0);
   for (int i = 0; i < n; ++i)
   {
-    double tot = 0.0, cuKg = 0.0, laKg = 0.0, niKg = 0.0;
+    double tot = 0.0, cuKg = 0.0, laKg = 0.0, niKg = 0.0, uKg = 0.0;
     for (const auto& l : s.Read().parcels[static_cast<size_t>(i)].layers)
     {
       tot += l.kg.sum();
       cuKg += s.Mass(l, "Cu");
       laKg += s.Mass(l, "La");
       niKg += s.Mass(l, "Ni");
+      uKg += s.Mass(l, "U");
     }
     if (tot > 0.0)
     {
       cuShare[static_cast<size_t>(i)] = cuKg / tot;
       laShare[static_cast<size_t>(i)] = laKg / tot;
       niShare[static_cast<size_t>(i)] = niKg / tot;
+      uShare[static_cast<size_t>(i)] = uKg / tot;
     }
   }
   double maxRatioSpread = 0.0;
   double minRatio = 1.0e9, maxRatio = 0.0;
+  double mLa = 0.0, mU = 0.0;
   for (int i = 0; i < n; ++i)
   {
+    mLa += laShare[static_cast<size_t>(i)];
+    mU += uShare[static_cast<size_t>(i)];
     if (niShare[static_cast<size_t>(i)] > 0.0)
     {
       const double r = laShare[static_cast<size_t>(i)] / niShare[static_cast<size_t>(i)];
@@ -424,6 +430,19 @@ TEST_CASE("Goldschmidt partitioning preset differentiates elemental distribution
     }
     maxRatioSpread = std::max(maxRatioSpread, std::abs(cuShare[static_cast<size_t>(i)] - laShare[static_cast<size_t>(i)]));
   }
+  mLa /= n;
+  mU /= n;
+  double num = 0.0, dLa = 0.0, dU = 0.0;
+  for (int i = 0; i < n; ++i)
+  {
+    const double a = laShare[static_cast<size_t>(i)] - mLa;
+    const double b = uShare[static_cast<size_t>(i)] - mU;
+    num += a * b;
+    dLa += a * a;
+    dU += b * b;
+  }
+  const double corrLaU = (dLa > 0.0 && dU > 0.0) ? num / std::sqrt(dLa * dU) : 1.0;
+  CHECK(corrLaU < 0.90);
   CHECK(maxRatio > minRatio * 1.05);
   CHECK(maxRatioSpread > 0.0);
 }
