@@ -99,12 +99,16 @@ let fixed = false,
   terrainExag = 4,
   viewMode: "globe" | "flat" | "lowpoly3d" = "globe",
   planetExag = 18,
-  planetOcean = true;
+  planetOcean = true,
+  planetDetail = true,
+  planetDayNight = true,
+  planetAxis = true;
 let run: Run,
   frame: Parcel[],
   layers: ReturnType<typeof values>,
   planetMesh: PlanetLowPolyMesh | undefined,
   planetMeshFixed: boolean | undefined,
+  planetMeshDetail: number | undefined,
   step = 0,
   id = 0,
   subcell = 0,
@@ -941,9 +945,15 @@ function paint() {
   map.colors = layers.colors;
   map.request();
   if (viewMode === "lowpoly3d" && run.data.mesh) {
-    if (!planetMesh || planetMeshFixed !== fixed) {
-      planetMesh = buildPlanetLowPoly(run);
+    const reqDetail: 0 | 1 = planetDetail ? 1 : 0;
+    if (
+      !planetMesh ||
+      planetMeshFixed !== fixed ||
+      planetMeshDetail !== reqDetail
+    ) {
+      planetMesh = buildPlanetLowPoly(run, reqDetail);
       planetMeshFixed = fixed;
+      planetMeshDetail = reqDetail;
       planetView.setMesh(planetMesh);
     }
     const oceanStyled = [
@@ -955,12 +965,33 @@ function paint() {
       "ocean_current",
       "civ",
     ].includes(o.field);
+    let sunDeclDeg = 14;
+    let cityCells: number[] = [];
+    if (fixed && run.data.mesh.overlaps) {
+      const eras = run.eras();
+      cityCells = eras.settlements.map((s) => s.cell);
+      if (
+        o.seasonMonth != null &&
+        o.seasonMonth >= 0 &&
+        o.seasonMonth < eras.finalYear.length
+      ) {
+        sunDeclDeg = eras.finalYear[o.seasonMonth].solarDeclinationDeg;
+      } else {
+        sunDeclDeg = eras.planet.obliquityDeg * 0.6;
+      }
+    }
     planetView.setAppearance(
       layers.colors,
       planetExag,
       planetOcean,
       oceanStyled,
       id,
+      {
+        dayNight: planetDayNight,
+        showAxis: planetAxis,
+        sunDeclinationDeg: sunDeclDeg,
+        cityCells,
+      },
     );
   }
   for (const b of $("fields").querySelectorAll("button")) {
@@ -1169,6 +1200,7 @@ function load(data: unknown) {
   const next = new Run(data as import("./model.ts").Snapshot);
   planetMesh = undefined;
   planetMeshFixed = undefined;
+  planetMeshDetail = undefined;
   map.setFrame(next.data.parcels);
   input("remap").checked = false;
   run = next;
@@ -1327,9 +1359,21 @@ $("planetOcean").onchange = () => {
   planetOcean = input("planetOcean").checked;
   paint();
 };
+$("planetDetail").onchange = () => {
+  planetDetail = input("planetDetail").checked;
+  paint();
+};
+$("planetDayNight").onchange = () => {
+  planetDayNight = input("planetDayNight").checked;
+  paint();
+};
+$("planetAxis").onchange = () => {
+  planetAxis = input("planetAxis").checked;
+  paint();
+};
 $("exportPlanetObj").onclick = () => {
   if (!run.data.mesh) return;
-  const mesh = planetMesh ?? buildPlanetLowPoly(run);
+  const mesh = planetMesh ?? buildPlanetLowPoly(run, planetDetail ? 1 : 0);
   const blob = new Blob(
     [exportPlanetLowPolyOBJ(mesh, planetExag, planetOcean)],
     { type: "text/plain" },

@@ -345,9 +345,12 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
     obj.includes("\nv ") && obj.includes("\nvn ") && obj.includes("\nf "),
   );
 
-  const planetMesh = buildPlanetLowPoly(run);
+  const planetMesh = buildPlanetLowPoly(run, 0);
   assert.equal(planetMesh.triangles.length, 2 * data.parcels.length - 4);
-  const planetObj = exportPlanetLowPolyOBJ(planetMesh, 18, true);
+  const finePlanet = buildPlanetLowPoly(run, 1);
+  assert.equal(finePlanet.triangles.length, 4 * (2 * data.parcels.length - 4));
+  assert.equal(finePlanet.parentCell.length, finePlanet.centers.length);
+  const planetObj = exportPlanetLowPolyOBJ(finePlanet, 18, true);
   assert.ok(planetObj.includes("g land") && planetObj.includes("g ocean"));
 
   const eras = run.eras();

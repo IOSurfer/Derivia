@@ -92,6 +92,12 @@ try {
     await page.click("#lowpoly3d");
     await page.locator("#planet3d").waitFor();
     await page.locator("#exportPlanetObj").waitFor();
+    await page.uncheck("#planetDetail");
+    await page.check("#planetDetail");
+    await page.uncheck("#planetDayNight");
+    await page.check("#planetDayNight");
+    await page.uncheck("#planetAxis");
+    await page.check("#planetAxis");
     await page.uncheck("#planetOcean");
     await page.check("#planetOcean");
     await page.screenshot({ path: resolve(dir, "Atlas-planet3d.png") });

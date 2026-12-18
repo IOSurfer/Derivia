@@ -22,6 +22,11 @@ export class PlanetLowPolyView {
   zoom = 1.05;
   exaggeration = 18;
   showOcean = true;
+  dayNight = true;
+  showAxis = true;
+  sunDeclinationDeg = 14;
+  sunLongitudeRad = 0.65;
+  cityCells: number[] = [];
   selected = 0;
   mesh?: PlanetLowPolyMesh;
   vertexColors: string[] = [];
@@ -66,7 +71,8 @@ export class PlanetLowPolyView {
         const d0 = (px - t.x0) ** 2 + (py - t.y0) ** 2;
         const d1 = (px - t.x1) ** 2 + (py - t.y1) ** 2;
         const d2 = (px - t.x2) ** 2 + (py - t.y2) ** 2;
-        return d0 <= d1 && d0 <= d2 ? t.a : d1 <= d2 ? t.b : t.c;
+        const raw = d0 <= d1 && d0 <= d2 ? t.a : d1 <= d2 ? t.b : t.c;
+        return this.mesh ? this.mesh.parentCell[raw] : raw;
       }
       return -1;
     };
@@ -124,6 +130,12 @@ export class PlanetLowPolyView {
     showOcean: boolean,
     isOceanFieldStyle: boolean,
     selected: number,
+    opts?: {
+      dayNight?: boolean;
+      showAxis?: boolean;
+      sunDeclinationDeg?: number;
+      cityCells?: number[];
+    },
   ) {
     this.vertexColors = colors;
     if (this.exaggeration !== exaggeration || this.showOcean !== showOcean) {
@@ -133,6 +145,13 @@ export class PlanetLowPolyView {
     }
     this.isOceanFieldStyle = isOceanFieldStyle;
     this.selected = selected;
+    if (opts) {
+      if (opts.dayNight !== undefined) this.dayNight = opts.dayNight;
+      if (opts.showAxis !== undefined) this.showAxis = opts.showAxis;
+      if (opts.sunDeclinationDeg !== undefined)
+        this.sunDeclinationDeg = opts.sunDeclinationDeg;
+      if (opts.cityCells !== undefined) this.cityCells = opts.cityCells;
+    }
     this.request();
   }
 
@@ -145,7 +164,6 @@ export class PlanetLowPolyView {
     this.selected = cell;
     const c = this.mesh?.centers[cell];
     if (c) {
-      // Align world normal c with camera +Z axis: rotX(pitch) * rotY(yaw) * [x, z, y]
       this.yaw = -Math.atan2(c[0], c[1]);
       this.pitch = Math.asin(Math.max(-0.98, Math.min(0.98, c[2])));
     }
@@ -199,7 +217,6 @@ export class PlanetLowPolyView {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle deep-space atmospheric backdrop halo
     const baseR = Math.min(w, h) * 0.37 * this.zoom;
     const bg = ctx.createRadialGradient(
       w * 0.5,
@@ -218,6 +235,75 @@ export class PlanetLowPolyView {
       sy = Math.sin(this.yaw);
     const cp = Math.cos(this.pitch),
       sp = Math.sin(this.pitch);
+    const camDist = 3.6;
+
+    const project = (px: number, py: number, pz: number) => {
+      const rx = cy * px + sy * pz;
+      const rz0 = -sy * px + cy * pz;
+      const ry = cp * py - sp * rz0;
+      const rz = sp * py + cp * rz0;
+      const persp = camDist / (camDist - rz);
+      return {
+        rx,
+        ry,
+        rz,
+        sx: w * 0.5 + rx * baseR * persp,
+        sy: h * 0.5 - ry * baseR * persp,
+      };
+    };
+
+    const drawGuides = (front: boolean) => {
+      if (!this.showAxis) return;
+      const steps = 48;
+      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = front
+        ? "rgba(130, 210, 224, 0.42)"
+        : "rgba(130, 210, 224, 0.14)";
+      ctx.setLineDash([4, 4]);
+      for (let k = 0; k < steps; k++) {
+        const a0 = (2 * Math.PI * k) / steps;
+        const a1 = (2 * Math.PI * (k + 1)) / steps;
+        const p0 = project(1.035 * Math.cos(a0), 0, 1.035 * Math.sin(a0));
+        const p1 = project(1.035 * Math.cos(a1), 0, 1.035 * Math.sin(a1));
+        const isFront = 0.5 * (p0.rz + p1.rz) >= 0;
+        if (isFront !== front) continue;
+        ctx.beginPath();
+        ctx.moveTo(p0.sx, p0.sy);
+        ctx.lineTo(p1.sx, p1.sy);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      const pN = project(0, 1.3, 0);
+      const pS = project(0, -1.3, 0);
+      const pO = project(0, 0, 0);
+      const drawHalfAxis = (endP: typeof pN, label: string) => {
+        const isFront = endP.rz >= 0;
+        if (isFront !== front) return;
+        ctx.strokeStyle = isFront
+          ? "rgba(255, 199, 115, 0.85)"
+          : "rgba(255, 199, 115, 0.25)";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(pO.sx, pO.sy);
+        ctx.lineTo(endP.sx, endP.sy);
+        ctx.stroke();
+
+        ctx.fillStyle = label === "N" ? "#57b4ac" : "#d57c66";
+        ctx.beginPath();
+        ctx.arc(endP.sx, endP.sy, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#08131c";
+        ctx.font = "bold 10px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, endP.sx, endP.sy + 0.5);
+      };
+      drawHalfAxis(pN, "N");
+      drawHalfAxis(pS, "S");
+    };
+
+    drawGuides(false);
 
     const n = this.displaced.length;
     const vx = new Float64Array(n);
@@ -226,27 +312,31 @@ export class PlanetLowPolyView {
     const sx = new Float64Array(n);
     const syArr = new Float64Array(n);
 
-    const camDist = 3.6;
     for (let i = 0; i < n; i++) {
       const p = this.displaced[i];
-      const rx = cy * p[0] + sy * p[2];
-      const rz0 = -sy * p[0] + cy * p[2];
-      const ry = cp * p[1] - sp * rz0;
-      const rz = sp * p[1] + cp * rz0;
-      vx[i] = rx;
-      vy[i] = ry;
-      vz[i] = rz;
-      const persp = camDist / (camDist - rz);
-      sx[i] = w * 0.5 + rx * baseR * persp;
-      syArr[i] = h * 0.5 - ry * baseR * persp;
+      const pr = project(p[0], p[1], p[2]);
+      vx[i] = pr.rx;
+      vy[i] = pr.ry;
+      vz[i] = pr.rz;
+      sx[i] = pr.sx;
+      syArr[i] = pr.sy;
     }
 
     const parsed = this.vertexColors.map(parseColor);
-    const lightDir: Vec = [0.52, 0.58, 0.63];
-    const lightLen = Math.hypot(...lightDir);
-    const lx = lightDir[0] / lightLen,
-      ly = lightDir[1] / lightLen,
-      lz = lightDir[2] / lightLen;
+    const decl = (this.sunDeclinationDeg * Math.PI) / 180;
+    const sunWorldX = Math.cos(decl) * Math.cos(this.sunLongitudeRad);
+    const sunWorldY = Math.sin(decl);
+    const sunWorldZ = Math.cos(decl) * Math.sin(this.sunLongitudeRad);
+    const sunRx = cy * sunWorldX + sy * sunWorldZ;
+    const sunRz0 = -sy * sunWorldX + cy * sunWorldZ;
+    const sunRy = cp * sunWorldY - sp * sunRz0;
+    const sunRz = sp * sunWorldY + cp * sunRz0;
+
+    const camLight: Vec = [0.52, 0.58, 0.63];
+    const camLen = Math.hypot(...camLight);
+    const clx = camLight[0] / camLen,
+      cly = camLight[1] / camLen,
+      clz = camLight[2] / camLen;
 
     const tris: {
       a: number;
@@ -268,46 +358,70 @@ export class PlanetLowPolyView {
       const ny = az * bx - ax * bz;
       const nz = ax * by - ay * bx;
       const nLen = Math.hypot(nx, ny, nz);
-      if (nLen === 0) continue;
-      // Back-face cull in view space (camera sits on +Z)
-      if (nz / nLen < -0.05) continue;
+      if (nLen === 0 || nz / nLen < -0.05) continue;
 
       const ux = nx / nLen,
         uy = ny / nLen,
         uz = nz / nLen;
-      const ndl = Math.max(0, ux * lx + uy * ly + uz * lz);
       const isOceanTri =
         this.showOcean &&
         m.isWater[a] === 1 &&
         m.isWater[b] === 1 &&
         m.isWater[c] === 1;
 
-      const c0 = parsed[a] ?? [120, 140, 110];
-      const c1 = parsed[b] ?? [120, 140, 110];
-      const c2 = parsed[c] ?? [120, 140, 110];
-      const r = Math.round((c0[0] + c1[0] + c2[0]) / 3);
-      const g = Math.round((c0[1] + c1[1] + c2[1]) / 3);
-      const bl = Math.round((c0[2] + c1[2] + c2[2]) / 3);
-      const spec =
-        isOceanTri && this.isOceanFieldStyle ? Math.pow(ndl, 10) * 34 : 0;
-      const shade = 0.42 + 0.68 * ndl;
-      const rr = Math.min(255, Math.round(r * shade + spec));
-      const gg = Math.min(255, Math.round(g * shade + spec));
-      const bb = Math.min(255, Math.round(bl * shade + spec));
+      const c0 = parsed[m.parentCell[a]] ?? [120, 140, 110];
+      const c1 = parsed[m.parentCell[b]] ?? [120, 140, 110];
+      const c2 = parsed[m.parentCell[c]] ?? [120, 140, 110];
+      const r = (c0[0] + c1[0] + c2[0]) / 3;
+      const g = (c0[1] + c1[1] + c2[1]) / 3;
+      const bl = (c0[2] + c1[2] + c2[2]) / 3;
+
+      let rr = 0,
+        gg = 0,
+        bb = 0;
+      if (this.dayNight) {
+        const cx = vx[a] + vx[b] + vx[c];
+        const cyM = vy[a] + vy[b] + vy[c];
+        const cz = vz[a] + vz[b] + vz[c];
+        const cLen = Math.hypot(cx, cyM, cz) || 1;
+        const cDotS = (cx * sunRx + cyM * sunRy + cz * sunRz) / cLen;
+        const ndl = Math.max(0, ux * sunRx + uy * sunRy + uz * sunRz);
+        const dayW = Math.max(0, Math.min(1, (cDotS + 0.14) / 0.22));
+        const twilight = Math.max(0, 1 - Math.abs(cDotS + 0.03) / 0.11);
+        const shade = 0.15 + (0.28 + 0.82 * ndl - 0.15) * dayW;
+        const spec =
+          isOceanTri && this.isOceanFieldStyle && dayW > 0.2
+            ? Math.pow(ndl, 10) * 32 * dayW
+            : 0;
+        rr = Math.min(255, Math.round(r * shade + twilight * 26 + spec));
+        gg = Math.min(255, Math.round(g * shade + twilight * 10 + spec));
+        bb = Math.min(
+          255,
+          Math.round(bl * shade + (1 - dayW) * 8 - twilight * 5 + spec),
+        );
+      } else {
+        const ndl = Math.max(0, ux * clx + uy * cly + uz * clz);
+        const spec =
+          isOceanTri && this.isOceanFieldStyle ? Math.pow(ndl, 10) * 34 : 0;
+        const shade = 0.42 + 0.68 * ndl;
+        rr = Math.min(255, Math.round(r * shade + spec));
+        gg = Math.min(255, Math.round(g * shade + spec));
+        bb = Math.min(255, Math.round(bl * shade + spec));
+      }
 
       tris.push({
         a,
         b,
         c,
         depth: (vz[a] + vz[b] + vz[c]) / 3,
-        fill: `rgb(${rr},${gg},${bb})`,
+        fill: `rgb(${Math.max(0, rr)},${Math.max(0, gg)},${Math.max(0, bb)})`,
       });
     }
 
     tris.sort((p, q) => p.depth - q.depth);
     this.hitTris = new Array(tris.length);
 
-    ctx.lineWidth = 0.6;
+    ctx.lineWidth = m.detailLevel > 0 ? 0.35 : 0.6;
     ctx.lineJoin = "round";
     ctx.strokeStyle = "rgba(7, 17, 26, 0.22)";
     for (let i = 0; i < tris.length; i++) {
@@ -328,6 +442,26 @@ export class PlanetLowPolyView {
       ctx.fill();
       ctx.stroke();
     }
+
+    // Night-side city lights
+    if (this.dayNight && this.cityCells.length > 0) {
+      for (const cIdx of this.cityCells) {
+        if (cIdx < 0 || cIdx >= n || vz[cIdx] <= 0.05) continue;
+        const cDotS = vx[cIdx] * sunRx + vy[cIdx] * sunRy + vz[cIdx] * sunRz;
+        if (cDotS >= 0.04) continue;
+        const intensity = Math.min(1, (-cDotS + 0.06) * 2.5);
+        ctx.fillStyle = `rgba(255, 206, 102, ${(0.35 * intensity).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx[cIdx], syArr[cIdx], 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(255, 232, 160, ${(0.9 * intensity).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx[cIdx], syArr[cIdx], 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    drawGuides(true);
 
     if (this.selected >= 0 && this.selected < n && vz[this.selected] > -0.1) {
       ctx.beginPath();

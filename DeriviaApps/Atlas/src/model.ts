@@ -3967,27 +3967,55 @@ export type PlanetLowPolyMesh = {
   elevMeters: Float64Array;
   iceMeters: Float64Array;
   isWater: Uint8Array;
+  parentCell: Int32Array;
+  detailLevel: number;
   radiusMeters: number;
   triangles: [number, number, number][];
 };
 
-export function buildPlanetLowPoly(run: Run): PlanetLowPolyMesh {
+function smoothNoise3D(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x),
+    iy = Math.floor(y),
+    iz = Math.floor(z);
+  const fx = x - ix,
+    fy = y - iy,
+    fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx),
+    v = fy * fy * (3 - 2 * fy),
+    w = fz * fz * (3 - 2 * fz);
+  const h = (dx: number, dy: number, dz: number) =>
+    terrainHash01(seed, ix + dx, iy + dy, iz + dz, 11);
+  const c00 = h(0, 0, 0) * (1 - u) + h(1, 0, 0) * u;
+  const c10 = h(0, 1, 0) * (1 - u) + h(1, 1, 0) * u;
+  const c01 = h(0, 0, 1) * (1 - u) + h(1, 0, 1) * u;
+  const c11 = h(0, 1, 1) * (1 - u) + h(1, 1, 1) * u;
+  const c0 = c00 * (1 - v) + c10 * v;
+  const c1 = c01 * (1 - v) + c11 * v;
+  return c0 * (1 - w) + c1 * w;
+}
+
+export function buildPlanetLowPoly(
+  run: Run,
+  detailLevel: 0 | 1 = 0,
+): PlanetLowPolyMesh {
   const mesh = run.data.mesh;
   if (!mesh)
     throw Error("Whole-planet 3D mesh requires exported icosphere mesh.");
   const n = mesh.centers.length;
   const radiusMeters = run.data.configuration.radius_km * 1000;
-  const elevMeters = new Float64Array(n);
-  const iceMeters = new Float64Array(n);
-  const isWater = new Uint8Array(n);
+  const baseElev = new Float64Array(n);
+  const baseIce = new Float64Array(n);
+  const baseWater = new Uint8Array(n);
+  const baseDischarge = new Float64Array(n);
 
   if (mesh.overlaps) {
     const surf = run.surface();
     for (let i = 0; i < n; i++) {
       const c = surf.cells[i];
-      elevMeters[i] = c.elevationMeters;
-      iceMeters[i] = c.iceThicknessMeters;
-      isWater[i] = c.waterDepthMeters > 0 ? 1 : 0;
+      baseElev[i] = c.elevationMeters;
+      baseIce[i] = c.iceThicknessMeters;
+      baseWater[i] = c.waterDepthMeters > 0 ? 1 : 0;
+      baseDischarge[i] = c.dischargeM3S;
     }
   } else {
     const frames = run.data.parcels;
@@ -3997,8 +4025,8 @@ export function buildPlanetLowPoly(run: Run): PlanetLowPolyMesh {
         (acc, l) => acc + dot(l.kg, invRho) / run.areas[i],
         0,
       );
-      elevMeters[i] = thM - 12000;
-      isWater[i] = elevMeters[i] < 0 ? 1 : 0;
+      baseElev[i] = thM - 12000;
+      baseWater[i] = baseElev[i] < 0 ? 1 : 0;
     }
   }
 
@@ -4007,7 +4035,7 @@ export function buildPlanetLowPoly(run: Run): PlanetLowPolyMesh {
     adj[a].add(b);
     adj[b].add(a);
   }
-  const triangles: [number, number, number][] = [];
+  const coarseTris: [number, number, number][] = [];
   for (let a = 0; a < n; a++) {
     const nbs = Array.from(adj[a]).filter((nb) => nb > a);
     nbs.sort((x, y) => x - y);
@@ -4027,18 +4055,86 @@ export function buildPlanetLowPoly(run: Run): PlanetLowPolyMesh {
           cy = pa[1] + pb[1] + pc[1],
           cz = pa[2] + pb[2] + pc[2];
         if (nrm[0] * cx + nrm[1] * cy + nrm[2] * cz >= 0) {
-          triangles.push([a, b, c]);
+          coarseTris.push([a, b, c]);
         } else {
-          triangles.push([a, c, b]);
+          coarseTris.push([a, c, b]);
         }
       }
     }
   }
+
+  if (detailLevel === 0) {
+    const parentCell = new Int32Array(n);
+    for (let i = 0; i < n; i++) parentCell[i] = i;
+    return {
+      centers: mesh.centers,
+      elevMeters: baseElev,
+      iceMeters: baseIce,
+      isWater: baseWater,
+      parentCell,
+      detailLevel: 0,
+      radiusMeters,
+      triangles: coarseTris,
+    };
+  }
+
+  const centers: Vec[] = [...mesh.centers];
+  const elevList: number[] = Array.from(baseElev);
+  const iceList: number[] = Array.from(baseIce);
+  const waterList: number[] = Array.from(baseWater);
+  const parentList: number[] = Array.from({ length: n }, (_, i) => i);
+  const seed = run.data.configuration.seed;
+  const edgeMid = new Map<string, number>();
+
+  const getMid = (u: number, v: number) => {
+    const lo = u < v ? u : v;
+    const hi = u < v ? v : u;
+    const key = `${lo}_${hi}`;
+    const cached = edgeMid.get(key);
+    if (cached !== undefined) return cached;
+
+    const pu = centers[u],
+      pv = centers[v];
+    const mid = normalize([pu[0] + pv[0], pu[1] + pv[1], pu[2] + pv[2]]);
+    const waterMid = baseWater[u] === 1 && baseWater[v] === 1 ? 1 : 0;
+    const avgE = 0.5 * (baseElev[u] + baseElev[v]);
+    const avgIce = 0.5 * (baseIce[u] + baseIce[v]);
+    const slopeDiff = Math.abs(baseElev[u] - baseElev[v]);
+    const n1 = smoothNoise3D(mid[0] * 14, mid[1] * 14, mid[2] * 14, seed);
+    const n2 = smoothNoise3D(mid[0] * 29, mid[1] * 29, mid[2] * 29, seed + 17);
+    const ridged = 2 * (1 - Math.abs(2 * n1 - 1)) - 1;
+    const fbm = 0.65 * ridged + 0.35 * (2 * n2 - 1);
+    const valley =
+      !waterMid && (baseDischarge[u] > 200 || baseDischarge[v] > 200)
+        ? -Math.min(350, 0.25 * Math.max(slopeDiff, 400))
+        : 0;
+    const amp = waterMid
+      ? Math.min(450, 120 + 0.15 * slopeDiff)
+      : Math.min(1800, 220 + 0.38 * slopeDiff + 0.22 * Math.max(0, avgE));
+    const idx = centers.length;
+    centers.push(mid);
+    elevList.push(avgE + fbm * amp + valley);
+    iceList.push(avgIce);
+    waterList.push(waterMid);
+    parentList.push(baseElev[u] >= baseElev[v] ? u : v);
+    edgeMid.set(key, idx);
+    return idx;
+  };
+
+  const triangles: [number, number, number][] = [];
+  for (const [a, b, c] of coarseTris) {
+    const ab = getMid(a, b);
+    const bc = getMid(b, c);
+    const ca = getMid(c, a);
+    triangles.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]);
+  }
   return {
-    centers: mesh.centers,
-    elevMeters,
-    iceMeters,
-    isWater,
+    centers,
+    elevMeters: Float64Array.from(elevList),
+    iceMeters: Float64Array.from(iceList),
+    isWater: Uint8Array.from(waterList),
+    parentCell: Int32Array.from(parentList),
+    detailLevel: 1,
     radiusMeters,
     triangles,
   };
