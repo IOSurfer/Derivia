@@ -53,6 +53,8 @@ void LowPolyParameters::Validate() const
     throw std::invalid_argument("detail_amplitude_m");
   if (!std::isfinite(iceThicknessMeters) || iceThicknessMeters < 0.0)
     throw std::invalid_argument("ice_thickness_m");
+  if (!std::isfinite(temperatureC) || !std::isfinite(precipitationMetersYr) || precipitationMetersYr < 0.0)
+    throw std::invalid_argument("terrain_climate");
   if (!std::isfinite(lithologyReliefMeters) || lithologyReliefMeters < 0.0)
     throw std::invalid_argument("lithology_relief_m");
   if (!std::isfinite(vertexJitterFraction) || vertexJitterFraction < 0.0 || vertexJitterFraction > 0.45)
@@ -70,6 +72,8 @@ LowPolyParameters MakeLowPolyParameters(const Math::SurfaceGrid& grid, const Pla
   out.seed = seed;
   out.coarseElevationMeters = surface.cells[cell].elevationMeters;
   out.iceThicknessMeters = surface.cells[cell].iceThicknessMeters;
+  out.temperatureC = surface.cells[cell].temperatureC;
+  out.precipitationMetersYr = surface.cells[cell].precipitationMetersYr;
   out.waterLevelMeters = 0.0;
 
   const Vec c0 = grid.Center(cell);
@@ -241,10 +245,89 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
       const double facetJitter = proceduralSignal * params.lithologyReliefMeters * roughness;
       const double elev = params.coarseElevationMeters + params.coarseSlopeEast * e + params.coarseSlopeNorth * n + localDetail + facetJitter;
 
-      terrain.minElevationMeters = std::min(terrain.minElevationMeters, elev);
-      terrain.maxElevationMeters = std::max(terrain.maxElevationMeters, elev);
       terrain.vertices.push_back({ e, n, elev, boundary });
     }
+  }
+
+  // Fine-lattice D8 fluvial drainage, channel incision, waterfalls, alluvial fans and coastal morphology.
+  const size_t nVerts = terrain.vertices.size();
+  std::vector<int> downV(nVerts, -1);
+  std::vector<double> slopeV(nVerts, 0.0), drainArea(nVerts, stepE * stepN), dischargeV(nVerts, 0.0);
+  std::vector<bool> shoreV(nVerts, false);
+
+  for (int iy = 0; iy <= R; ++iy)
+  {
+    for (int ix = 0; ix <= R; ++ix)
+    {
+      const int idx = iy * stride + ix;
+      const auto& v = terrain.vertices[idx];
+      if (v.elevationMeters < params.waterLevelMeters)
+        continue;
+      double bestSlope = 0.0;
+      for (int dy = -1; dy <= 1; ++dy)
+      {
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+          if (dx == 0 && dy == 0)
+            continue;
+          const int nxIdx = ix + dx, nyIdx = iy + dy;
+          if (nxIdx < 0 || nxIdx > R || nyIdx < 0 || nyIdx > R)
+            continue;
+          const int nb = nyIdx * stride + nxIdx;
+          if (terrain.vertices[nb].elevationMeters < params.waterLevelMeters)
+            shoreV[idx] = true;
+          const double dist = std::hypot(terrain.vertices[nb].eastMeters - v.eastMeters, terrain.vertices[nb].northMeters - v.northMeters);
+          if (!(dist > 0.0))
+            continue;
+          const double s = (v.elevationMeters - terrain.vertices[nb].elevationMeters) / dist;
+          if (s > bestSlope)
+          {
+            bestSlope = s;
+            downV[idx] = nb;
+          }
+        }
+      }
+      slopeV[idx] = bestSlope;
+    }
+  }
+
+  std::vector<int> vOrder(nVerts);
+  for (size_t i = 0; i < nVerts; ++i)
+    vOrder[i] = static_cast<int>(i);
+  std::sort(vOrder.begin(), vOrder.end(), [&](int a, int b) { return terrain.vertices[a].elevationMeters > terrain.vertices[b].elevationMeters; });
+  for (int idx : vOrder)
+  {
+    if (downV[idx] >= 0)
+      drainArea[downV[idx]] += drainArea[idx];
+    dischargeV[idx] = drainArea[idx] * params.precipitationMetersYr / 31557600.0;
+  }
+
+  const double maxQ = *std::max_element(dischargeV.begin(), dischargeV.end());
+  const double riverThresh = 0.14 * maxQ;
+  std::vector<bool> riverV(nVerts, false), waterfallV(nVerts, false), fanV(nVerts, false);
+  for (size_t idx = 0; idx < nVerts; ++idx)
+  {
+    if (terrain.vertices[idx].elevationMeters >= params.waterLevelMeters && dischargeV[idx] > riverThresh && riverThresh > 0.0)
+    {
+      riverV[idx] = true;
+      if (slopeV[idx] > 0.08)
+        waterfallV[idx] = true;
+      if (!terrain.vertices[idx].boundary && params.precipitationMetersYr > 0.05)
+      {
+        const double incise = std::min(35.0, 8.0 * std::sqrt(dischargeV[idx] / std::max(1.0, riverThresh)));
+        terrain.vertices[idx].elevationMeters = std::max(params.waterLevelMeters + 0.5, terrain.vertices[idx].elevationMeters - incise);
+      }
+      if (downV[idx] >= 0 && slopeV[idx] > 0.05 && slopeV[downV[idx]] < 0.015)
+        fanV[downV[idx]] = true;
+    }
+  }
+
+  terrain.minElevationMeters = std::numeric_limits<double>::infinity();
+  terrain.maxElevationMeters = -std::numeric_limits<double>::infinity();
+  for (const auto& v : terrain.vertices)
+  {
+    terrain.minElevationMeters = std::min(terrain.minElevationMeters, v.elevationMeters);
+    terrain.maxElevationMeters = std::max(terrain.maxElevationMeters, v.elevationMeters);
   }
 
   terrain.triangles.reserve(static_cast<size_t>(R) * R * 2);
@@ -275,8 +358,55 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
     const bool isWater = cz < params.waterLevelMeters;
     const bool isIce = !isWater && params.iceThicknessMeters > 1.0;
 
-    terrain.triangles.push_back(
-      { a, b, c, unitN, slope, subTags[q].lithology, subTags[q].facies, isWater, isIce, subTags[q].isOutcrop && !isWater && !isIce, chunk.subcells[q].plateBoundary });
+    const bool isRiver = !isWater && !isIce && (riverV[a] || riverV[b] || riverV[c]);
+    const bool isWaterfall = isRiver && (waterfallV[a] || waterfallV[b] || waterfallV[c] || slope > 0.14);
+    const bool isFan = !isWater && !isIce && (fanV[a] || fanV[b] || fanV[c]);
+    const bool nearCoast = !isWater && !isIce && (shoreV[a] || shoreV[b] || shoreV[c]);
+    const bool hardCoastRock = subTags[q].lithology != LithologyClass::SedimentaryFelsic && subTags[q].lithology != LithologyClass::CarbonatePlatform;
+    const bool isCliff = nearCoast && (slope > 0.08 || hardCoastRock);
+    const bool isBeach = nearCoast && !isCliff;
+
+    const double qMean = (dischargeV[a] + dischargeV[b] + dischargeV[c]) / 3.0;
+    const double tLocal = params.temperatureC - 0.0065 * std::max(0.0, cz - params.waterLevelMeters);
+    const BiomeClass biome = isIce ? BiomeClass::IceSheet : ClassifyBiome(tLocal, params.precipitationMetersYr, cz - params.waterLevelMeters, slope);
+
+    const double baseSoil = (biome == BiomeClass::TropicalRainforest || biome == BiomeClass::TemperateRainforest) ? 1.8
+                            : (biome == BiomeClass::TemperateForest || biome == BiomeClass::TemperateSteppe)      ? 1.2
+                                                                                                                  : 0.35;
+    const double soilDepth = (isWater || isIce) ? 0.05 : std::clamp(baseSoil * (1.0 - std::min(0.85, slope * 1.4)) + (isFan ? 0.8 : 0.0), 0.05, 3.5);
+    FloraWeights flora{};
+    if (!isWater && !isIce)
+    {
+      if (biome == BiomeClass::TropicalRainforest || biome == BiomeClass::TemperateRainforest || biome == BiomeClass::TemperateForest || biome == BiomeClass::BorealTaiga)
+        flora.canopy = std::clamp(0.85 - slope, 0.0, 1.0);
+      if (biome == BiomeClass::MediterraneanScrub || biome == BiomeClass::PolarTundra || biome == BiomeClass::TemperateForest)
+        flora.shrub = std::clamp(0.65 - slope * 0.6, 0.0, 1.0);
+      if (biome == BiomeClass::TemperateSteppe || biome == BiomeClass::TropicalSavanna || biome == BiomeClass::PolarTundra)
+        flora.grass = std::clamp(0.85 - slope * 0.5, 0.0, 1.0);
+      if (isRiver || isFan)
+        flora.wetland = std::clamp(0.55 - slope, 0.0, 1.0);
+    }
+
+    terrain.triangles.push_back({ a,
+                                  b,
+                                  c,
+                                  unitN,
+                                  slope,
+                                  subTags[q].lithology,
+                                  subTags[q].facies,
+                                  biome,
+                                  soilDepth,
+                                  qMean,
+                                  isWater,
+                                  isIce,
+                                  subTags[q].isOutcrop && !isWater && !isIce,
+                                  chunk.subcells[q].plateBoundary,
+                                  isRiver,
+                                  isWaterfall,
+                                  isFan,
+                                  isCliff,
+                                  isBeach,
+                                  flora });
   };
 
   for (int iy = 0; iy < R; ++iy)

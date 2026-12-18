@@ -1,4 +1,5 @@
 #pragma once
+#include "Biosphere.hpp"
 #include "Chunks.hpp"
 #include "Petrology.hpp"
 #include "Surface.hpp"
@@ -18,7 +19,16 @@ struct TerrainVertex
   bool boundary;          ///< True on patch perimeter (held unjittered for watertight stitching).
 };
 
-/// Flat-shaded triangle carrying physical slope and rock-type metadata.
+/// Relative vegetation cover weights in [0, 1] assigned to a regional terrain facet.
+struct FloraWeights
+{
+  double canopy = 0.0;
+  double shrub = 0.0;
+  double grass = 0.0;
+  double wetland = 0.0;
+};
+
+/// Flat-shaded triangle carrying physical slope, rock, fluvial/coastal geomorphology and biome metadata.
 struct TerrainTriangle
 {
   int v0, v1, v2;           ///< Counter-clockwise vertex indices into LowPolyTerrain::vertices.
@@ -26,10 +36,19 @@ struct TerrainTriangle
   double slopeRadians;      ///< Face inclination acos(normal.z) in [0, pi / 2] (rad).
   LithologyClass lithology; ///< Outcrop lithology sampled from nearest underlying subcell.
   MetamorphicFacies facies; ///< Metamorphic grade at shallow outcrop depth.
+  BiomeClass biome;         ///< Ecological biome classified from local altitude, slope and climate.
+  double soilDepthMeters;   ///< Estimated regolith / soil thickness over bedrock (m).
+  double riverDischargeM3S; ///< Routed channel discharge at facet centroid (m^3 / s).
   bool isWater;             ///< True when triangle centroid sits below waterLevelMeters.
   bool isIce;               ///< True when glacial cover blankets subaerial rock.
   bool isOutcrop;           ///< True when primary crystalline or faulted rock is exposed at surface.
   bool isPlateBoundary;     ///< True when triangle overlies a multi-plate subcell suture.
+  bool isRiver;             ///< True when triangle overlaps an incised fluvial channel.
+  bool isWaterfall;         ///< True on high-slope fluvial knickpoints.
+  bool isAlluvialFan;       ///< True at mountain-front slope breaks with sediment fanning.
+  bool isCoastalCliff;      ///< True on steep rocky coastal escarpments.
+  bool isBeach;             ///< True on low-gradient sedimentary shoreline facets.
+  FloraWeights flora;       ///< Per-facet canopy/shrub/grass/wetland flora weights.
 };
 
 /// Coarse-to-fine parameters coupling planetary slope with subcell relief into a low-poly mesh.
@@ -42,6 +61,8 @@ struct LowPolyParameters
   double detailAmplitudeMeters = 1.0;  ///< Multiplier applied to subcell high-frequency relief deviations.
   double waterLevelMeters = 0.0;       ///< Local water surface elevation for marine/lacustrine tagging (m).
   double iceThicknessMeters = 0.0;     ///< Planetary glacier cover thickness on parent cell (m).
+  double temperatureC = 15.0;          ///< Parent cell surface air temperature (deg C).
+  double precipitationMetersYr = 1.0;  ///< Parent cell annual precipitation (m / yr).
   double lithologyReliefMeters = 18.0; ///< Deterministic rock-hardness facet relief scale (m).
   double vertexJitterFraction = 0.28;  ///< Interior grid jitter as a fraction of vertex spacing in [0, 0.45].
   uint64_t seed = 1;                   ///< Deterministic hash seed for jitter and micro-relief.
