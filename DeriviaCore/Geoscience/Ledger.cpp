@@ -129,9 +129,10 @@ std::vector<Event> Evolution::Advance(double dt, std::span<const Operator> proce
       next.parcels[ids[j]].normal = points.col(j);
   }
   std::vector<Transfer> requests;
+  const Step step(next, grid, radius, dt);
   for (auto& op : processes)
   {
-    auto batch = op({ next, grid, area, dt });
+    auto batch = op(step);
     requests.insert(requests.end(), batch.begin(), batch.end());
   }
   std::vector<Event> events;

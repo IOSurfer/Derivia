@@ -27,8 +27,17 @@ def layers(data):
 
 
 def audit(initial, data):
-    require(data["format"] == "derivia.crust.v2", "snapshot format")
-    require(len(data["parcels"]) == 2 * data["configuration"]["rings"] ** 2, "parcel count")
+    require(data["format"] == "derivia.crust.v3", "snapshot format")
+    mesh = data["mesh"]
+    count = 10 * 4 ** data["configuration"]["mesh_level"] + 2
+    require(len(data["parcels"]) == count == len(mesh["centers"]) == len(mesh["solid_angles"]), "parcel count")
+    require(initial["mesh"] == mesh, "fixed geometry")
+    require(math.isclose(math.fsum(mesh["solid_angles"]), 4 * math.pi, rel_tol=1e-12), "surface area")
+    require(all(x > 0 for x in mesh["solid_angles"]), "positive cells")
+    edges = {(a, b) for a, b, _, _ in mesh["edges"] if 0 <= a < b < count}
+    require(len(edges) == len(mesh["edges"]) == 3 * count - 6, "unique shared edges")
+    for i, parcel in enumerate(initial["parcels"]):
+        require(math.dist(parcel["normal"], mesh["centers"][i]) < 1e-12, "initial site")
     names = data["element_order"]
     basis = [data["elements"][name]["fractions"] for name in names]
 

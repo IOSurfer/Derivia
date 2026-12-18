@@ -1,5 +1,5 @@
 #pragma once
-#include "DeriviaCore/Math/Sphere/Sphere.hpp"
+#include "DeriviaCore/Math/Sphere/Grid.hpp"
 #include <cstdint>
 #include <string>
 #include <map>
@@ -12,6 +12,7 @@ using Mixture = Eigen::Vector3d;
 /// Geological controls. Rates apply over elapsed Myr.
 struct Processes
 {
+  double diffusion = 0;       ///< Hillslope diffusivity in square kilometers per Myr.
   double reach = 1.25;        ///< Maximum tracer correction in equivalent cell widths.
   double mantleKm = 30;       ///< Initial thickness of the accessible mantle proxy.
   double boundaryRate = 0.12; ///< Transfer response per unit of normal strain.
@@ -39,12 +40,13 @@ enum class Process
   Emplacement,
   Leaching,
   Precipitation,
-  Relocation
+  Relocation,
+  Diffusion
 };
 struct Parameters
 {
   std::uint32_t seed = 42;
-  int rings = 32, plateCount = 14;
+  int level = 4, plateCount = 14;
   double radiusKm = 6371.2, plateSpeedCmYr = 5, continentalFraction = 0.38;
   double crustMixing = 0.25;
   double erosionMetersMyr = 35, fieldMicroTesla = 30, tiltDegrees = 11, multipoleFraction = 0.12;
@@ -112,8 +114,12 @@ struct State
 struct Step
 {
   const State& state;
-  const Math::EqualAreaGrid& grid;
-  double area, dtMyr;
+  const Math::SurfaceGrid& grid;
+  double radius, dtMyr;
+  std::vector<int> cells;
+  std::vector<std::vector<int>> bins;
+  Step(const State& s, const Math::SurfaceGrid& g, double r, double dt);
+  double Area(int id) const { return grid.CellArea(id, radius); }
 };
 using Operator = std::function<std::vector<Transfer>(const Step&)>;
 /// Operators propose movements. Only the ledger can change the stacks.
@@ -124,6 +130,8 @@ Operator Tectonics(Processes controls);
 Operator Magmatism(Processes controls);
 /// Leach melt and precipitate earlier fluid into solid layers.
 Operator Hydrothermal(Processes controls);
+/// Exchange sediment across shared cell edges.
+Operator Hillslope(double km2Myr);
 /// Drain along descending elevation and apply a linear stream-power law.
 Operator Erosion(double metersMyr, double streamPower = 0);
 std::vector<Math::Harmonic> MagneticModel(const Parameters& parameters);
@@ -134,12 +142,12 @@ public:
   /// Rotate, gather independent requests, and commit only after mass validation.
   std::vector<Event> Advance(double dtMyr, std::span<const Operator> processes);
   const State& Read() const { return state; }
-  const Math::EqualAreaGrid& Grid() const { return grid; }
-  double Area() const { return area; }
+  const Math::SurfaceGrid& Grid() const { return grid; }
+  double Radius() const { return radius; }
 
 private:
-  Math::EqualAreaGrid grid;
-  double area;
+  Math::Icosphere grid;
+  double radius;
   State state;
   Catalog catalog;
   Processes controls;

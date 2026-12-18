@@ -6,6 +6,8 @@ namespace Derivia::Geo
 {
 void Processes::Validate() const
 {
+  if (!(diffusion >= 0 && diffusion <= 1000000))
+    throw std::invalid_argument("Invalid diffusivity");
   if (!(reach >= 0 && reach <= 4 && mantleKm >= 0 && mantleKm <= 300 && slipRatio > 0 && slipRatio <= 100))
     throw std::invalid_argument("Invalid mantle depth or slip ratio");
   for (double rate : { streamPower, boundaryRate, meltRate, eruptionRate, fluidRate, precipitationRate })

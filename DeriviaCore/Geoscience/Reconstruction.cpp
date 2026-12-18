@@ -12,18 +12,15 @@ Operator Reconstruction(double reach)
     if (reach <= 0)
       return result;
     int size = step.grid.Size();
-    std::vector<std::vector<int>> bins(size);
-    for (int i = 0; i < size; ++i)
-      bins[step.grid.Locate(step.state.parcels[i].normal)].push_back(i);
-    double limit = reach * std::sqrt(step.area);
-    double radius = std::sqrt(step.area * size / (4 * std::acos(-1.)));
+    auto bins = step.bins;
+    const double radius = step.radius;
     for (int empty = 0; empty < size; ++empty)
     {
       if (!bins[empty].empty())
         continue;
       int source = -1, selected = -1;
       auto goal = step.grid.Center(empty);
-      double best = limit;
+      double best = reach * std::sqrt(step.Area(empty));
       for (int cell : step.grid.Neighbors(empty))
       {
         if (bins[cell].size() < 2)

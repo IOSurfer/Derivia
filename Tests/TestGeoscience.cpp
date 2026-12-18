@@ -69,7 +69,7 @@ TEST_CASE("Rigid drift preserves spacing and parcel inventories")
 {
   Geo::Parameters p;
   p.plateCount = 1;
-  p.rings = 8;
+  p.level = 2;
   Geo::Evolution sim(p);
   auto initial = sim.Read();
   sim.Advance(10, {});
@@ -83,7 +83,7 @@ TEST_CASE("Rigid drift preserves spacing and parcel inventories")
 TEST_CASE("Transfers cross layers top down and invalid steps are atomic")
 {
   Geo::Parameters p;
-  p.rings = 4;
+  p.level = 1;
   p.continentalFraction = 1;
   p.crustMixing = 0;
   Geo::Evolution sim(p);
@@ -152,7 +152,7 @@ TEST_CASE("Configuration validates units and magnetic settings do not affect cru
 TEST_CASE("Regional crust mixing changes surface chemistry without creating material")
 {
   Geo::Parameters p;
-  p.rings = 6;
+  p.level = 2;
   p.continentalFraction = 1;
   p.crustMixing = 0;
   Geo::Evolution unmixed(p);
@@ -169,7 +169,7 @@ TEST_CASE("Regional crust mixing changes surface chemistry without creating mate
 TEST_CASE("Selective extraction enriches copper and conserves all known elements near depletion")
 {
   auto scenario = Example();
-  scenario.parameters.rings = 4;
+  scenario.parameters.level = 1;
   Geo::Evolution e(scenario.parameters, scenario.elements);
   const auto original = e.Read().Elements(scenario.elements);
   double stock = e.Read().parcels.front().mantle.back().kg.sum();
@@ -190,9 +190,10 @@ TEST_CASE("Selective extraction enriches copper and conserves all known elements
 TEST_CASE("A committed interval reports ordered provenance and process families")
 {
   auto scenario = Example();
-  scenario.parameters.rings = 12;
+  scenario.parameters.level = 3;
+  scenario.parameters.processes.diffusion = 12;
   Runtime::Session s(scenario);
-  std::array<bool, 10> seen{};
+  std::array<bool, 11> seen{};
   int windows = 0;
   for (int i = 0; i < 8; ++i)
     s.Tick(3,
@@ -238,10 +239,10 @@ TEST_CASE("Typed overrides preserve unmodified settings and reject invalid proce
 TEST_CASE("Drainage-limited incision is bounded by capped erosion")
 {
   Geo::Parameters p;
-  p.rings = 8;
+  p.level = 2;
   p.continentalFraction = 1;
   Geo::Evolution e(p);
-  Geo::Step step{ e.Read(), e.Grid(), e.Area(), 1 };
+  Geo::Step step{ e.Read(), e.Grid(), e.Radius(), 1 };
   auto limited = Geo::Erosion(100, 1e-5)(step);
   auto capped = Geo::Erosion(100)(step);
   REQUIRE_FALSE(limited.empty());
@@ -251,4 +252,29 @@ TEST_CASE("Drainage-limited incision is bounded by capped erosion")
     CHECK(limited[i].from == capped[i].from);
     CHECK(limited[i].kg < capped[i].kg);
   }
+}
+
+TEST_CASE("Hillslope requests respect donor budgets and preserve source inventories")
+{
+  auto scenario = Example();
+  scenario.parameters.level = 2;
+  Geo::Evolution e(scenario.parameters, scenario.elements);
+  Geo::Step step(e.Read(), e.Grid(), e.Radius(), 100);
+  CHECK(Geo::Hillslope(0)(step).empty());
+  auto slope = Geo::Hillslope(1e6);
+  auto transfers = slope(step);
+  REQUIRE_FALSE(transfers.empty());
+  std::vector<double> sent(e.Grid().Size());
+  for (auto& t : transfers)
+  {
+    REQUIRE(t.kg > 0);
+    sent[t.from] += t.kg;
+  }
+  for (int i = 0; i < e.Grid().Size(); ++i)
+    REQUIRE(sent[i] <= 0.100000001 * e.Read().parcels[i].Inventory().sum());
+  auto start = e.Read().Elements(scenario.elements);
+  auto channels = e.Read().Inventory();
+  e.Advance(100, std::span(&slope, 1));
+  CHECK(e.Read().Inventory().isApprox(channels, 1e-10));
+  CHECK(e.Read().Elements(scenario.elements).isApprox(start, 1e-10));
 }

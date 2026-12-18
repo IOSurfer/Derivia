@@ -14,7 +14,8 @@ Session::Session(Scenario input, LogSink log)
                Geo::Tectonics(scenario.parameters.processes),
                Geo::Magmatism(scenario.parameters.processes),
                Geo::Hydrothermal(scenario.parameters.processes),
-               Geo::Erosion(scenario.parameters.erosionMetersMyr, scenario.parameters.processes.streamPower) }
+               Geo::Erosion(scenario.parameters.erosionMetersMyr, scenario.parameters.processes.streamPower),
+               Geo::Hillslope(scenario.parameters.processes.diffusion) }
 {
   if (sink && scenario.verbosity != Level::Quiet)
     sink({ Level::Info, "initialized", 0, 0 });

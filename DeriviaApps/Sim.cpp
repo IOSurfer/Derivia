@@ -19,7 +19,9 @@ const char* Name(Derivia::Geo::Reservoir r)
 }
 const char* Name(Derivia::Geo::Process p)
 {
-  constexpr const char* names[] = { "erosion", "subduction", "collision", "rifting", "transform", "melting", "emplacement", "leaching", "precipitation", "relocation" };
+  constexpr const char* names[] = {
+    "erosion", "subduction", "collision", "rifting", "transform", "melting", "emplacement", "leaching", "precipitation", "relocation", "diffusion"
+  };
   return names[static_cast<int>(p)];
 }
 std::string Load(const fs::path& path)
@@ -82,7 +84,16 @@ int main(int argc, char** argv)
     auto final = run.Read().Inventory();
     auto actual = run.Read().Elements(run.Catalog());
     int index = 0;
-    Json header = { { "format", "derivia.crust.v2" }, { "configuration", Json::parse(input) }, { "elapsed_myr", run.Read().timeMyr }, { "channels", { "UCC", "LCC", "NMORB" } } };
+    Json header = { { "format", "derivia.crust.v3" }, { "configuration", Json::parse(input) }, { "elapsed_myr", run.Read().timeMyr }, { "channels", { "UCC", "LCC", "NMORB" } } };
+    auto& mesh = header["mesh"];
+    mesh["type"] = "icosphere-voronoi";
+    for (int i = 0; i < run.Grid().Size(); ++i)
+    {
+      mesh["centers"].push_back(Vector(run.Grid().Center(i)));
+      mesh["solid_angles"].push_back(run.Grid().SolidAngle(i));
+    }
+    for (const auto& edge : run.Grid().Edges())
+      mesh["edges"].push_back({ edge.a, edge.b, Vector(edge.start), Vector(edge.end) });
     for (auto& omega : run.Read().omega)
       header["omega_rad_myr"].push_back(Vector(omega));
     for (auto& [symbol, entry] : run.Catalog())

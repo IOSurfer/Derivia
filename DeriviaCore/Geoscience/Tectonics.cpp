@@ -16,16 +16,15 @@ Operator Tectonics(Processes c)
       return result;
     int count = s.grid.Size();
     auto& parcels = s.state.parcels;
-    std::vector<std::vector<int>> bins(count);
-    for (int i = 0; i < count; ++i)
-      bins[s.grid.Locate(parcels[i].normal)].push_back(i);
-    double radius = std::sqrt(s.area * count / (4 * std::acos(-1.)));
+    const auto& bins = s.bins;
+    const auto radius = s.radius;
     std::vector<std::optional<Transfer>> strongest(count);
     for (int i = 0; i < count; ++i)
     {
       const auto& a = parcels[i];
-      int cell = s.grid.Locate(a.normal);
-      auto adjacent = s.grid.Neighbors(cell);
+      int cell = s.cells[i];
+      auto stencil = s.grid.Neighbors(cell);
+      std::vector<int> adjacent(stencil.begin(), stencil.end());
       adjacent.push_back(cell);
       for (int n : adjacent)
         for (int j : bins[n])
@@ -50,7 +49,7 @@ Operator Tectonics(Processes c)
             continue;
           }
           double distance = Math::Geodesic(a.normal, b.normal, radius);
-          double strain = std::abs(opening) * s.dtMyr / std::max(distance, 0.25 * std::sqrt(s.area));
+          double strain = std::abs(opening) * s.dtMyr / std::max(distance, 0.25 * std::sqrt((s.Area(i) + s.Area(j)) / 2));
           double fraction = std::min(0.2, -std::expm1(-strain * c.boundaryRate));
           int from = i, to = j;
           auto source = Reservoir::Crust, destination = Reservoir::Crust;
@@ -65,9 +64,9 @@ Operator Tectonics(Processes c)
           }
           else
           {
-            if (a.Height(s.area) > b.Height(s.area))
+            if (a.Height(s.Area(i)) > b.Height(s.Area(j)))
               std::swap(from, to);
-            if (parcels[from].Height(s.area) < 0)
+            if (parcels[from].Height(s.Area(from)) < 0)
             {
               kind = Process::Subduction;
               destination = Reservoir::Mantle;

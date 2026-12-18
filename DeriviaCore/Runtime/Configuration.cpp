@@ -19,8 +19,8 @@ using Json = nlohmann::json;
 Scenario Parse(std::string_view config, std::string_view compositions, std::string_view reference)
 {
   auto j = Json::parse(config);
-  if (!j.is_object() || j.size() != (j.contains("processes") ? 17 : 16) || j.at("version") != 1)
-    throw std::invalid_argument("Unknown configuration or version");
+  if (!j.is_object() || j.size() != (j.contains("processes") ? 17 : 16) || j.at("version") != 2)
+    throw std::invalid_argument("Expected configuration v2 with mesh_level instead of rings");
   auto integer = [&](const char* key, unsigned limit)
   {
     auto& value = j.at(key);
@@ -37,7 +37,7 @@ Scenario Parse(std::string_view config, std::string_view compositions, std::stri
   Scenario s{};
   auto& p = s.parameters;
   p.seed = integer("seed", UINT32_MAX);
-  p.rings = integer("rings", 256);
+  p.level = integer("mesh_level", 7);
   p.plateCount = integer("plate_count", 256);
   p.radiusKm = number("radius_km");
   p.plateSpeedCmYr = number("plate_speed_cm_yr");
@@ -53,7 +53,8 @@ Scenario Parse(std::string_view config, std::string_view compositions, std::stri
     if (!object.is_object())
       throw std::invalid_argument("processes must be an object");
     auto& c = p.processes;
-    std::map<std::string, double*> settings{ { "gap_reach", &c.reach },
+    std::map<std::string, double*> settings{ { "diffusion_km2_myr", &c.diffusion },
+                                             { "gap_reach", &c.reach },
                                              { "stream_power_per_myr", &c.streamPower },
                                              { "mantle_km", &c.mantleKm },
                                              { "boundary_response", &c.boundaryRate },

@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "seed": 42,
-  "rings": 32,
+  "mesh_level": 4,
   "radius_km": 6371.2,
   "plate_count": 14,
   "plate_speed_cm_yr": 5,
@@ -13,6 +13,7 @@
   "tilt_deg": 11,
   "multipole_fraction": 0.12,
   "processes": {
+    "diffusion_km2_myr": 0,
     "stream_power_per_myr": 0.02,
     "gap_reach": 1.25,
     "mantle_km": 30,

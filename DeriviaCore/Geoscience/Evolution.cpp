@@ -31,8 +31,8 @@ void Parameters::Validate() const
       throw std::invalid_argument(key);
   };
   processes.Validate();
-  check(rings, 2, 256, "rings");
-  check(plateCount, 1, std::min(256, 2 * rings * rings), "plate_count");
+  check(level, 0, 7, "mesh_level");
+  check(plateCount, 1, std::min(256, 10 * (1 << (2 * level)) + 2), "plate_count");
   check(radiusKm, 100, 100000, "radius_km");
   check(plateSpeedCmYr, 0, 100, "plate_speed_cm_yr");
   check(continentalFraction, 0, 1, "continental_fraction");
@@ -84,9 +84,26 @@ Mixture State::Inventory() const
   return total;
 }
 
+Step::Step(const State& s, const Math::SurfaceGrid& g, double r, double dt)
+  : state(s)
+  , grid(g)
+  , radius(r)
+  , dtMyr(dt)
+  , cells(g.Size())
+  , bins(g.Size())
+{
+  if (s.parcels.size() != g.Size())
+    throw std::invalid_argument("Unexpected parcel count");
+  for (int i = 0; i < g.Size(); ++i)
+  {
+    cells[i] = grid.Locate(s.parcels[i].normal);
+    bins[cells[i]].push_back(i);
+  }
+}
+
 Evolution::Evolution(Parameters p, Catalog input)
-  : grid(p.rings)
-  , area(grid.Area(p.radiusKm * 1000))
+  : grid(p.level)
+  , radius(p.radiusKm * 1000)
   , catalog(std::move(input))
   , controls(p.processes)
 {
@@ -114,12 +131,20 @@ Evolution::Evolution(Parameters p, Catalog input)
   std::iota(rank.begin(), rank.end(), 0);
   std::stable_sort(rank.begin(), rank.end(), [&](int a, int b) { return scores[a] > scores[b]; });
   std::vector<bool> continental(grid.Size());
-  for (int i = 0; i < std::lround(p.continentalFraction * grid.Size()); ++i)
-    continental[rank[i]] = true;
+  double remaining = 4 * pi * p.continentalFraction;
+  for (int id : rank)
+  {
+    double area = grid.SolidAngle(id);
+    if (remaining < area / 2)
+      break;
+    continental[id] = true;
+    remaining -= area;
+  }
   const Vec secondary = random.Direction();
   const Vec mixingAxis = random.Direction();
   for (int i = 0; i < grid.Size(); ++i)
   {
+    const double area = grid.CellArea(i, radius);
     Vec normal = grid.Center(i);
     int id = 0;
     for (int j = 1; j < p.plateCount; ++j)

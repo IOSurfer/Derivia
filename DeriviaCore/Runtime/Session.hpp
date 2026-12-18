@@ -53,6 +53,7 @@ public:
   /// Element kilograms in a layer, including selective extraction.
   double Mass(const Geo::Layer& layer, const std::string& symbol) const;
   const Geo::State& Read() const { return evolution.Read(); }
+  const auto& Grid() const { return evolution.Grid(); }
   const auto& Events() const { return history; }
   const auto& Catalog() const { return scenario.elements; }
   Math::Vec FieldNT(Math::Vec positionInRadii) const;
