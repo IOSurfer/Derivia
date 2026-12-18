@@ -1,35 +1,42 @@
 # Derivia
 
-Derivia is a C++20 laboratory for procedural planetary geology. The first
-prototype generates a spherical world, records its tectonic history and
-exports an atlas for offline inspection. All fields are synthetic.
+Derivia is a C++20 laboratory for procedural planetary geology. The current
+kernel moves layered crust on a sphere and tracks the provenance of eroded
+material. A synthetic magnetic field and an Earth reference field share
+the same numerical evaluator.
 
-## Generate a planet
+## Build and run
 
 Use CMake 3.20+, a C++20 compiler, Eigen 3.4, CLI11, nlohmann/json and
 Catch2 v3. Install their CMake packages or set CMAKE_PREFIX_PATH to the
-installation prefixes. For a single-configuration Ninja build, run
+installation prefixes. Run from the repository root in a developer shell.
 
 ```sh
 cmake -S Product -B build/world -G Ninja -DDERIVIA_WORLD_ONLY=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build/world
 ctest --test-dir build/world --output-on-failure
 cmake -E make_directory Workspace
-build/world/World/DeriviaCLI --seed 42 --width 180 --output Workspace/planet.json
+build/world/Geoscience/DeriviaSim --config Data/example.json --output Workspace/crust.json
 ```
 
-Open [Atlas.html](DeriviaApps/Atlas.html) in a browser and select the JSON
-file. Move over the map to inspect a column. The time slider applies to
-the first five layers. Wind and current arrows show direction.
+Copy [the example](Data/example.json) to Workspace before experimenting.
+See [simulation controls and output](Docs/Simulation.md),
+[architecture](Docs/Architecture.md), [data sources](Data/README.md)
+and [Windows superbuild](Docs/BuildDesign.md).
 
-See [planet model](Docs/Planet.md) for assumptions, field units and next
-steps, and [build design](Docs/BuildDesign.md) for the Windows superbuild.
+## Archived Atlas v1
+
+The [offline viewer](Archive/Atlas-v1/Atlas.html) accepts the original
+[atlas format](Archive/Atlas-v1/Model.md). Generate a matching file with
+`build/world/World/DeriviaCLI --seed 42 --width 180 --output Workspace/planet.json`.
+Open the HTML file and select planet.json. The new crust format has
+moving parcels and requires a separate client. Set DERIVIA_BUILD_ATLAS_V1
+to OFF to omit the legacy targets.
 
 ## Contributing
 
-Keep public code, documentation, diagnostics and tests in English. Add
-invariant tests for new fields and document units, coordinate conventions
-and seed behavior. Keep local datasets, one-off scripts, scaffolding and
-generated atlases under the ignored Workspace directory.
+Use English in code, documentation, diagnostics and tests. Include model
+units, limits and an invariant test with each new process. Keep datasets
+specific to a run, import experiments and temporary scaffolding in Workspace.
 
-Licensed under [GPL v3](LICENSE).
+[GPL v3](LICENSE) · [Third-party data and licensing](Data/README.md)
