@@ -62,12 +62,12 @@ Vec Rotate(Vec p, Vec omega, double dt)
   return Eigen::AngleAxisd(speed * dt, omega / speed) * p;
 }
 
-Vec InternalField(Vec p, std::span<const Harmonic> coefficients)
+namespace
 {
-  using Scalar = Eigen::AutoDiffScalar<Vec>;
-  if (!p.allFinite() || p.norm() < 1e-6)
-    throw std::invalid_argument("Invalid field position");
-  Scalar x(p.x(), 3, 0), y(p.y(), 3, 1), z(p.z(), 3, 2);
+template <class Scalar>
+Scalar Potential(Scalar x, Scalar y, Scalar z, std::span<const Harmonic> coefficients)
+{
+  using std::sqrt;
   Scalar r2 = x * x + y * y + z * z;
   Scalar inverse = 1.0 / sqrt(r2);
   Scalar potential(0.);
@@ -100,6 +100,22 @@ Vec InternalField(Vec p, std::span<const Harmonic> coefficients)
     double schmidt = m == 0 ? 1 : std::sqrt(2 * std::tgamma(n - m + 1.) / std::tgamma(n + m + 1.));
     potential += schmidt * radial[n] * (g * c[n][m] + h * s[n][m]);
   }
-  return -potential.derivatives();
+  return potential;
+}
+} // namespace
+Eigen::Vector2d SphericalHarmonic(Vec p, int n, int m)
+{
+  if (!p.allFinite() || p.norm() < 1e-12)
+    throw std::invalid_argument("Invalid direction");
+  p.normalize();
+  Harmonic c{ n, m, 1, 0 }, s{ n, m, 0, 1 };
+  return { Potential(p.x(), p.y(), p.z(), std::span(&c, 1)), Potential(p.x(), p.y(), p.z(), std::span(&s, 1)) };
+}
+Vec InternalField(Vec p, std::span<const Harmonic> coefficients)
+{
+  using Scalar = Eigen::AutoDiffScalar<Vec>;
+  if (!p.allFinite() || p.norm() < 1e-6)
+    throw std::invalid_argument("Invalid field position");
+  return -Potential(Scalar(p.x(), 3, 0), Scalar(p.y(), 3, 1), Scalar(p.z(), 3, 2), coefficients).derivatives();
 }
 } // namespace Derivia::Math
