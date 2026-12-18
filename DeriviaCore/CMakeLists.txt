@@ -18,9 +18,6 @@ target_link_libraries(DeriviaCore PUBLIC
 )
 
 if(DERIVIA_ENABLE_CGAL)
-  # CGALConfig.cmake 里的 GMP 探测逻辑是在"使用方"作用域里重新跑一遍的，不是从
-  # CGAL 自己构建时的 CGAL_DISABLE_GMP 设置继承下来的，所以这里要在 find_package
-  # 之前再设一遍，否则会去找一个我们压根没编译的 GMP。
   set(CGAL_DISABLE_GMP ON)
   find_package(CGAL REQUIRED CONFIG)
   target_link_libraries(DeriviaCore PUBLIC CGAL::CGAL)
@@ -46,10 +43,6 @@ if(assimp_FOUND)
 endif()
 
 if(DERIVIA_ENABLE_PYTHON)
-  # pybind11 默认走的是老式 Python 探测逻辑(依赖 PYTHON_EXECUTABLE 这个旧变量名)，
-  # 不会理会我们传进来的 Python3_ROOT_DIR/Python3_EXECUTABLE，结果会找到系统里装的
-  # 别的 Python 而不是我们自己源码超构建出来的这个。PYBIND11_FINDPYTHON=ON 强制它
-  # 改用现代 find_package(Python3 ...) 路径，这样才会真的用我们指定的解释器。
   set(PYBIND11_FINDPYTHON ON)
   set(Python3_FIND_STRATEGY LOCATION)
   find_package(Python3 REQUIRED COMPONENTS Interpreter Development)

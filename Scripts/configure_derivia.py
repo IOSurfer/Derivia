@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 from Utils.param_manager import ParamManager
 
-
 def main():
     parser = argparse.ArgumentParser(description="Configure Derivia build")
     parser.add_argument("--http-proxy", default="http://127.0.0.1:7890")
@@ -16,12 +15,12 @@ def main():
     parser.add_argument("--load-params", action="store_true")
     parser.add_argument("--save-params", action="store_true")
     parser.add_argument("--disable-cgal", action="store_true",
-                         help="跳过 CGAL (及依赖它的 Boost 头文件)，用于分阶段调试")
-    parser.add_argument("--disable-ceres", action="store_true", help="跳过 Ceres Solver")
+                         help="Skip CGAL and Boost headers")
+    parser.add_argument("--disable-ceres", action="store_true", help="Skip Ceres Solver")
     parser.add_argument("--disable-python", action="store_true",
-                         help="跳过 Python 3.12 源码超构建及 pybind11")
+                         help="Skip Python and pybind11")
     parser.add_argument("--cmake-arg", action="append", default=[],
-                         help="透传给 cmake 的额外参数，可重复使用，例如 --cmake-arg=-DUSE_SYSTEM_GLFW=ON")
+                         help="Repeatable CMake argument, e.g. --cmake-arg=-DUSE_SYSTEM_GLFW=ON")
     args = parser.parse_args()
 
     param_manager = None
@@ -44,9 +43,6 @@ def main():
     build_dir = project_root / "build"
     build_dir.mkdir(exist_ok=True)
 
-    # 用 as_posix() 生成正斜杠路径: 这些路径字符串最终会被原样写进嵌套
-    # ExternalProject 的 cache-init .cmake 文件里，如果带 Windows 反斜杠，
-    # nested cmake -P 重新解析这个文件时会把 "\C" 这种序列当成非法转义字符报错。
     cmake_cmd = [
         "cmake",
         "-S", project_root.as_posix(),
@@ -70,14 +66,12 @@ def main():
         if vcvars_path.exists():
             cmake_cmd[0] = f'''call "{vcvars_path}" && cmake'''
 
-
     print("Running CMake command:")
     cmd = " ".join(map(str, cmake_cmd))
     print(cmd)
     result = subprocess.run(cmd, shell=True)
     if result.returncode != 0:
         sys.exit(result.returncode)
-
 
 if __name__ == "__main__":
     main()

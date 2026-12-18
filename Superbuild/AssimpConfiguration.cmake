@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_assimp "是否使用系统中安装的 Assimp" OFF)
+option(USE_SYSTEM_assimp "Use system Assimp" OFF)
 if(NOT USE_SYSTEM_assimp)
   set(assimp_FILE_NAME assimp-5.4.3.tar.gz)
   set(assimp_URL
     "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz"
-    CACHE STRING "Assimp 源码包下载地址")
+    CACHE STRING "Assimp archive URL")
   set(assimp_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${assimp_FILE_NAME}"
-    CACHE STRING "Assimp 源码包下载路径")
-  option(assimp_CHECK_MD5 "是否校验 Assimp 源码包 MD5" OFF)
-  set(assimp_MD5 "" CACHE STRING "Assimp 源码包 MD5 校验值（可选）")
+    CACHE STRING "Assimp archive path")
+  option(assimp_CHECK_MD5 "Verify Assimp archive MD5" OFF)
+  set(assimp_MD5 "" CACHE STRING "Assimp archive MD5 checksum (optional)")
   unset(assimp_DIR CACHE)
 else()
-  set(assimp_DIR "" CACHE PATH "系统安装的 Assimp 路径")
+  set(assimp_DIR "" CACHE PATH "System Assimp path")
   unset(assimp_FILE_NAME CACHE)
   unset(assimp_URL CACHE)
   unset(assimp_DOWNLOAD_PATH CACHE)
@@ -20,7 +19,6 @@ else()
   unset(assimp_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_assimp)
   download_file_if_not_exist(${assimp_URL} ${assimp_DOWNLOAD_PATH} ${assimp_CHECK_MD5} "${assimp_MD5}")
 
@@ -39,7 +37,6 @@ if(NOT USE_SYSTEM_assimp)
     ${CMAKE_BINARY_DIR}/assimp-stamp assimp_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_assimp)
   ExternalProject_Add(
     assimp
@@ -62,6 +59,6 @@ if(NOT USE_SYSTEM_assimp)
     LOG_INSTALL ON
   )
 
-  set(assimp_DIR ${CMAKE_BINARY_DIR}/assimp-install/lib/cmake/assimp-5.4 CACHE PATH "Assimp 安装路径" FORCE)
+  set(assimp_DIR ${CMAKE_BINARY_DIR}/assimp-install/lib/cmake/assimp-5.4 CACHE PATH "Assimp install path" FORCE)
   list(APPEND DEP_LIST assimp)
 endif()

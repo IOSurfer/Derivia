@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_EnTT "是否使用系统中安装的 EnTT" OFF)
+option(USE_SYSTEM_EnTT "Use system EnTT" OFF)
 if(NOT USE_SYSTEM_EnTT)
   set(EnTT_FILE_NAME EnTT-3.13.2.tar.gz)
   set(EnTT_URL
     "https://github.com/skypjack/entt/archive/refs/tags/v3.13.2.tar.gz"
-    CACHE STRING "EnTT 源码包下载地址")
+    CACHE STRING "EnTT archive URL")
   set(EnTT_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${EnTT_FILE_NAME}"
-    CACHE STRING "EnTT 源码包下载路径")
-  option(EnTT_CHECK_MD5 "是否校验 EnTT 源码包 MD5" OFF)
-  set(EnTT_MD5 "" CACHE STRING "EnTT 源码包 MD5 校验值（可选）")
+    CACHE STRING "EnTT archive path")
+  option(EnTT_CHECK_MD5 "Verify EnTT archive MD5" OFF)
+  set(EnTT_MD5 "" CACHE STRING "EnTT archive MD5 checksum (optional)")
   unset(EnTT_DIR CACHE)
 else()
-  set(EnTT_DIR "" CACHE PATH "系统安装的 EnTT 路径")
+  set(EnTT_DIR "" CACHE PATH "System EnTT path")
   unset(EnTT_FILE_NAME CACHE)
   unset(EnTT_URL CACHE)
   unset(EnTT_DOWNLOAD_PATH CACHE)
@@ -20,7 +19,6 @@ else()
   unset(EnTT_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_EnTT)
   download_file_if_not_exist(${EnTT_URL} ${EnTT_DOWNLOAD_PATH} ${EnTT_CHECK_MD5} "${EnTT_MD5}")
 
@@ -37,7 +35,6 @@ if(NOT USE_SYSTEM_EnTT)
     ${CMAKE_BINARY_DIR}/EnTT-stamp EnTT_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_EnTT)
   ExternalProject_Add(
     EnTT
@@ -59,6 +56,6 @@ if(NOT USE_SYSTEM_EnTT)
     LOG_INSTALL ON
   )
 
-  set(EnTT_DIR ${CMAKE_BINARY_DIR}/EnTT-install/lib/EnTT/cmake CACHE PATH "EnTT 安装路径" FORCE)
+  set(EnTT_DIR ${CMAKE_BINARY_DIR}/EnTT-install/lib/EnTT/cmake CACHE PATH "EnTT install path" FORCE)
   list(APPEND DEP_LIST EnTT)
 endif()

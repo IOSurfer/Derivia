@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_Eigen3 "是否使用系统中安装的 Eigen3" OFF)
+option(USE_SYSTEM_Eigen3 "Use system Eigen3" OFF)
 if(NOT USE_SYSTEM_Eigen3)
   set(Eigen3_FILE_NAME eigen-3.4.0.tar.gz)
   set(Eigen3_URL
     "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz"
-    CACHE STRING "Eigen3 源码包下载地址")
+    CACHE STRING "Eigen3 archive URL")
   set(Eigen3_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${Eigen3_FILE_NAME}"
-    CACHE STRING "Eigen3 源码包下载路径")
-  option(Eigen3_CHECK_MD5 "是否校验 Eigen3 源码包 MD5" OFF)
-  set(Eigen3_MD5 "" CACHE STRING "Eigen3 源码包 MD5 校验值（可选）")
+    CACHE STRING "Eigen3 archive path")
+  option(Eigen3_CHECK_MD5 "Verify Eigen3 archive MD5" OFF)
+  set(Eigen3_MD5 "" CACHE STRING "Eigen3 archive MD5 checksum (optional)")
   unset(Eigen3_DIR CACHE)
 else()
-  set(Eigen3_DIR "" CACHE PATH "系统安装的 Eigen3 路径")
+  set(Eigen3_DIR "" CACHE PATH "System Eigen3 path")
   unset(Eigen3_FILE_NAME CACHE)
   unset(Eigen3_URL CACHE)
   unset(Eigen3_DOWNLOAD_PATH CACHE)
@@ -20,7 +19,6 @@ else()
   unset(Eigen3_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_Eigen3)
   download_file_if_not_exist(${Eigen3_URL} ${Eigen3_DOWNLOAD_PATH} ${Eigen3_CHECK_MD5} "${Eigen3_MD5}")
 
@@ -37,7 +35,6 @@ if(NOT USE_SYSTEM_Eigen3)
     ${CMAKE_BINARY_DIR}/Eigen3-stamp Eigen3_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_Eigen3)
   ExternalProject_Add(
     Eigen3
@@ -60,6 +57,6 @@ if(NOT USE_SYSTEM_Eigen3)
     LOG_INSTALL ON
   )
 
-  set(Eigen3_DIR ${CMAKE_BINARY_DIR}/Eigen3-install/share/eigen3/cmake CACHE PATH "Eigen3 安装路径" FORCE)
+  set(Eigen3_DIR ${CMAKE_BINARY_DIR}/Eigen3-install/share/eigen3/cmake CACHE PATH "Eigen3 install path" FORCE)
   list(APPEND DEP_LIST Eigen3)
 endif()

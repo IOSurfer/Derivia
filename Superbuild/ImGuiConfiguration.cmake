@@ -1,15 +1,13 @@
-# ========配置选项========
 set(ImGui_FILE_NAME imgui-1.91.5.tar.gz)
 set(ImGui_URL
   "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.5.tar.gz"
-  CACHE STRING "imgui 源码包下载地址")
+  CACHE STRING "imgui archive URL")
 set(ImGui_DOWNLOAD_PATH
   "${THIRD_PARTY_DOWNLOAD_DIR}/${ImGui_FILE_NAME}"
-  CACHE STRING "imgui 源码包下载路径")
-option(ImGui_CHECK_MD5 "是否校验 imgui 源码包 MD5" OFF)
-set(ImGui_MD5 "" CACHE STRING "imgui 源码包 MD5 校验值（可选）")
+  CACHE STRING "imgui archive path")
+option(ImGui_CHECK_MD5 "Verify imgui archive MD5" OFF)
+set(ImGui_MD5 "" CACHE STRING "imgui archive MD5 checksum (optional)")
 
-# ========配置阶段========
 download_file_if_not_exist(${ImGui_URL} ${ImGui_DOWNLOAD_PATH} ${ImGui_CHECK_MD5} "${ImGui_MD5}")
 
 set(ImGui_CACHE_ARGS
@@ -21,7 +19,6 @@ set(ImGui_CACHE_ARGS
 check_external_cache_change(ImGui ${CMAKE_BINARY_DIR}/ImGui-build
   ${CMAKE_BINARY_DIR}/ImGui-stamp ImGui_CACHE_ARGS)
 
-# ========构建阶段========
 ExternalProject_Add(
   ImGui
   URL ${ImGui_DOWNLOAD_PATH}
@@ -45,5 +42,5 @@ ExternalProject_Add(
   LOG_INSTALL ON
 )
 
-set(imgui_DIR ${CMAKE_BINARY_DIR}/ImGui-install/lib/cmake/imgui CACHE PATH "imgui 安装路径" FORCE)
+set(imgui_DIR ${CMAKE_BINARY_DIR}/ImGui-install/lib/cmake/imgui CACHE PATH "imgui install path" FORCE)
 list(APPEND DEP_LIST ImGui)

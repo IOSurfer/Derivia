@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Derivia · Planet atlas</title>
+<style>
+body{background:#0b171e;color:#e9eeea;font:15px system-ui;margin:3vh auto;width:min(94%,1150px)}
+header,section,footer{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:18px 0}
+header{justify-content:space-between;border-bottom:1px solid #34474c}
+h1{font:normal 32px Georgia}small,output{color:#88dad0;font:14px monospace}
+canvas{width:100%;aspect-ratio:2;display:block;cursor:crosshair;background:#112933}
+select,button{font:inherit;color:inherit;background:#18303c;padding:9px;border:1px solid #41626a;border-radius:4px}
+input{accent-color:#73ccbd}footer{justify-content:space-between}#scale{white-space:pre;color:#bbccce}
+</style>
+<header><h1>Derivia / Planet atlas</h1><small id="info">Open an atlas JSON file</small><input id="file" type="file" accept=".json"></header>
+<section><select id="layer" aria-label="Layer"></select><input id="time" type="range" min="0" max="8" value="8" aria-label="Epoch"><output id="age"></output><span id="scale"></span></section>
+<canvas id="map"></canvas>
+<footer><output id="probe">Move across the map to inspect a column</output><span>Plate carrée · North up</span></footer>
+<script>
+const el=id=>document.getElementById(id)
+const map=el('map'), layer=el('layer'), time=el('time'), ctx=map.getContext('2d')
+let atlas,values
+const names=['Elevation · m','Plate ID','Convergence','Hydrothermal activity','Vein potential','Iron','Copper','Silica','Sediment · m','Crust · m','Temperature · °C','Humidity','Wind · m/s','Ocean current · m/s','Magnetic field · µT']
+names.forEach((n,i)=>layer.add(new Option(n,i)))
+function draw(){
+ if(!atlas)return
+ const {width:w,height:h,cells}=atlas,k=+layer.value
+ time.disabled=k>=5
+ const t=time.disabled?8:+time.value
+ el('age').textContent=t===8?'Present':atlas.epochs_ma[t]+' Ma'
+ values=cells.map(c=>k<5?c[19][t][[2,0,1,3,4][k]]:k<12?c[k]:k===14?Math.hypot(...c.slice(16,19)):Math.hypot(...c.slice(2*k-12,2*k-10)))
+ const lo=values.reduce((a,b)=>Math.min(a,b)),hi=values.reduce((a,b)=>Math.max(a,b))
+ el('scale').textContent=k===1?'Categorical':lo.toFixed(2)+'   →   '+hi.toFixed(2)
+ const s=Math.ceil(1440/w)
+ map.width=w*s
+ map.height=h*s
+ values.forEach((v,i)=>{
+  const f=(v-lo)/(hi-lo||1)
+  const x=i%w,y=Math.floor(i/w)
+  ctx.fillStyle=k===1?'hsl('+v*137.51+' 44% 53%)':
+   k===0?v<0?'hsl('+(186-30*v/7000)+' 58% '+(45+31*v/7000)+'%)':'hsl('+Math.max(30,142-v/23)+' 34% '+Math.min(96,39+v/95)+'%)':
+   k===13&&cells[i][0]>=0?'#39444a':'hsl('+(218-193*f)+' 65% '+(18+46*f)+'%)'
+  ctx.fillRect(x*s,y*s,s,s)
+ })
+ if(k===12||k===13){
+  ctx.fillStyle='white'
+  const step=Math.max(1,Math.round(w/40))
+  for(let y=0;y<h;y+=step)for(let x=0;x<w;x+=step){
+   const i=y*w+x,j=2*k-12
+   if(values[i]<0.001)continue
+   ctx.save()
+   ctx.translate((x+.5)*s,(y+.5)*s)
+   ctx.rotate(Math.atan2(-cells[i][j+1],cells[i][j]))
+   ctx.font='18px sans-serif'
+   ctx.fillText('→',-8,5)
+   ctx.restore()
+  }
+ }
+}
+function openAtlas(data){
+ if(data.version!==1||data.cells.length!==data.width*data.height)throw Error('Invalid atlas')
+ atlas=data
+ el('info').textContent='SEED '+data.seed+'   /   '+data.width+' × '+data.height
+ draw()
+}
+el('file').onchange=async e=>{
+ try{openAtlas(JSON.parse(await e.target.files[0].text()))}
+ catch{el('info').textContent='Cannot read atlas'}
+}
+map.onpointermove=e=>{
+ if(!atlas)return
+ const x=Math.floor(e.offsetX/map.clientWidth*atlas.width),y=Math.floor(e.offsetY/map.clientHeight*atlas.height)
+ const i=y*atlas.width+x
+ if(values[i]!=null)el('probe').textContent=((x+.5)*360/atlas.width-180).toFixed(2)+'° E   '+(90-(y+.5)*180/atlas.height).toFixed(2)+'° N   /   '+names[layer.value]+'   '+values[i].toFixed(4)
+}
+time.oninput=layer.onchange=draw
+</script>
+</html>

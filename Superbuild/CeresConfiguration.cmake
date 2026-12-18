@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_Ceres "是否使用系统中安装的 Ceres Solver" OFF)
+option(USE_SYSTEM_Ceres "Use system Ceres Solver" OFF)
 if(NOT USE_SYSTEM_Ceres)
   set(Ceres_FILE_NAME ceres-solver-2.2.0.tar.gz)
   set(Ceres_URL
     "https://github.com/ceres-solver/ceres-solver/archive/refs/tags/2.2.0.tar.gz"
-    CACHE STRING "Ceres Solver 源码包下载地址")
+    CACHE STRING "Ceres Solver archive URL")
   set(Ceres_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${Ceres_FILE_NAME}"
-    CACHE STRING "Ceres Solver 源码包下载路径")
-  option(Ceres_CHECK_MD5 "是否校验 Ceres Solver 源码包 MD5" OFF)
-  set(Ceres_MD5 "" CACHE STRING "Ceres Solver 源码包 MD5 校验值（可选）")
+    CACHE STRING "Ceres Solver archive path")
+  option(Ceres_CHECK_MD5 "Verify Ceres Solver archive MD5" OFF)
+  set(Ceres_MD5 "" CACHE STRING "Ceres Solver archive MD5 checksum (optional)")
   unset(Ceres_DIR CACHE)
 else()
-  set(Ceres_DIR "" CACHE PATH "系统安装的 Ceres Solver 路径")
+  set(Ceres_DIR "" CACHE PATH "System Ceres Solver path")
   unset(Ceres_FILE_NAME CACHE)
   unset(Ceres_URL CACHE)
   unset(Ceres_DOWNLOAD_PATH CACHE)
@@ -20,12 +19,9 @@ else()
   unset(Ceres_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_Ceres)
   download_file_if_not_exist(${Ceres_URL} ${Ceres_DOWNLOAD_PATH} ${Ceres_CHECK_MD5} "${Ceres_MD5}")
 
-  # 用内置 MINIGLOG 代替 glog/gflags，禁用 SuiteSparse/CXSparse，只用 Eigen 稠密/稀疏
-  # 求解器，避免为一个烟雾测试规模的场景再超构建一整套额外依赖。详见 Docs/BuildDesign.md。
   set(Ceres_CACHE_ARGS
     ${ep_common_args}
     -DCMAKE_INSTALL_PREFIX:PATH=${CMAKE_BINARY_DIR}/Ceres-install
@@ -47,7 +43,6 @@ if(NOT USE_SYSTEM_Ceres)
     ${CMAKE_BINARY_DIR}/Ceres-stamp Ceres_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_Ceres)
   ExternalProject_Add(
     Ceres
@@ -71,6 +66,6 @@ if(NOT USE_SYSTEM_Ceres)
     LOG_INSTALL ON
   )
 
-  set(Ceres_DIR ${CMAKE_BINARY_DIR}/Ceres-install/lib/cmake/Ceres CACHE PATH "Ceres Solver 安装路径" FORCE)
+  set(Ceres_DIR ${CMAKE_BINARY_DIR}/Ceres-install/lib/cmake/Ceres CACHE PATH "Ceres Solver install path" FORCE)
   list(APPEND DEP_LIST Ceres)
 endif()

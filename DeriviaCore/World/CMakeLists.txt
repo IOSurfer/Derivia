@@ -1,0 +1,22 @@
+find_package(Eigen3 CONFIG REQUIRED)
+if(MSVC)
+  add_compile_options(/EHsc /bigobj)
+endif()
+find_package(CLI11 CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+
+add_library(DeriviaWorld STATIC Planet.cpp Climate.cpp)
+target_compile_features(DeriviaWorld PUBLIC cxx_std_20)
+target_include_directories(DeriviaWorld PUBLIC ${DERIVIA_ROOT_DIR})
+target_link_libraries(DeriviaWorld PUBLIC Eigen3::Eigen)
+
+add_executable(DeriviaCLI ${DERIVIA_ROOT_DIR}/DeriviaApps/PlanetCLI.cpp)
+target_link_libraries(DeriviaCLI PRIVATE DeriviaWorld CLI11::CLI11 nlohmann_json::nlohmann_json)
+
+if(DERIVIA_BUILD_TESTS)
+  find_package(Catch2 3 REQUIRED CONFIG)
+  include(Catch)
+  add_executable(WorldTests ${DERIVIA_ROOT_DIR}/Tests/TestWorld.cpp)
+  target_link_libraries(WorldTests PRIVATE DeriviaWorld Catch2::Catch2WithMain)
+  catch_discover_tests(WorldTests)
+endif()

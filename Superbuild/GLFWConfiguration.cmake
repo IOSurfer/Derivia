@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_GLFW "是否使用系统中安装的 GLFW" OFF)
+option(USE_SYSTEM_GLFW "Use system GLFW" OFF)
 if(NOT USE_SYSTEM_GLFW)
   set(GLFW_FILE_NAME glfw-3.4.tar.gz)
   set(GLFW_URL
     "https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz"
-    CACHE STRING "GLFW 源码包下载地址")
+    CACHE STRING "GLFW archive URL")
   set(GLFW_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${GLFW_FILE_NAME}"
-    CACHE STRING "GLFW 源码包下载路径")
-  option(GLFW_CHECK_MD5 "是否校验 GLFW 源码包 MD5" OFF)
-  set(GLFW_MD5 "" CACHE STRING "GLFW 源码包 MD5 校验值（可选）")
+    CACHE STRING "GLFW archive path")
+  option(GLFW_CHECK_MD5 "Verify GLFW archive MD5" OFF)
+  set(GLFW_MD5 "" CACHE STRING "GLFW archive MD5 checksum (optional)")
   unset(GLFW_DIR CACHE)
 else()
-  set(GLFW_DIR "" CACHE PATH "系统安装的 GLFW 路径")
+  set(GLFW_DIR "" CACHE PATH "System GLFW path")
   unset(GLFW_FILE_NAME CACHE)
   unset(GLFW_URL CACHE)
   unset(GLFW_DOWNLOAD_PATH CACHE)
@@ -20,7 +19,6 @@ else()
   unset(GLFW_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_GLFW)
   download_file_if_not_exist(${GLFW_URL} ${GLFW_DOWNLOAD_PATH} ${GLFW_CHECK_MD5} "${GLFW_MD5}")
 
@@ -38,7 +36,6 @@ if(NOT USE_SYSTEM_GLFW)
     ${CMAKE_BINARY_DIR}/GLFW-stamp GLFW_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_GLFW)
   ExternalProject_Add(
     GLFW
@@ -60,7 +57,7 @@ if(NOT USE_SYSTEM_GLFW)
     LOG_INSTALL ON
   )
 
-  set(GLFW_DIR ${CMAKE_BINARY_DIR}/GLFW-install/lib/cmake/glfw3 CACHE PATH "GLFW 安装路径" FORCE)
-  set(glfw3_DIR ${CMAKE_BINARY_DIR}/GLFW-install/lib/cmake/glfw3 CACHE PATH "GLFW 安装路径 (glfw3 find_package 名)" FORCE)
+  set(GLFW_DIR ${CMAKE_BINARY_DIR}/GLFW-install/lib/cmake/glfw3 CACHE PATH "GLFW install path" FORCE)
+  set(glfw3_DIR ${CMAKE_BINARY_DIR}/GLFW-install/lib/cmake/glfw3 CACHE PATH "GLFW install path (glfw3 package name)" FORCE)
   list(APPEND DEP_LIST GLFW)
 endif()

@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_libigl "是否使用系统中安装的 libigl" OFF)
+option(USE_SYSTEM_libigl "Use system libigl" OFF)
 if(NOT USE_SYSTEM_libigl)
   set(libigl_FILE_NAME libigl-2.5.0.tar.gz)
   set(libigl_URL
     "https://github.com/libigl/libigl/archive/refs/tags/v2.5.0.tar.gz"
-    CACHE STRING "libigl 源码包下载地址")
+    CACHE STRING "libigl archive URL")
   set(libigl_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${libigl_FILE_NAME}"
-    CACHE STRING "libigl 源码包下载路径")
-  option(libigl_CHECK_MD5 "是否校验 libigl 源码包 MD5" OFF)
-  set(libigl_MD5 "" CACHE STRING "libigl 源码包 MD5 校验值（可选）")
+    CACHE STRING "libigl archive path")
+  option(libigl_CHECK_MD5 "Verify libigl archive MD5" OFF)
+  set(libigl_MD5 "" CACHE STRING "libigl archive MD5 checksum (optional)")
   unset(libigl_DIR CACHE)
 else()
-  set(libigl_DIR "" CACHE PATH "系统安装的 libigl 路径")
+  set(libigl_DIR "" CACHE PATH "System libigl path")
   unset(libigl_FILE_NAME CACHE)
   unset(libigl_URL CACHE)
   unset(libigl_DOWNLOAD_PATH CACHE)
@@ -20,16 +19,9 @@ else()
   unset(libigl_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_libigl)
   download_file_if_not_exist(${libigl_URL} ${libigl_DOWNLOAD_PATH} ${libigl_CHECK_MD5} "${libigl_MD5}")
 
-  # libigl 自带的 CMake 通过 FetchContent 拉取 Eigen，这里指向我们已经构建好的
-  # Eigen3-source，避免重复下载/版本不一致。
-  # libigl 作为顶层项目构建时，CMakeLists.txt 里几乎所有可选模块（embree/glfw/imgui/
-  # opengl/stb/predicates/spectra/xml/comiso/tetgen/triangle...）默认全部为 ON，
-  # 每个都会再拉取自己的第三方依赖。我们只要 igl::core（头文件为主的几何算法），
-  # 其余全部显式关掉，避免超出范围的下载和构建。
   set(libigl_CACHE_ARGS
     ${ep_common_args}
     -DCMAKE_INSTALL_PREFIX:PATH=${CMAKE_BINARY_DIR}/libigl-install
@@ -58,7 +50,6 @@ if(NOT USE_SYSTEM_libigl)
     ${CMAKE_BINARY_DIR}/libigl-stamp libigl_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_libigl)
   ExternalProject_Add(
     libigl
@@ -82,6 +73,6 @@ if(NOT USE_SYSTEM_libigl)
     LOG_INSTALL ON
   )
 
-  set(libigl_DIR ${CMAKE_BINARY_DIR}/libigl-install/lib/cmake/igl CACHE PATH "libigl 安装路径" FORCE)
+  set(libigl_DIR ${CMAKE_BINARY_DIR}/libigl-install/lib/cmake/igl CACHE PATH "libigl install path" FORCE)
   list(APPEND DEP_LIST libigl)
 endif()

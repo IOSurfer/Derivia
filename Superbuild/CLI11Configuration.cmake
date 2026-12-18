@@ -1,18 +1,17 @@
-# ========配置选项========
-option(USE_SYSTEM_CLI11 "是否使用系统中安装的 CLI11" OFF)
+option(USE_SYSTEM_CLI11 "Use system CLI11" OFF)
 if(NOT USE_SYSTEM_CLI11)
   set(CLI11_FILE_NAME CLI11-2.4.2.tar.gz)
   set(CLI11_URL
     "https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.4.2.tar.gz"
-    CACHE STRING "CLI11 源码包下载地址")
+    CACHE STRING "CLI11 archive URL")
   set(CLI11_DOWNLOAD_PATH
     "${THIRD_PARTY_DOWNLOAD_DIR}/${CLI11_FILE_NAME}"
-    CACHE STRING "CLI11 源码包下载路径")
-  option(CLI11_CHECK_MD5 "是否校验 CLI11 源码包 MD5" OFF)
-  set(CLI11_MD5 "" CACHE STRING "CLI11 源码包 MD5 校验值（可选）")
+    CACHE STRING "CLI11 archive path")
+  option(CLI11_CHECK_MD5 "Verify CLI11 archive MD5" OFF)
+  set(CLI11_MD5 "" CACHE STRING "CLI11 archive MD5 checksum (optional)")
   unset(CLI11_DIR CACHE)
 else()
-  set(CLI11_DIR "" CACHE PATH "系统安装的 CLI11 路径")
+  set(CLI11_DIR "" CACHE PATH "System CLI11 path")
   unset(CLI11_FILE_NAME CACHE)
   unset(CLI11_URL CACHE)
   unset(CLI11_DOWNLOAD_PATH CACHE)
@@ -20,7 +19,6 @@ else()
   unset(CLI11_MD5 CACHE)
 endif()
 
-# ========配置阶段========
 if(NOT USE_SYSTEM_CLI11)
   download_file_if_not_exist(${CLI11_URL} ${CLI11_DOWNLOAD_PATH} ${CLI11_CHECK_MD5} "${CLI11_MD5}")
 
@@ -37,7 +35,6 @@ if(NOT USE_SYSTEM_CLI11)
     ${CMAKE_BINARY_DIR}/CLI11-stamp CLI11_CACHE_ARGS)
 endif()
 
-# ========构建阶段========
 if(NOT USE_SYSTEM_CLI11)
   ExternalProject_Add(
     CLI11
@@ -59,6 +56,6 @@ if(NOT USE_SYSTEM_CLI11)
     LOG_INSTALL ON
   )
 
-  set(CLI11_DIR ${CMAKE_BINARY_DIR}/CLI11-install/share/cmake/CLI11 CACHE PATH "CLI11 安装路径" FORCE)
+  set(CLI11_DIR ${CMAKE_BINARY_DIR}/CLI11-install/share/cmake/CLI11 CACHE PATH "CLI11 install path" FORCE)
   list(APPEND DEP_LIST CLI11)
 endif()

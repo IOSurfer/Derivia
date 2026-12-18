@@ -1,5 +1,3 @@
-# 由 Derivia 超构建注入的 imgui CMakeLists.txt（上游不提供）。
-# 只编译 core + GLFW/OpenGL3 backend，作为一个静态库安装。
 cmake_minimum_required(VERSION 3.14)
 project(imgui LANGUAGES CXX)
 
