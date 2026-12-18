@@ -35,7 +35,7 @@ const workspace = join(root, "Workspace");
 mkdirSync(workspace, { recursive: true });
 const temp = mkdtempSync(join(workspace, "atlas-test-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
-function generate(steps) {
+function generate(steps, extraArgs = []) {
   const patch = join(temp, "options.json"),
     output = join(temp, "snapshot.json");
   writeFileSync(
@@ -51,7 +51,15 @@ function generate(steps) {
   );
   execFileSync(
     exe,
-    ["--config", "Data/example.json", "--override", patch, "--output", output],
+    [
+      "--config",
+      "Data/example.json",
+      "--override",
+      patch,
+      "--output",
+      output,
+      ...extraArgs,
+    ],
     { cwd: root },
   );
   return JSON.parse(readFileSync(output));
@@ -347,4 +355,35 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   assert.ok(
     subObj.includes("g karst_caves") && subObj.includes("g ore_bodies"),
   );
+});
+
+test("Atlas hydrates C++ --eras and --store payloads directly", () => {
+  const storeDir = join(temp, "store");
+  const data = generate(4, [
+    "--eras",
+    "--store",
+    storeDir,
+    "--chunk-resolution",
+    "2",
+    "--chunk-limit",
+    "8",
+  ]);
+  const run = new Run(data);
+  const eras = run.eras();
+  assert.equal(eras.source, "cpp");
+  assert.ok(eras.distinctBiomes >= 3);
+  assert.ok(eras.factions.length >= 1);
+  assert.equal(eras.diplomacy.length, eras.factions.length);
+  assert.equal(eras.equilibriumMonthly.length, 120);
+  assert.ok(eras.eraEvents.length >= 1);
+  assert.equal(eras.chunkStore?.chunkCount, 8);
+  assert.equal(eras.chunkStore?.resolution, 2);
+
+  const nppVals = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "npp",
+    stack: "crust",
+    element: 0,
+    process: "",
+  });
+  assert.ok(nppVals.max > 0);
 });

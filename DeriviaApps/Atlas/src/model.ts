@@ -57,6 +57,123 @@ export interface Snapshot {
   >;
   parcels: Parcel[];
   events: Movement[];
+  eras?: {
+    planet: {
+      obliquity_deg: number;
+      solar_constant_w_m2: number;
+      moon_period_days: number;
+      tidal_factor: number;
+      regime_state: string;
+    };
+    biosphere: {
+      elapsed_kyr: number;
+      regime_state: string;
+      cells: {
+        biome_id: string;
+        biome_name: string;
+        mean_temp_c: number;
+        mean_precip_m_yr: number;
+        npp: number;
+        biomass: number;
+        soil_depth_m: number;
+        vegetation_cover: number;
+      }[];
+      events: {
+        time_kyr: number;
+        cell: number;
+        type: string;
+        summary: string;
+      }[];
+      custom_events: {
+        rule_id: string;
+        era: string;
+        category: string;
+        time: number;
+        cell: number;
+        faction_id: number;
+        summary: string;
+      }[];
+    };
+    civilization: {
+      elapsed_years: number;
+      settled_land_fraction: number;
+      factions: {
+        id: number;
+        name: string;
+        archetype_id: string;
+        era_id: string;
+        capital_cell: number;
+        population: number;
+        treasury: number;
+        culture: number;
+      }[];
+      diplomacy: string[][];
+      owner_faction: number[];
+      settlements: {
+        id: number;
+        cell: number;
+        faction_id: number;
+        tier: number;
+        name: string;
+      }[];
+      roads: {
+        from_cell: number;
+        to_cell: number;
+        faction_id: number;
+        maritime: boolean;
+        traffic: number;
+      }[];
+      artifact_field: { cell: number; density: number }[];
+      events: {
+        year: number;
+        faction_id: number;
+        cell: number;
+        type: string;
+        summary: string;
+      }[];
+      custom_events: {
+        rule_id: string;
+        era: string;
+        category: string;
+        time: number;
+        cell: number;
+        faction_id: number;
+        summary: string;
+      }[];
+    };
+    equilibrium: {
+      months_simulated: number;
+      is_bounded_stable: boolean;
+      max_year_to_year_temp_drift_c: number;
+      mean_economic_balance: number;
+      monthly: {
+        month: number;
+        mean_temp_c: number;
+        mean_precip_m_yr: number;
+        mean_soil_moisture: number;
+        global_npp: number;
+        economic_balance: number;
+        temp_drift_c: number;
+      }[];
+      events: { month: number; cell: number; type: string; summary: string }[];
+      custom_events: {
+        rule_id: string;
+        era: string;
+        category: string;
+        time: number;
+        cell: number;
+        faction_id: number;
+        summary: string;
+      }[];
+    };
+  };
+  chunk_store?: {
+    directory: string;
+    chunk_count: number;
+    total_bytes: number;
+    delta_count: number;
+    resolution: number;
+  };
 }
 export type LocalStratum = {
   layer: Layer;
@@ -213,11 +330,54 @@ export type LowPolyTerrainView = {
   triangles: LowPolyTriangle[];
 };
 export type PlanetaryErasView = {
+  source: "cpp" | "preview";
   biomeIds: Int32Array;
+  biomeKeys: string[];
   biomeNames: string[];
   nppKgCM2Yr: Float64Array;
+  biomassKgCM2: Float64Array;
+  soilDepthMeters: Float64Array;
   ownerFaction: Int32Array;
   factionNames: string[];
+  planet: {
+    obliquityDeg: number;
+    solarConstantWM2: number;
+    tidalFactor: number;
+    regimeState: string;
+  };
+  factions: {
+    id: number;
+    name: string;
+    archetypeId: string;
+    eraId: string;
+    capitalCell: number;
+    population: number;
+    treasury: number;
+    culture: number;
+  }[];
+  diplomacy: string[][];
+  equilibriumMonthly: {
+    month: number;
+    meanTempC: number;
+    meanPrecipMYr: number;
+    meanSoilMoisture: number;
+    globalNpp: number;
+    economicBalance: number;
+  }[];
+  eraEvents: {
+    era: string;
+    category: string;
+    timeLabel: string;
+    cell: number;
+    summary: string;
+  }[];
+  chunkStore?: {
+    directory: string;
+    chunkCount: number;
+    totalBytes: number;
+    deltaCount: number;
+    resolution: number;
+  };
   settlements: {
     id: number;
     cell: number;
@@ -1662,6 +1822,147 @@ export class Run {
     const mesh = this.data.mesh;
     if (!mesh?.overlaps)
       throw Error("Missing fixed mesh for multi-era summary.");
+    const chunkStore = this.data.chunk_store
+      ? {
+          directory: this.data.chunk_store.directory,
+          chunkCount: this.data.chunk_store.chunk_count,
+          totalBytes: this.data.chunk_store.total_bytes,
+          deltaCount: this.data.chunk_store.delta_count,
+          resolution: this.data.chunk_store.resolution,
+        }
+      : undefined;
+
+    if (this.data.eras) {
+      const ce = this.data.eras;
+      const n = mesh.centers.length;
+      const biomeIds = new Int32Array(n);
+      const biomeKeys: string[] = new Array(n);
+      const biomeNames: string[] = new Array(n);
+      const nppKgCM2Yr = new Float64Array(n);
+      const biomassKgCM2 = new Float64Array(n);
+      const soilDepthMeters = new Float64Array(n);
+      const ownerFaction = new Int32Array(n).fill(-1);
+      const artifactDensity = new Float64Array(n);
+      const distinct = new Set<string>();
+      for (let i = 0; i < n; i++) {
+        const bc = ce.biosphere.cells[i];
+        const keyIdx = BIOME_KEYS.indexOf(bc.biome_id);
+        biomeIds[i] = keyIdx >= 0 ? keyIdx : 4;
+        biomeKeys[i] = bc.biome_id;
+        biomeNames[i] = bc.biome_name || bc.biome_id;
+        distinct.add(bc.biome_id);
+        nppKgCM2Yr[i] = bc.npp;
+        biomassKgCM2[i] = bc.biomass;
+        soilDepthMeters[i] = bc.soil_depth_m;
+        ownerFaction[i] = ce.civilization.owner_faction[i] ?? -1;
+        artifactDensity[i] = ce.civilization.artifact_field[i]?.density ?? 0;
+      }
+      const factions = ce.civilization.factions.map((f) => ({
+        id: f.id,
+        name: f.name,
+        archetypeId: f.archetype_id,
+        eraId: f.era_id,
+        capitalCell: f.capital_cell,
+        population: f.population,
+        treasury: f.treasury,
+        culture: f.culture,
+      }));
+      const settlements = ce.civilization.settlements.map((s) => ({
+        id: s.id,
+        cell: s.cell,
+        factionId: s.faction_id,
+        tier: s.tier,
+        site: coordinates(mesh.centers[s.cell]),
+      }));
+      const roads = ce.civilization.roads.map((r) => ({
+        a: coordinates(mesh.centers[r.from_cell]),
+        b: coordinates(mesh.centers[r.to_cell]),
+      }));
+      const eraEvents: PlanetaryErasView["eraEvents"] = [
+        ...ce.biosphere.events.map((e) => ({
+          era: "biosphere",
+          category: e.type,
+          timeLabel: `${e.time_kyr.toFixed(1)} kyr`,
+          cell: e.cell,
+          summary: e.summary,
+        })),
+        ...ce.biosphere.custom_events.map((e) => ({
+          era: "custom",
+          category: `${e.era}: ${e.category}`,
+          timeLabel: `${e.time.toFixed(1)} kyr`,
+          cell: e.cell,
+          summary: `[${e.rule_id}] ${e.summary}`,
+        })),
+        ...ce.civilization.events.map((e) => ({
+          era: "civilization",
+          category: e.type,
+          timeLabel: `${Math.round(e.year)} yr`,
+          cell: e.cell,
+          summary: e.summary,
+        })),
+        ...ce.civilization.custom_events.map((e) => ({
+          era: "custom",
+          category: `${e.era}: ${e.category}`,
+          timeLabel: `${Math.round(e.time)} yr`,
+          cell: e.cell,
+          summary: `[${e.rule_id}] ${e.summary}`,
+        })),
+        ...ce.equilibrium.events.map((e) => ({
+          era: "equilibrium",
+          category: e.type,
+          timeLabel: `M${e.month}`,
+          cell: e.cell,
+          summary: e.summary,
+        })),
+        ...ce.equilibrium.custom_events.map((e) => ({
+          era: "custom",
+          category: `${e.era}: ${e.category}`,
+          timeLabel: `M${Math.round(e.time)}`,
+          cell: e.cell,
+          summary: `[${e.rule_id}] ${e.summary}`,
+        })),
+      ];
+      this.cachedEras = {
+        source: "cpp",
+        biomeIds,
+        biomeKeys,
+        biomeNames,
+        nppKgCM2Yr,
+        biomassKgCM2,
+        soilDepthMeters,
+        ownerFaction,
+        factionNames: factions.map((f) => f.name),
+        planet: {
+          obliquityDeg: ce.planet.obliquity_deg,
+          solarConstantWM2: ce.planet.solar_constant_w_m2,
+          tidalFactor: ce.planet.tidal_factor,
+          regimeState: ce.planet.regime_state,
+        },
+        factions,
+        diplomacy: ce.civilization.diplomacy,
+        equilibriumMonthly: ce.equilibrium.monthly.map((m) => ({
+          month: m.month,
+          meanTempC: m.mean_temp_c,
+          meanPrecipMYr: m.mean_precip_m_yr,
+          meanSoilMoisture: m.mean_soil_moisture,
+          globalNpp: m.global_npp,
+          economicBalance: m.economic_balance,
+        })),
+        eraEvents,
+        chunkStore,
+        settlements,
+        roads,
+        artifactDensity,
+        settledLandFraction: ce.civilization.settled_land_fraction,
+        distinctBiomes: distinct.size,
+        monthsSimulated: ce.equilibrium.months_simulated,
+        isBoundedStable: ce.equilibrium.is_bounded_stable,
+        maxYearDriftC: ce.equilibrium.max_year_to_year_temp_drift_c,
+        meanEconBalance: ce.equilibrium.mean_economic_balance,
+      };
+      return this.cachedEras;
+    }
+
     const surf = this.surface();
     const n = surf.cells.length;
     const radiusM = this.data.configuration.radius_km * 1000;
@@ -1672,8 +1973,11 @@ export class Run {
     }
 
     const biomeIds = new Int32Array(n);
+    const biomeKeys: string[] = new Array(n);
     const biomeNames: string[] = new Array(n);
     const nppKgCM2Yr = new Float64Array(n);
+    const biomassKgCM2 = new Float64Array(n);
+    const soilDepthMeters = new Float64Array(n);
     const hab = new Float64Array(n);
     const mineral = new Float64Array(n);
     const distinct = new Set<number>();
@@ -1687,15 +1991,28 @@ export class Run {
         c.elevationMeters,
       );
       biomeIds[i] = bId;
+      biomeKeys[i] = BIOME_KEYS[bId];
       biomeNames[i] = BIOME_NAMES[bId];
       distinct.add(bId);
       if (c.waterDepthMeters > 0) {
         nppKgCM2Yr[i] =
           c.waterDepthMeters < 200 && c.temperatureC > 18 ? 0.35 : 0.12;
+        biomassKgCM2[i] = 0.02;
+        soilDepthMeters[i] = c.waterDepthMeters < 200 ? 0.45 : 0.2;
       } else {
         const nppT = 1.5 / (1 + Math.exp(1.315 - 0.119 * c.temperatureC));
         const nppP = 1.5 * (1 - Math.exp(-0.664 * c.precipitationMetersYr));
         nppKgCM2Yr[i] = bId === 0 ? 0 : Math.min(nppT, nppP);
+        biomassKgCM2[i] = nppKgCM2Yr[i] * 14;
+        soilDepthMeters[i] = Math.max(
+          0.02,
+          Math.min(
+            3.0,
+            0.15 +
+              1.35 * (biomassKgCM2[i] / 14) +
+              0.15 * c.precipitationMetersYr,
+          ),
+        );
       }
 
       if (
@@ -1826,11 +2143,13 @@ export class Run {
     const lat = mesh.centers.map((c) =>
       Math.asin(Math.max(-1, Math.min(1, c[2]))),
     );
+    const equilibriumMonthly: PlanetaryErasView["equilibriumMonthly"] = [];
     for (let m = 0; m < 120; m++) {
       const decl = 0.4091 * Math.sin((2 * Math.PI * (m % 12)) / 12);
       let meanT = 0,
         supply = 0,
-        demand = 0;
+        demand = 0,
+        nppGlobal = 0;
       for (let i = 0; i < n; i++) {
         const isOcean = surf.cells[i].waterDepthMeters > 0;
         const shift =
@@ -1839,23 +2158,69 @@ export class Run {
           (isOcean ? 0.14 : 0.42) *
           (surf.cells[i].temperatureC + shift - tempArr[i]);
         meanT += this.areas[i] * tempArr[i];
+        nppGlobal += this.areas[i] * nppKgCM2Yr[i];
         if (!isOcean && ownerFaction[i] >= 0) {
           supply += nppKgCM2Yr[i] * 1.4 + 0.15 * mineral[i];
           demand += 0.38;
         }
       }
       meanT /= 4 * Math.PI * radiusM * radiusM;
-      econSum += supply / Math.max(1, demand);
+      const econBal = supply / Math.max(1, demand);
+      econSum += econBal;
+      equilibriumMonthly.push({
+        month: m,
+        meanTempC: meanT,
+        meanPrecipMYr: surf.meanPrecipitationMetersYr,
+        meanSoilMoisture: 0.65,
+        globalNpp: nppGlobal,
+        economicBalance: econBal,
+      });
       if (m >= 96 && m < 108) y9Sum += meanT;
       else if (m >= 108) y10Sum += meanT;
     }
     const maxYearDriftC = Math.abs(y10Sum / 12 - y9Sum / 12);
+    const factions: PlanetaryErasView["factions"] = factionNames.map(
+      (name, idx) => ({
+        id: idx,
+        name,
+        archetypeId: "preview",
+        eraId: "EarlyModern1930s",
+        capitalCell: settlements[idx]?.cell ?? 0,
+        population: 45000,
+        treasury: 1200,
+        culture: 80,
+      }),
+    );
+    const diplomacy = factionNames.map((_, a) =>
+      factionNames.map((__, b) => (a === b ? "Neutral" : "Neutral")),
+    );
     this.cachedEras = {
+      source: "preview",
       biomeIds,
+      biomeKeys,
       biomeNames,
       nppKgCM2Yr,
+      biomassKgCM2,
+      soilDepthMeters,
       ownerFaction,
       factionNames,
+      planet: {
+        obliquityDeg: 23.44,
+        solarConstantWM2: 1361,
+        tidalFactor: 1.0,
+        regimeState: "Interglacial",
+      },
+      factions,
+      diplomacy,
+      equilibriumMonthly,
+      eraEvents: settlements.slice(0, 6).map((s) => ({
+        era: "civilization",
+        category: "Founding",
+        timeLabel: "0 yr",
+        cell: s.cell,
+        summary: `${factionNames[s.factionId]} regional center`,
+      })),
+      chunkStore,
       settlements,
       roads,
       artifactDensity,
@@ -2767,6 +3132,21 @@ const LITHOLOGY_ROUGHNESS: Record<DrillCoreInterval["lithology"], number> = {
   MetamorphicGneiss: 1.2,
   HydrothermalVeinRock: 1.1,
 };
+
+export const BIOME_KEYS = [
+  "ice_sheet",
+  "polar_tundra",
+  "boreal_taiga",
+  "temperate_rainforest",
+  "temperate_forest",
+  "temperate_steppe",
+  "mediterranean_scrub",
+  "subtropical_desert",
+  "tropical_savanna",
+  "tropical_rainforest",
+  "coastal_shelf",
+  "deep_ocean",
+];
 
 export const BIOME_NAMES = [
   "Glacial Ice Sheet",

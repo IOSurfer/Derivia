@@ -16,6 +16,9 @@ export const labels = {
   vertical_wind: "3-cell vertical air",
   discharge: "River discharge",
   biome: "Biomes",
+  npp: "Net primary productivity",
+  biomass: "Standing biomass",
+  soil: "Soil depth",
   civ: "Civilizations",
   artifacts: "Artifact potential",
   plate: "Plate identity",
@@ -144,13 +147,17 @@ export function values(
       "vertical_wind",
       "discharge",
       "biome",
+      "npp",
+      "biomass",
+      "soil",
       "civ",
       "artifacts",
     ].includes(o.field)
       ? run.surface()
       : undefined;
   const eras =
-    surf && ["biome", "civ", "artifacts"].includes(o.field)
+    surf &&
+    ["biome", "npp", "biomass", "soil", "civ", "artifacts"].includes(o.field)
       ? run.eras()
       : undefined;
   const data = frame.map((p, i) => {
@@ -160,6 +167,12 @@ export function values(
         return p.plate;
       case "biome":
         return eras ? eras.biomeIds[i] : NaN;
+      case "npp":
+        return eras ? eras.nppKgCM2Yr[i] : NaN;
+      case "biomass":
+        return eras ? eras.biomassKgCM2[i] : NaN;
+      case "soil":
+        return eras ? eras.soilDepthMeters[i] : NaN;
       case "civ":
         return eras
           ? eras.ownerFaction[i] >= 0
@@ -232,6 +245,9 @@ export function values(
     vertical_wind: "mm/s",
     discharge: "m³/s",
     biome: "biome",
+    npp: "kg C/m²/yr",
+    biomass: "kg C/m²",
+    soil: "m",
     civ: "polity",
     artifacts: "idx",
     chemistry: "ppm",

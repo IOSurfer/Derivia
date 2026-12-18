@@ -42,9 +42,13 @@ const surfaceFields = [
   "vertical_wind",
   "discharge",
   "biome",
+  "npp",
+  "biomass",
+  "soil",
   "civ",
   "artifacts",
 ];
+let eraEventFilter = "all";
 const coord = (p: Parcel) => {
   const [lon, lat] = coordinates(p.normal);
   return (
@@ -188,7 +192,13 @@ function inspect() {
           " °C · " +
           pretty(cellSurf.precipitationMetersYr) +
           " m/yr",
-        Biome: eras.biomeNames[id],
+        Biome:
+          eras.biomeNames[id] +
+          " (NPP " +
+          pretty(eras.nppKgCM2Yr[id]) +
+          " · Soil " +
+          pretty(eras.soilDepthMeters[id]) +
+          " m)",
         "Civilization & rel.":
           (owner >= 0 ? eras.factionNames[owner] : "Unsettled") +
           " · Art. " +
@@ -647,6 +657,109 @@ function inspect() {
       a.click();
       URL.revokeObjectURL(url);
     };
+  } else if (tab === "eras" && fixed) {
+    const eras = run.eras();
+    const dipRows = eras.diplomacy.slice(0, eras.factions.length);
+    const eq = eras.equilibriumMonthly;
+    let eqSvg = "";
+    if (eq.length >= 2) {
+      const w = 260,
+        h = 92;
+      const temps = eq.map((m) => m.meanTempC);
+      const econs = eq.map((m) => m.economicBalance);
+      const minT = Math.min(...temps),
+        maxT = Math.max(...temps, minT + 0.1);
+      const minE = Math.min(...econs),
+        maxE = Math.max(...econs, minE + 0.1);
+      const tPts = eq
+        .map((m, idx) => {
+          const x = 6 + ((w - 12) * idx) / (eq.length - 1);
+          const y = h - 8 - ((h - 16) * (m.meanTempC - minT)) / (maxT - minT);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+      const ePts = eq
+        .map((m, idx) => {
+          const x = 6 + ((w - 12) * idx) / (eq.length - 1);
+          const y =
+            h - 8 - ((h - 16) * (m.economicBalance - minE)) / (maxE - minE);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+      eqSvg =
+        `<svg class="eq-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="10-year equilibrium time series">` +
+        `<polyline fill="none" stroke="#f6da84" stroke-width="1.6" points="${tPts}" />` +
+        `<polyline fill="none" stroke="#57b4ac" stroke-width="1.4" points="${ePts}" />` +
+        `</svg><small class="local-caption">Gold: Mean T (${pretty(minT)}–${pretty(maxT)} °C) · Teal: Econ balance</small>`;
+    }
+    const filteredEvents = eras.eraEvents.filter(
+      (ev) => eraEventFilter === "all" || ev.era === eraEventFilter,
+    );
+    panel.innerHTML =
+      `<span class="era-badge">${eras.source === "cpp" ? "C++ Multi-Era Engine" : "Client Era Preview"}</span>` +
+      stats({
+        Obliquity: pretty(eras.planet.obliquityDeg) + "°",
+        Solar: pretty(eras.planet.solarConstantWM2) + " W/m²",
+        "Tidal / regime":
+          pretty(eras.planet.tidalFactor) + " · " + eras.planet.regimeState,
+        "Equilibrium drift":
+          pretty(eras.maxYearDriftC) +
+          " °C (" +
+          (eras.isBoundedStable ? "Stable" : "Drifting") +
+          ")",
+      }) +
+      (eras.chunkStore
+        ? "<h3>Spatial Chunk Database</h3>" +
+          stats({
+            Chunks: `${eras.chunkStore.chunkCount} (res ${eras.chunkStore.resolution})`,
+            "Stored bytes": number(eras.chunkStore.totalBytes) + " B",
+            Deltas: String(eras.chunkStore.deltaCount),
+          })
+        : "") +
+      "<h3>Polities &amp; Diplomacy</h3>" +
+      '<table class="era-table"><thead><tr><th>Polity</th><th>Archetype</th><th>Era</th><th>Pop</th></tr></thead><tbody>' +
+      eras.factions
+        .map(
+          (f) =>
+            `<tr><td>${f.name}</td><td>${f.archetypeId}</td><td>${f.eraId}</td><td>${number(Math.round(f.population))}</td></tr>`,
+        )
+        .join("") +
+      "</tbody></table>" +
+      (dipRows.length
+        ? `<div class="dip-grid" style="grid-template-columns:repeat(${dipRows.length},1fr)">` +
+          dipRows
+            .flatMap((row, rIdx) =>
+              row.slice(0, dipRows.length).map((rel, cIdx) => {
+                const ch = rIdx === cIdx ? "—" : rel[0] || "U";
+                return `<span class="dip-cell dip-${rel}" title="${eras.factions[rIdx]?.name} ↔ ${eras.factions[cIdx]?.name}: ${rel}">${ch}</span>`;
+              }),
+            )
+            .join("") +
+          "</div>"
+        : "") +
+      "<h3>10-Year Equilibrium Series</h3>" +
+      eqSvg +
+      "<h3>Era &amp; Custom Events</h3>" +
+      '<select id="eraEventFilter" class="era-filter" aria-label="Filter era events">' +
+      '<option value="all">All eras &amp; custom rules</option>' +
+      '<option value="biosphere">Biosphere</option>' +
+      '<option value="civilization">Civilization</option>' +
+      '<option value="equilibrium">Equilibrium</option>' +
+      '<option value="custom">Custom rules</option>' +
+      "</select>" +
+      filteredEvents
+        .slice(0, 40)
+        .map(
+          (ev) =>
+            `<button class="item" data-locate-cell="${ev.cell}"><div class="row"><b>${ev.category}</b><span>${ev.timeLabel}</span></div><small>${ev.era} · Cell #${ev.cell}</small><small>${ev.summary}</small></button>`,
+        )
+        .join("");
+    const filterSelect = $<HTMLSelectElement>("eraEventFilter");
+    filterSelect.value = eraEventFilter;
+    filterSelect.onchange = () => {
+      eraEventFilter = filterSelect.value;
+      inspect();
+    };
   } else if (tab === "events") {
     const events = run.activity[id]
       .filter(
@@ -772,6 +885,8 @@ function at(i: number, reuse = false) {
     !fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="terrain"]')!.disabled =
     !fixed;
+  document.querySelector<HTMLButtonElement>('[data-tab="eras"]')!.disabled =
+    !fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
@@ -818,7 +933,8 @@ function at(i: number, reuse = false) {
     });
   }
   if (fixed && tab === "events") tab = "strata";
-  if (!fixed && (tab === "local" || tab === "terrain")) tab = "strata";
+  if (!fixed && (tab === "local" || tab === "terrain" || tab === "eras"))
+    tab = "strata";
   frame = fixed ? run.fixedFrame() : run.frame(step);
   if (!reuse) map.setFrame(frame);
   if (keepPoint && map.mesh) {
@@ -1048,6 +1164,11 @@ $("panel").onclick = (e) => {
     tab = "trace";
     origin = +b.dataset.origin;
     inspect();
+  } else if (b.dataset.locateCell) {
+    id = map.selected = +b.dataset.locateCell;
+    subcell = 0;
+    map.focus(id);
+    inspect();
   } else if (b.dataset.locate) {
     if (fixed) {
       input("remap").checked = false;
@@ -1088,8 +1209,9 @@ $("details").onclick = () => {
           }) +
           "<h3>Multi-Era &amp; Equilibrium</h3>" +
           stats({
-            "Biomes active": String(e.distinctBiomes) + " / 12",
-            Polities: String(e.factionNames.length),
+            "Data source": e.source === "cpp" ? "C++ Engine" : "Client Preview",
+            "Biomes active": String(e.distinctBiomes),
+            Polities: String(e.factions.length),
             Settlements:
               String(e.settlements.length) +
               " (" +
@@ -1101,6 +1223,15 @@ $("details").onclick = () => {
               : "Drifting",
             "Year 9–10 drift": pretty(e.maxYearDriftC) + " °C",
             "Econ supply/demand": pretty(e.meanEconBalance),
+            ...(e.chunkStore
+              ? {
+                  "Chunk database":
+                    e.chunkStore.chunkCount +
+                    " chunks · " +
+                    number(e.chunkStore.totalBytes) +
+                    " B",
+                }
+              : {}),
           })
         );
       })()

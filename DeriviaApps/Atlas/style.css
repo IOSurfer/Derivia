@@ -540,6 +540,68 @@ select {
   gap: 8px;
   margin-bottom: 8px;
 }
+.era-badge {
+  display: inline-block;
+  font: 11px var(--mono);
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #173041;
+  color: var(--accent);
+  border: 1px solid #2b546b;
+  margin-bottom: 8px;
+}
+.era-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 11px var(--mono);
+  margin: 6px 0 10px;
+}
+.era-table th,
+.era-table td {
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.dip-grid {
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 10px;
+  font: 10px var(--mono);
+}
+.dip-cell {
+  text-align: center;
+  padding: 4px 2px;
+  border-radius: 3px;
+  background: #13222d;
+}
+.dip-War {
+  background: #5c1f24;
+  color: #ffc7c7;
+}
+.dip-Rival {
+  background: #4e3b18;
+  color: #f6da84;
+}
+.dip-Allied {
+  background: #1b4432;
+  color: #9ce6be;
+}
+.dip-Neutral {
+  background: #1a2d3a;
+  color: #b7d2e2;
+}
+.eq-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #08131c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 6px 0 10px;
+}
+.era-filter {
+  margin-bottom: 8px;
+}
 dialog {
   width: min(610px, 92vw);
   background: var(--panel);
