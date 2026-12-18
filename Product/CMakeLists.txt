@@ -30,3 +30,32 @@ if(NOT DERIVIA_WORLD_ONLY)
   endif()
 endif()
 add_subdirectory(${DERIVIA_ROOT_DIR}/DeriviaCore/Geoscience Geoscience)
+
+option(DERIVIA_BUILD_DOCS "Generate API documentation with the default build" OFF)
+if(DERIVIA_BUILD_DOCS)
+  find_package(Doxygen 1.9 REQUIRED)
+else()
+  find_package(Doxygen 1.9 QUIET)
+endif()
+if(DOXYGEN_FOUND)
+  set(DOXYGEN_PROJECT_NAME "Derivia")
+  set(DOXYGEN_GENERATE_LATEX NO)
+  set(DOXYGEN_EXTRACT_ALL YES)
+  set(DOXYGEN_HAVE_DOT NO)
+  set(DOXYGEN_WARN_AS_ERROR FAIL_ON_WARNINGS)
+  set(DOXYGEN_FILE_PATTERNS "*.hpp" "*.md")
+  set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${DERIVIA_ROOT_DIR}/Docs/Architecture.md")
+  set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Docs")
+  set(DOXYGEN_STRIP_FROM_PATH "${DERIVIA_ROOT_DIR}")
+  set(doc_options)
+  if(DERIVIA_BUILD_DOCS)
+    list(APPEND doc_options ALL)
+  endif()
+  doxygen_add_docs(DeriviaDocs
+    "${DERIVIA_ROOT_DIR}/Docs/Architecture.md"
+    "${DERIVIA_ROOT_DIR}/Docs/Simulation.md"
+    "${DERIVIA_ROOT_DIR}/DeriviaCore/Math"
+    "${DERIVIA_ROOT_DIR}/DeriviaCore/Geoscience"
+    "${DERIVIA_ROOT_DIR}/DeriviaCore/Runtime"
+    ${doc_options})
+endif()

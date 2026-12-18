@@ -5,7 +5,7 @@
 | DeriviaMath | Equal-area addressing, rotations, harmonic gradients | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes and transfer events | DeriviaMath |
 | DeriviaRuntime | JSON validation, composition lookup, logging, session lifetime | DeriviaGeo, nlohmann/json |
-| DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json |
+| DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
 Atlas v1. No rendering engine is required for either build.
@@ -18,13 +18,24 @@ evolution kernel debits layers from the top, queues depositions and
 validates each conserved channel before replacing the live state.
 All operators see the same pre-withdrawal state. Conflicts follow
 registration order. Excess withdrawals reject the entire step.
-The current Session registers Erosion. Direct Evolution clients can pass
-a different ordered operator span.
+The session registers reconstruction, tectonics, magmatism,
+hydrothermal exchange and erosion as separate operators. Geometry changes
+and new deposits are visible to operators on the next step. The ledger
+checks the three source channels and all known element masses before
+committing. Its relative tolerance is 1e-10 with a 1 kg reference floor.
 
-A process that introduces melt, fluid or atmospheric exchanges needs a
-named reservoir on both sides of the ledger. A future reaction solver
-should balance individual elements across those reservoirs. Avoid
-overloading bulk erosion events with changes in mineral identity.
+A layer retains a compressed three-component mixture until selective
+melting or leaching occurs. The ledger then expands element masses using
+the ordered catalog. For an effective partition coefficient D and trial
+fraction f, the extracted share is f / (D × (1 − f) + f). A scalar search
+matches the requested mass. Solving the smaller phase directly avoids
+cancellation near complete depletion. Use Session::Mass on a specific
+layer. Session::Query is for original bulk reference values.
+
+For a new reservoir, add a stack, include it in both inventory checks
+and the serializer, and update the independent audit. Every material
+movement has a unique source layer and a unique deposit ID. A transfer
+that crosses layers produces multiple journal entries.
 
 ## Host boundary
 
@@ -33,6 +44,13 @@ and passes them to Runtime::Parse. A Session owns one simulation, has no
 global clock and emits structured records through a caller-supplied
 callback. A callback must be nonthrowing and must not re-enter Tick.
 Read returns a borrowed view. Copy the required values before stepping.
+
+Session::Tick accepts an explicit duration and an optional observer
+that receives the committed state, elapsed interval and an event span.
+The span expires on callback return. A regional solver can subdivide
+that interval on a separate clock. Feed changes back as requests at a
+later geological boundary. Callbacks run after commit and should not throw.
+No finer-scale solver is active by default.
 
 For a future Godot GDExtension, keep each Session on one worker. Load
 resources through Godot's file API, enqueue commands at step boundaries
@@ -55,3 +73,25 @@ rendering. No Godot binary or stable C ABI is shipped yet.
   harmonics and differentiates the scalar potential with Eigen AutoDiff
   to avoid a polar longitude singularity. The supported maximum degree
   is 13. Tests use independent geocentric reference values.
+
+
+## Modeling references
+
+- [Cortial et al. (2019), Procedural Tectonic Planets](https://doi.org/10.1111/cgf.13614)
+  motivated procedural contacts. Relative motion at the midpoint is
+  projected onto the direction between the parcels and its tangent.
+  Convergence moves thin crust to the overriding mantle reservoir or
+  thickens continental crust. Divergence draws from a finite reserve
+  into neighboring melt. Emplacement creates crust on later steps.
+- [Tackley (2025), tracer nudging](https://doi.org/10.5194/gmd-18-8651-2025)
+  describes gaps and excess sampling after advection. The local discrete
+  repair in Derivia uses neighboring surplus bins. It does not implement
+  the paper's continuity-based correction equation.
+- [Physically-based analytical erosion for fast terrain generation (2024)](https://www-sop.inria.fr/reves/Basilic/2024/TGSC24/)
+  inspired a local linear stream-power approximation. The drainage graph
+  follows strictly descending edges. With downstream height frozen, the
+  model removes a fraction 1 − exp(−K Δt √A / L) of local relief, limited
+  by available height, a rate cap and one quarter of the drop.
+- [pyMelt batch chemistry](https://pymelt.readthedocs.io/en/latest/_modules/pyMelt/chemistry.html)
+  informed the retention rule. The same tunable rule drives leaching in
+  this game model. The coefficients are illustrative.

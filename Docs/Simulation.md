@@ -6,7 +6,7 @@ This is an experimental model for fictional planets.
 
 ## Controls
 
-Supply every key from [example.json](../Data/example.json). Version 1
+Start from [example.json](../Data/example.json). Version 1
 rejects unknown keys. The CLI reads reference files from Data by default.
 Use --data to select another directory.
 
@@ -19,7 +19,7 @@ Use --data to select another directory.
 | plate_speed_cm_yr | 0–100. Maximum speed at right angles to each Euler axis. Zero freezes drift. |
 | continental_fraction | 0–1. Selects the highest ranked regions of a seeded smooth field, rounded to whole cells. |
 | crust_mixing | 0–1. Sets the maximum share of upper crust exchanged with an equal mass of lower crust before the run. Zero preserves pure layers. |
-| erosion_m_myr | 0–5000. Upper limit in equivalent meters of material at 2700 kg/m³ per Myr. Zero disables erosion. |
+| erosion_m_myr | 0–5000. Upper limit in equivalent meters of material at 2700 kg/m³ per Myr. Zero disables erosion, including the stream-power term. |
 | field_model | procedural or igrf14_2025. The Earth preset requires radius_km = 6371.2 and ignores the three synthetic field controls. |
 | equatorial_field_uT | 0–500. Dipole strength at the magnetic equator in microtesla. Zero removes the synthetic field. |
 | tilt_deg | 0–180. Tilts the dipole away from the spin axis. Longitude is seeded. |
@@ -31,42 +31,92 @@ Use --data to select another directory.
 Try two runs with the same seed and erosion disabled. Change only the
 dipole tilt. The normals, layer masses and plate IDs should match exactly.
 
-## Reading derivia.crust.v1
+
+## Process controls
+
+Use a small JSON file with --override to change only selected settings.
+Objects merge recursively. The final snapshot includes the merged input.
+For example, use the following to slow tectonic transport and favor
+copper extraction.
+
+```json
+{
+  "plate_speed_cm_yr": 2,
+  "log_level": "debug",
+  "processes": {
+    "partition": { "Cu": 0.08 },
+    "boundary_response": 0.06
+  }
+}
+```
+
+```sh
+build/world/Geoscience/DeriviaSim --config Data/example.json --override Workspace/tuning.json --log Workspace/run.jsonl --output Workspace/new.json
+```
+
+The CLI uses a per-run spdlog logger. The default sink is stderr. The
+optional file sink appends JSON Lines. Debug adds elapsed time and event
+counts after each commit. Fatal CLI errors go to stderr. Use a different
+path for the snapshot. The snapshot is the authoritative event journal.
+
+| Key in processes | Effect |
+| --- | --- |
+| gap_reach | 0–4 equivalent cell widths. Repair nearby gaps by moving a surplus parcel to an empty adjacent cell. Zero disables correction. |
+| mantle_km | 0–300 km of accessible source material. Uses the basalt endmember as a placeholder. Zero starts without a deep reserve. |
+| boundary_response | 0–10. Converts normal strain to a transfer fraction, capped at 20% per step. Zero disables boundary events. |
+| transform_ratio | Positive, up to 100. Shear speed above this multiple of normal speed produces a transform event. |
+| stream_power_per_myr | 0–10. Larger values favor incision at steep drops with large upstream drainage. Zero retains the capped erosion rule alone. |
+| melt_per_myr | Controls extraction when the top mantle batch is recycled crust. |
+| emplacement_per_myr | Converts melt into solid crust. |
+| leaching_per_myr | Transfers differentiated melt into the mobile fluid reservoir. |
+| precipitation_per_myr | Deposits fluid-borne material into crust. |
+| partition | Symbol to effective retention coefficient, 0.001–1000. Below one favors the extracted phase. Above one favors the residue. Unlisted elements use one. |
+
+Reservoir rates range from 0 to 10 per Myr. A rate k requests the fraction
+1 − exp(−k Δt), capped at 45% per pathway. Processes can be disabled
+independently. Omitting the entire processes object selects the older
+drift and erosion controls without an initial mantle inventory. The
+snapshot writer always emits version 2.
+
+## Reading derivia.crust.v2
 
 Cartesian +Z points north. +X crosses longitude zero and +Y crosses 90° E.
-The initial grid uses equal intervals in longitude and sine of latitude.
-Each of 2 × rings² cells has area 4πR² / cell count. Near the poles,
-equal area still allows elongated cells.
+The grid has equal intervals in longitude and sine of latitude. Each
+initial cell has area 4πR² divided by cell count. Polar cells are elongated.
+Each parcel retains its original array index and plate. Advance normals
+with omega_rad_myr, then apply any relocation to the center of target_cell.
+The final field_nT vector is Cartesian and static in the planet frame.
 
-Parcel ID is the zero-based array index. The initial position is its grid
-center. Use the plate's omega_rad_myr to reconstruct any intermediate
-position by rigid rotation. The final normal is unit length. field_nT is
-a Cartesian vector on the reference sphere. The field is static in the
-planet frame, including when the 2025 Earth preset is selected.
+Each parcel contains four stacks, crust, mantle, melt and fluid. Read
+each from bottom to top. A layer records origin, time_myr and kg in
+three source channels. New layers have the ID of their creating event.
+Initial layer IDs are assigned by parcel, crust bottom to top followed
+by mantle. Use an override with steps set to zero for the initial ledger.
 
-Layers run from bottom to top. Each entry contains the deposition time
-and three masses in kilograms, ordered by channels. Initial layers have
-time zero. Each event records withdrawal from a source parcel, the
-source layer's deposition time and deposition on a destination parcel.
-Within a step, apply all withdrawals in event order before any deposits.
+Each event identifies its process, source and destination reservoirs,
+parcel indices, parent layer, creation time and source time. Traverse
+parent IDs to trace provenance. Transform and relocation events have no
+material or parent. Negative normal speed means convergence. A transform
+reports unsigned shear speed. Withdraw all material before depositing
+within a step. Remaining source layers retain their IDs.
 
-To compute a layer's known elemental mass, take the dot product of its
-mass vector and the element's fractions. The dot product with known gives
-the mass covered by measurements. Divide by covered mass to estimate the
-fraction in the measured portion only. Zero coverage means unknown.
-The global elements table includes both inventories and final coverage.
+For differentiated layers and events, use elements_kg in element_order.
+Otherwise multiply the three source masses by the corresponding fractions
+and sum. The three masses are provenance tracers after fractionation.
+Coverage describes the proportion of source material represented by the
+reference measurements. Missing analyses remain unknown. Only 50 of 73
+elements have complete source coverage.
 
-## Model boundaries
+## Resolution and limitations
 
-Material follows plates through fixed spatial bins. Collisions can put
-multiple parcels in a bin and leave others empty. There is no subduction,
-crust creation or collision resolution yet. Height is a routing proxy
-derived from thickness above a 12 km datum. Erosion selects the lowest
-parcel in the same or an edge-adjacent bin and caps removal at one quarter
-of the relief. This omits drainage networks, isostasy and compaction.
+The model is designed for fictional worlds. An equal-area parcel carries
+an effective thickness. Height relative to a 12 km datum controls routing.
+The boundary solver transfers material between stacks without a continuous
+slab surface or a dynamic mantle. Corrections reduce local holes but cannot
+guarantee complete coverage. The strongest candidate per donor is used.
+Hydrothermal fluid is a mobile mass proxy. Neither equilibrium chemistry
+nor independent water, heat or isotope budgets are simulated.
 
-The three-component representation conserves the known elemental budget
-during bulk transport. Chemical reactions, individual mineral species,
-isotopes, independent metal enrichment and selective leaching require
-additional reservoirs and transfer rules. Climate and hydrothermal indices
-remain in the archived experiment.
+Start with the default 32 rings and 10 steps. Memory increases with layer
+count and the event journal. Shorter steps resolve contacts more often
+and can change the resulting history. No timestep convergence is implied.

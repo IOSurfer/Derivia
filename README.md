@@ -8,7 +8,8 @@ the same numerical evaluator.
 ## Build and run
 
 Use CMake 3.20+, a C++20 compiler, Eigen 3.4, CLI11, nlohmann/json and
-Catch2 v3. Install their CMake packages or set CMAKE_PREFIX_PATH to the
+Catch2 v3. The CLI uses spdlog 1.12 or newer. If missing, CMake
+downloads the checksum-pinned 1.15.3 archive during configuration. Install their CMake packages or set CMAKE_PREFIX_PATH to the
 installation prefixes. Run from the repository root in a developer shell.
 
 ```sh
@@ -23,6 +24,13 @@ Copy [the example](Data/example.json) to Workspace before experimenting.
 See [simulation controls and output](Docs/Simulation.md),
 [architecture](Docs/Architecture.md), [data sources](Data/README.md)
 and [Windows superbuild](Docs/BuildDesign.md).
+
+## API documentation
+
+Install Doxygen 1.9 or later. Reconfigure, then build the DeriviaDocs
+target and open build/world/Docs/html/index.html. Pass
+`-DDERIVIA_BUILD_DOCS=ON` at configure time to generate documentation
+with every default build. Warnings fail the documentation target.
 
 ## Archived Atlas v1
 
