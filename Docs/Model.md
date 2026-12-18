@@ -886,7 +886,10 @@ $$
 
 Here $h_{\text{IDW}}(e,n)$ smoothly blends refined `Subcell` elevations around
 the chunk's area-weighted mean $\bar h_i$, and $r_{\text{litho}}$ scales
-faceted relief by the surficial outcrop lithology sampled via `SampleCore`.
+coherent procedural micro-relief $\eta_{\text{facet}}(e,n)$ synthesized from
+`Derivia::Math` multi-octave noise (`DomainWarp2D` + `Ridged2D` on crystalline
+and hydrothermal outcrops, blended `Fbm2D` + `Worley2D` on mafic/breccia crust,
+and smooth `Fbm2D` on sedimentary cover) guided by `SampleCore`.
 Every triangle stores upward normal $\hat{\mathbf n}$, inclination slope
 $\arccos(n_z)$ ($\text{rad}$), surficial lithology, metamorphic facies, and
 water/ice/outcrop/plate-boundary tags, and `ExportLowPolyOBJ` emits indexed

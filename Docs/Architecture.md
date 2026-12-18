@@ -2,7 +2,7 @@
 
 | Target | Owns | Depends on |
 | --- | --- | --- |
-| DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients | Eigen |
+| DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`) | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes and transfer events | DeriviaMath |
 | DeriviaRuntime | JSON validation, composition lookup, logging, session lifetime | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
