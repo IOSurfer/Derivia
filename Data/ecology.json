@@ -1,0 +1,66 @@
+{
+  "orbital_substeps_per_kyr": 24.0,
+  "temp_relaxation": 0.35,
+  "precip_relaxation": 0.3,
+  "veg_albedo_feedback_c": 1.2,
+  "monsoon_amplitude": 0.15,
+  "monsoon_period_kyr": 23.0,
+  "npp_max_kg_c_m2_yr": 1.5,
+  "biomass_turnover_yr": 14.0,
+  "succession_rate_per_kyr": 0.25,
+  "soil_relaxation_scale": 0.35,
+  "volcanic_cooling_c": 0.8,
+  "pulse_interval_kyr": 25.0,
+  "pulse_volcanic_drop_c": 2.2,
+  "regime_machine": {
+    "id": "climate_regime",
+    "initial_state": "Interglacial",
+    "states": ["Interglacial", "Glacial", "Pluvial"],
+    "transitions": [
+      {
+        "id": "enter_glacial",
+        "from": "*",
+        "to": "Glacial",
+        "priority": 20,
+        "probability": 1.0,
+        "event_tag": "GlaciationOnset",
+        "when": {
+          "match_all": false,
+          "metrics": [
+            { "metric": "mean_temp_c", "op": "lt", "value": 8.0 },
+            { "metric": "ice_fraction", "op": "ge", "value": 0.18 }
+          ]
+        }
+      },
+      {
+        "id": "enter_pluvial",
+        "from": "*",
+        "to": "Pluvial",
+        "priority": 10,
+        "probability": 1.0,
+        "event_tag": "MonsoonShift",
+        "when": {
+          "match_all": true,
+          "metrics": [
+            { "metric": "mean_precip_m_yr", "op": "ge", "value": 1.15 }
+          ]
+        }
+      },
+      {
+        "id": "return_interglacial",
+        "from": "*",
+        "to": "Interglacial",
+        "priority": 5,
+        "probability": 1.0,
+        "event_tag": "BiomeShift",
+        "when": {
+          "match_all": true,
+          "metrics": [
+            { "metric": "mean_temp_c", "op": "ge", "value": 9.0 },
+            { "metric": "mean_precip_m_yr", "op": "lt", "value": 1.15 }
+          ]
+        }
+      }
+    ]
+  }
+}

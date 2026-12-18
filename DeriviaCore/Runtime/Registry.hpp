@@ -1,4 +1,5 @@
 #pragma once
+#include "DeriviaCore/Geoscience/Civilization.hpp"
 #include "DeriviaCore/Runtime/Session.hpp"
 #include <array>
 #include <string>
@@ -7,23 +8,8 @@
 
 namespace Derivia::Runtime
 {
-/// Biome climate envelope, vegetation density weights and low-poly tint loaded from JSON.
-struct BiomeSpec
-{
-  std::string id;
-  std::string name;
-  double minTempC = -80.0;
-  double maxTempC = 60.0;
-  double minPrecipMYr = 0.0;
-  double maxPrecipMYr = 20.0;
-  double minElevM = -15000.0;
-  double maxElevM = 15000.0;
-  double soilDepthM = 0.5;
-  double canopy = 0.0;
-  double shrub = 0.0;
-  double grass = 0.0;
-  std::array<int, 3> rgb{ 128, 128, 128 };
-};
+/// Alias preserving direct BiomeSpec access for data-driven BiomeRule specifications.
+using BiomeSpec = Geo::BiomeRule;
 
 /// Game item template mapped from economic mineral deposit classes.
 struct ItemTemplate
@@ -35,12 +21,24 @@ struct ItemTemplate
   std::vector<std::string> metallurgyTags;
 };
 
-/// Unified data registry holding validated simulation scenario, petrology, biome and item catalogs.
+/// Parse and validate a BiomeCatalog JSON document (biomes list + optional succession state machine).
+Geo::BiomeCatalog ParseBiomeCatalog(std::string_view jsonText);
+
+/// Parse and validate an EcologyCatalog JSON document (rates + climate regime state machine).
+Geo::EcologyCatalog ParseEcologyCatalog(std::string_view jsonText);
+
+/// Parse and validate a CivilizationCatalog JSON document (habitability, expansion, archetypes + FSMs).
+Geo::CivilizationCatalog ParseCivilizationCatalog(std::string_view jsonText);
+
+/// Unified data registry holding validated scenario, petrology, biome, ecology, civilization and item catalogs.
 class DataRegistry
 {
 public:
   Scenario baseScenario{};
   Geo::PetrologyCatalog petrology{};
+  Geo::BiomeCatalog biomeCatalog{};
+  Geo::EcologyCatalog ecology = Geo::DefaultEcologyCatalog();
+  Geo::CivilizationCatalog civilization = Geo::DefaultCivilizationCatalog();
   std::vector<BiomeSpec> biomes;
   std::vector<ItemTemplate> items;
 
@@ -52,8 +50,23 @@ public:
             std::string_view biomesJson,
             std::string_view itemsJson);
 
+  /// Load optional data-driven ecology and civilization JSON catalogs (empty views leave existing catalogs untouched).
+  void LoadEraCatalogs(std::string_view ecologyJson, std::string_view civilizationJson = {});
+
   /// Apply JSON override patches to the loaded scenario configuration and optional petrology rules.
   void MergeOverride(std::string_view configOverrideJson, std::string_view petrologyOverrideJson = {});
+
+  /// Append or replace biome rules and optional succession FSM rules from a JSON patch document.
+  void MergeBiomeOverride(std::string_view biomeOverrideJson);
+
+  /// Override civilization parameters, archetypes or state machines from a JSON patch document.
+  void MergeCivilizationOverride(std::string_view civilizationOverrideJson);
+
+  /// Register or replace a single BiomeRule programmatically and re-validate the catalog.
+  void RegisterBiomeRule(Geo::BiomeRule rule);
+
+  /// Register or replace a single ArchetypeRule programmatically and re-validate the catalog.
+  void RegisterArchetypeRule(Geo::ArchetypeRule rule);
 
   /// Lookup the primary ore/mineral template associated with a deposit class, or nullptr.
   const ItemTemplate* FindItemForDeposit(Geo::DepositClass dep) const;

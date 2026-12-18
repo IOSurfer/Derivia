@@ -6,6 +6,222 @@
 
 namespace Derivia::Geo
 {
+MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline()
+{
+  MechanismGraph<EquilibriumState> graph;
+
+  graph.Register({
+    "orbital_insolation",
+    {},
+    { "orbit" },
+    { "orbit", "tide" },
+    true,
+    {},
+    [](EquilibriumState& st, double dtYears)
+    {
+      st.orbit = IntegrateOrbit(st.orbit, dtYears, 2);
+      st.tideFactor = TidalForcingFactor(st.orbit);
+      st.tempArea = 0.0;
+      st.precipArea = 0.0;
+      st.moistArea = 0.0;
+      st.nppTotal = 0.0;
+      st.supplyTotal = 0.0;
+      st.demandTotal = 0.0;
+    },
+  });
+
+  graph.Register({
+    "thermal_hydrology",
+    { "orbital_insolation" },
+    { "orbit", "tide", "surface", "biosphere" },
+    { "temp", "precip", "moisture", "runoff", "events" },
+    true,
+    {},
+    [](EquilibriumState& st, double)
+    {
+      const int n = st.grid->Size();
+      for (int i = 0; i < n; ++i)
+      {
+        const auto& cs = st.surface->cells[i];
+        const auto& bio = st.biosphere->cells[i];
+        const bool isOcean = cs.waterDepthMeters > 0.0;
+        const double ins = SeasonalInsolation(st.lat[i], st.seasonSlice, 12, st.orbit);
+        const double eqShift = (ins - 340.0) * (isOcean ? 0.012 : 0.032);
+        const double targetT = bio.meanTempC + eqShift;
+        // High oceanic thermal inertia damps seasonal swings relative to continents.
+        const double relaxT = isOcean ? 0.14 : 0.42;
+        st.temp[i] += relaxT * (targetT - st.temp[i]);
+        st.minT[i] = std::min(st.minT[i], st.temp[i]);
+        st.maxT[i] = std::max(st.maxT[i], st.temp[i]);
+
+        const double seasonMonsoon = 1.0 + 0.25 * std::sin((2.0 * std::numbers::pi * st.seasonSlice) / 12.0 + (st.lat[i] >= 0.0 ? -1.2 : 1.9));
+        const double precipRate = std::max(0.0, bio.meanPrecipMYr * std::clamp(seasonMonsoon, 0.55, 1.45) * (isOcean ? st.tideFactor * 0.95 : 1.0));
+        st.precip[i] = precipRate;
+        const double evapRate = 0.35 * std::max(0.1, std::exp(0.04 * std::clamp(st.temp[i], -20.0, 40.0)) * 0.5);
+
+        if (!isOcean)
+        {
+          const double rawMoist = st.moisture[i] + (precipRate - evapRate * st.moisture[i]) / 12.0;
+          const double excessRunoff = std::max(0.0, rawMoist - 1.0);
+          st.moisture[i] = std::clamp(rawMoist, 0.02, 1.0);
+          const double monthlyRunoff = cs.dischargeM3S * seasonMonsoon + excessRunoff * st.area[i] / 2.6e6;
+          st.peakMoist[i] = std::max(st.peakMoist[i], st.moisture[i]);
+          st.peakRunoff[i] = std::max(st.peakRunoff[i], monthlyRunoff);
+          if (st.month == st.monthsTotal - 1 && excessRunoff > 0.08 && st.events.size() < 64)
+            st.events.push_back({ st.month, i, EquilibriumEventType::FloodPeak, "Peak monsoon catchment runoff" });
+        }
+        else
+        {
+          st.moisture[i] = 1.0;
+          st.peakMoist[i] = 1.0;
+        }
+      }
+    },
+  });
+
+  graph.Register({
+    "biome_harvest",
+    { "thermal_hydrology" },
+    { "temp", "moisture", "surface", "biosphere" },
+    { "harvest", "npp" },
+    true,
+    {},
+    [](EquilibriumState& st, double)
+    {
+      const int n = st.grid->Size();
+      for (int i = 0; i < n; ++i)
+      {
+        if (st.surface->cells[i].waterDepthMeters > 0.0)
+        {
+          st.harvest[i] = 0.0;
+          continue;
+        }
+        const auto& bio = st.biosphere->cells[i];
+        const double h = std::max(0.0, bio.nppKgCM2Yr * st.moisture[i] * (st.temp[i] > 2.0 ? 1.0 : 0.05));
+        st.harvest[i] = h;
+        st.harvestSum[i] += h;
+        st.nppTotal += st.area[i] * h;
+      }
+    },
+  });
+
+  graph.Register({
+    "economic_balance",
+    { "biome_harvest" },
+    { "temp", "precip", "moisture", "harvest", "civilization" },
+    { "monthly", "economy" },
+    true,
+    {},
+    [](EquilibriumState& st, double)
+    {
+      const int n = st.grid->Size();
+      for (int i = 0; i < n; ++i)
+      {
+        st.tempArea += st.area[i] * st.temp[i];
+        st.precipArea += st.area[i] * st.precip[i];
+        st.moistArea += st.area[i] * st.moisture[i];
+        if (st.surface->cells[i].waterDepthMeters == 0.0 && st.civilization->ownerFaction[i] >= 0)
+        {
+          st.supplyTotal += st.harvest[i] * 1.4 + 0.15 * st.civilization->mineralRichness[i];
+          st.demandTotal += 0.38;
+        }
+      }
+
+      const double meanT = st.tempArea / st.totalArea;
+      const double meanP = st.precipArea / st.totalArea;
+      const double meanM = st.moistArea / st.totalArea;
+      const double econBal = st.supplyTotal / std::max(1.0, st.demandTotal);
+      const double drift = st.month == 0 ? 0.0 : meanT - st.prevMonthMeanT;
+      st.prevMonthMeanT = meanT;
+      st.econSum += econBal;
+      st.monthly.push_back({ st.month, meanT, meanP, meanM, st.nppTotal, econBal, drift });
+
+      if (st.month >= st.monthsTotal - 24 && st.month < st.monthsTotal - 12)
+      {
+        st.year9TempSum += meanT;
+        ++st.year9Months;
+      }
+      else if (st.month >= st.monthsTotal - 12)
+      {
+        st.year10TempSum += meanT;
+        ++st.year10Months;
+      }
+    },
+  });
+
+  graph.Validate();
+  return graph;
+}
+
+CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
+                                   const PlanetarySurface& surface,
+                                   const BiosphereResult& biosphere,
+                                   const CivState& civilization,
+                                   OrbitalState orbit0,
+                                   double radiusMeters,
+                                   int months,
+                                   const MechanismGraph<EquilibriumState>& pipeline)
+{
+  const int n = grid.Size();
+  if (static_cast<int>(surface.cells.size()) != n || static_cast<int>(biosphere.cells.size()) != n || static_cast<int>(civilization.ownerFaction.size()) != n)
+    throw std::invalid_argument("Cell count mismatch in RunEquilibriumWindow");
+  if (months < 12)
+    throw std::invalid_argument("Equilibrium window requires at least 12 months");
+  orbit0.Validate();
+  pipeline.Validate();
+
+  EquilibriumState st{};
+  st.monthsTotal = months;
+  st.radiusMeters = radiusMeters;
+  st.orbit = orbit0;
+  st.grid = &grid;
+  st.surface = &surface;
+  st.biosphere = &biosphere;
+  st.civilization = &civilization;
+  st.area.resize(n);
+  st.lat.resize(n);
+  st.temp.resize(n);
+  st.minT.assign(n, 1e9);
+  st.maxT.assign(n, -1e9);
+  st.moisture.assign(n, 0.0);
+  st.precip.assign(n, 0.0);
+  st.peakMoist.assign(n, 0.0);
+  st.peakRunoff.assign(n, 0.0);
+  st.harvest.assign(n, 0.0);
+  st.harvestSum.assign(n, 0.0);
+  st.monthly.reserve(months);
+
+  for (int i = 0; i < n; ++i)
+  {
+    st.area[i] = grid.CellArea(i, radiusMeters);
+    st.totalArea += st.area[i];
+    st.lat[i] = std::asin(std::clamp(grid.Center(i).z(), -1.0, 1.0));
+    st.temp[i] = biosphere.cells[i].meanTempC;
+    st.moisture[i] = surface.cells[i].waterDepthMeters > 0.0 ? 1.0 : std::clamp(0.45 * biosphere.cells[i].meanPrecipMYr, 0.05, 0.95);
+  }
+
+  for (int m = 0; m < months; ++m)
+  {
+    st.month = m;
+    st.seasonSlice = m % 12;
+    pipeline.Execute(st, 1.0 / 12.0);
+  }
+
+  CouplingTable table{};
+  table.monthsSimulated = months;
+  table.monthly = std::move(st.monthly);
+  table.events = std::move(st.events);
+  table.meanEconomicBalance = st.econSum / static_cast<double>(months);
+  if (st.year9Months > 0 && st.year10Months > 0)
+    table.maxYearToYearTempDriftC = std::abs(st.year10TempSum / st.year10Months - st.year9TempSum / st.year9Months);
+  table.isBoundedStable = std::isfinite(table.maxYearToYearTempDriftC) && table.maxYearToYearTempDriftC < 0.75 && std::isfinite(table.meanEconomicBalance);
+
+  table.cells.reserve(n);
+  for (int i = 0; i < n; ++i)
+    table.cells.push_back({ i, biosphere.cells[i].meanTempC, std::max(0.0, st.maxT[i] - st.minT[i]), st.peakMoist[i], st.peakRunoff[i], st.harvestSum[i] / (months / 12.0) });
+  return table;
+}
+
 CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
                                    const PlanetarySurface& surface,
                                    const BiosphereResult& biosphere,
@@ -14,125 +230,6 @@ CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
                                    double radiusMeters,
                                    int months)
 {
-  const int n = grid.Size();
-  if (static_cast<int>(surface.cells.size()) != n || static_cast<int>(biosphere.cells.size()) != n || static_cast<int>(civilization.ownerFaction.size()) != n)
-    throw std::invalid_argument("Cell count mismatch in RunEquilibriumWindow");
-  if (months < 12)
-    throw std::invalid_argument("Equilibrium window requires at least 12 months");
-  orbit0.Validate();
-
-  std::vector<double> area(n), lat(n), temp(n), minT(n, 1e9), maxT(n, -1e9), moisture(n, 0.0), peakMoist(n, 0.0), peakRunoff(n, 0.0), harvestSum(n, 0.0);
-  double totalArea = 0.0;
-  for (int i = 0; i < n; ++i)
-  {
-    area[i] = grid.CellArea(i, radiusMeters);
-    totalArea += area[i];
-    lat[i] = std::asin(std::clamp(grid.Center(i).z(), -1.0, 1.0));
-    temp[i] = biosphere.cells[i].meanTempC;
-    moisture[i] = surface.cells[i].waterDepthMeters > 0.0 ? 1.0 : std::clamp(0.45 * biosphere.cells[i].meanPrecipMYr, 0.05, 0.95);
-  }
-
-  CouplingTable table{};
-  table.monthsSimulated = months;
-  table.monthly.reserve(months);
-
-  OrbitalState orb = orbit0;
-  double prevMonthMeanT = 0.0;
-  double year9TempSum = 0.0, year10TempSum = 0.0;
-  int year9Months = 0, year10Months = 0;
-  double econSum = 0.0;
-
-  for (int m = 0; m < months; ++m)
-  {
-    const int seasonSlice = m % 12;
-    orb = IntegrateOrbit(orb, 1.0 / 12.0, 2);
-    const double tide = TidalForcingFactor(orb);
-
-    double tempArea = 0.0, precipArea = 0.0, moistArea = 0.0, nppTotal = 0.0;
-    double supplyTotal = 0.0, demandTotal = 0.0;
-
-    for (int i = 0; i < n; ++i)
-    {
-      const auto& cs = surface.cells[i];
-      const auto& bio = biosphere.cells[i];
-      const bool isOcean = cs.waterDepthMeters > 0.0;
-      const double ins = SeasonalInsolation(lat[i], seasonSlice, 12, orb);
-      const double eqShift = (ins - 340.0) * (isOcean ? 0.012 : 0.032);
-      const double targetT = bio.meanTempC + eqShift;
-      // High oceanic thermal inertia damps seasonal swings relative to continents.
-      const double relaxT = isOcean ? 0.14 : 0.42;
-      temp[i] += relaxT * (targetT - temp[i]);
-
-      minT[i] = std::min(minT[i], temp[i]);
-      maxT[i] = std::max(maxT[i], temp[i]);
-
-      const double seasonMonsoon = 1.0 + 0.25 * std::sin((2.0 * std::numbers::pi * seasonSlice) / 12.0 + (lat[i] >= 0.0 ? -1.2 : 1.9));
-      const double precipRate = std::max(0.0, bio.meanPrecipMYr * std::clamp(seasonMonsoon, 0.55, 1.45) * (isOcean ? tide * 0.95 : 1.0));
-      const double evapRate = 0.35 * std::max(0.1, std::exp(0.04 * std::clamp(temp[i], -20.0, 40.0)) * 0.5);
-
-      if (!isOcean)
-      {
-        const double rawMoist = moisture[i] + (precipRate - evapRate * moisture[i]) / 12.0;
-        const double excessRunoff = std::max(0.0, rawMoist - 1.0);
-        moisture[i] = std::clamp(rawMoist, 0.02, 1.0);
-        const double monthlyRunoff = cs.dischargeM3S * seasonMonsoon + excessRunoff * area[i] / 2.6e6;
-        peakMoist[i] = std::max(peakMoist[i], moisture[i]);
-        peakRunoff[i] = std::max(peakRunoff[i], monthlyRunoff);
-
-        const double harvest = std::max(0.0, bio.nppKgCM2Yr * moisture[i] * (temp[i] > 2.0 ? 1.0 : 0.05));
-        harvestSum[i] += harvest;
-        nppTotal += area[i] * harvest;
-        if (civilization.ownerFaction[i] >= 0)
-        {
-          supplyTotal += harvest * 1.4 + 0.15 * civilization.mineralRichness[i];
-          demandTotal += 0.38;
-        }
-        if (m == months - 1 && excessRunoff > 0.08 && table.events.size() < 64)
-          table.events.push_back({ m, i, EquilibriumEventType::FloodPeak, "Peak monsoon catchment runoff" });
-      }
-      else
-      {
-        moisture[i] = 1.0;
-        peakMoist[i] = 1.0;
-      }
-
-      tempArea += area[i] * temp[i];
-      precipArea += area[i] * precipRate;
-      moistArea += area[i] * moisture[i];
-    }
-
-    const double meanT = tempArea / totalArea;
-    const double meanP = precipArea / totalArea;
-    const double meanM = moistArea / totalArea;
-    const double econBal = supplyTotal / std::max(1.0, demandTotal);
-    const double drift = m == 0 ? 0.0 : meanT - prevMonthMeanT;
-    prevMonthMeanT = meanT;
-    econSum += econBal;
-
-    table.monthly.push_back({ m, meanT, meanP, meanM, nppTotal, econBal, drift });
-
-    if (m >= months - 24 && m < months - 12)
-    {
-      year9TempSum += meanT;
-      ++year9Months;
-    }
-    else if (m >= months - 12)
-    {
-      year10TempSum += meanT;
-      ++year10Months;
-    }
-  }
-
-  table.meanEconomicBalance = econSum / static_cast<double>(months);
-  if (year9Months > 0 && year10Months > 0)
-    table.maxYearToYearTempDriftC = std::abs(year10TempSum / year10Months - year9TempSum / year9Months);
-  table.isBoundedStable = std::isfinite(table.maxYearToYearTempDriftC) && table.maxYearToYearTempDriftC < 0.75 && std::isfinite(table.meanEconomicBalance);
-
-  table.cells.reserve(n);
-  for (int i = 0; i < n; ++i)
-  {
-    table.cells.push_back({ i, biosphere.cells[i].meanTempC, std::max(0.0, maxT[i] - minT[i]), peakMoist[i], peakRunoff[i], harvestSum[i] / (months / 12.0) });
-  }
-  return table;
+  return RunEquilibriumWindow(grid, surface, biosphere, civilization, orbit0, radiusMeters, months, DefaultEquilibriumPipeline());
 }
 } // namespace Derivia::Geo

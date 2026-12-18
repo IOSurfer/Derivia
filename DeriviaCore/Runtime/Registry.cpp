@@ -9,6 +9,185 @@ namespace
 {
 using Json = nlohmann::json;
 
+Geo::CompareOp ParseCompareOp(const std::string& key)
+{
+  if (key == "lt" || key == "less" || key == "<")
+    return Geo::CompareOp::Less;
+  if (key == "le" || key == "less_equal" || key == "<=")
+    return Geo::CompareOp::LessEqual;
+  if (key == "gt" || key == "greater" || key == ">")
+    return Geo::CompareOp::Greater;
+  if (key == "ge" || key == "greater_equal" || key == ">=")
+    return Geo::CompareOp::GreaterEqual;
+  if (key == "eq" || key == "equal" || key == "==")
+    return Geo::CompareOp::Equal;
+  if (key == "ne" || key == "not_equal" || key == "!=")
+    return Geo::CompareOp::NotEqual;
+  if (key == "in_range" || key == "range")
+    return Geo::CompareOp::InRange;
+  throw std::invalid_argument("Unknown comparison operator: " + key);
+}
+
+Geo::ConditionSpec ParseCondition(const Json& j)
+{
+  if (!j.is_object())
+    throw std::invalid_argument("Condition specification must be a JSON object");
+  Geo::ConditionSpec spec;
+  spec.matchAll = j.value("match_all", true);
+  if (j.contains("metrics"))
+  {
+    for (const auto& m : j.at("metrics"))
+    {
+      Geo::MetricPredicate pred;
+      pred.metric = m.at("metric").get<std::string>();
+      pred.op = ParseCompareOp(m.value("op", std::string("ge")));
+      pred.value = m.at("value").get<double>();
+      pred.maxValue = m.value("max_value", 0.0);
+      spec.metrics.push_back(std::move(pred));
+    }
+  }
+  if (j.contains("tags"))
+  {
+    for (const auto& t : j.at("tags"))
+    {
+      Geo::TagPredicate pred;
+      pred.tag = t.at("tag").get<std::string>();
+      pred.expected = t.value("expected", true);
+      spec.tags.push_back(std::move(pred));
+    }
+  }
+  if (j.contains("children"))
+  {
+    for (const auto& ch : j.at("children"))
+      spec.children.push_back(ParseCondition(ch));
+  }
+  spec.Validate();
+  return spec;
+}
+
+Geo::StateTransitionRule ParseTransitionRule(const Json& j)
+{
+  Geo::StateTransitionRule r;
+  r.id = j.at("id").get<std::string>();
+  r.fromState = j.value("from", std::string("*"));
+  r.toState = j.at("to").get<std::string>();
+  r.priority = j.value("priority", 0);
+  r.probability = j.value("probability", 1.0);
+  r.eventTag = j.value("event_tag", std::string{});
+  if (j.contains("when"))
+    r.when = ParseCondition(j.at("when"));
+  return r;
+}
+
+Geo::StateMachineSpec ParseStateMachine(const Json& j)
+{
+  if (!j.is_object())
+    throw std::invalid_argument("State machine specification must be a JSON object");
+  Geo::StateMachineSpec sm;
+  sm.id = j.at("id").get<std::string>();
+  sm.initialState = j.at("initial_state").get<std::string>();
+  sm.states = j.at("states").get<std::vector<std::string>>();
+  if (j.contains("transitions"))
+    for (const auto& tr : j.at("transitions"))
+      sm.transitions.push_back(ParseTransitionRule(tr));
+  sm.Validate();
+  return sm;
+}
+
+Geo::BiomeClass ResolveLegacyBiomeClass(const Json& item, const std::string& id)
+{
+  if (item.contains("legacy_class"))
+    return Geo::ParseBiomeClassKey(item.at("legacy_class").get<std::string>());
+  try
+  {
+    return Geo::ParseBiomeClassKey(id);
+  }
+  catch (const std::invalid_argument&)
+  {
+    return Geo::BiomeClass::TemperateForest;
+  }
+}
+
+Geo::BiomeRule ParseBiomeRule(const Json& item)
+{
+  Geo::BiomeRule b;
+  b.id = item.at("id").get<std::string>();
+  b.name = item.at("name").get<std::string>();
+  b.legacyClass = ResolveLegacyBiomeClass(item, b.id);
+  b.priority = item.value("priority", 0);
+  b.minTempC = item.at("min_temp_c").get<double>();
+  b.maxTempC = item.at("max_temp_c").get<double>();
+  b.minPrecipMYr = item.at("min_precip_m_yr").get<double>();
+  b.maxPrecipMYr = item.at("max_precip_m_yr").get<double>();
+  b.minElevM = item.at("min_elev_m").get<double>();
+  b.maxElevM = item.at("max_elev_m").get<double>();
+  b.maxSlopeRad = item.value("max_slope_rad", 1.6);
+  if (item.contains("extra_conditions"))
+    b.extraConditions = ParseCondition(item.at("extra_conditions"));
+  b.soilDepthM = item.at("soil_depth_m").get<double>();
+  b.canopy = item.at("canopy").get<double>();
+  b.shrub = item.at("shrub").get<double>();
+  b.grass = item.at("grass").get<double>();
+  b.nppScale = item.value("npp_scale", 1.0);
+  const auto& rgb = item.at("rgb");
+  if (!rgb.is_array() || rgb.size() != 3)
+    throw std::invalid_argument("Invalid biome rgb");
+  for (size_t k = 0; k < 3; ++k)
+    b.rgb[k] = rgb.at(k).get<int>();
+  return b;
+}
+
+Geo::ArchetypeRule ParseArchetypeRule(const Json& entry)
+{
+  Geo::ArchetypeRule a;
+  a.id = entry.at("id").get<std::string>();
+  a.namePrefix = entry.at("name_prefix").get<std::string>();
+  if (entry.contains("legacy_archetype"))
+  {
+    a.legacyArchetype = Geo::ParseArchetypeKey(entry.at("legacy_archetype").get<std::string>());
+  }
+  else
+  {
+    try
+    {
+      a.legacyArchetype = Geo::ParseArchetypeKey(a.id);
+    }
+    catch (const std::invalid_argument&)
+    {
+      a.legacyArchetype = Geo::CivArchetype::RiverAgrarian;
+    }
+  }
+  a.priority = entry.value("priority", 0);
+  a.growthBonus = entry.value("growth_bonus", 1.0);
+  a.tradeBonus = entry.value("trade_bonus", 1.0);
+  a.miningBonus = entry.value("mining_bonus", 1.0);
+  if (entry.contains("when"))
+    a.when = ParseCondition(entry.at("when"));
+  return a;
+}
+
+void ApplyHabitabilityJson(const Json& h, Geo::HabitabilityParams& out)
+{
+  out.maxElevationM = h.value("max_elevation_m", out.maxElevationM);
+  out.maxIceM = h.value("max_ice_m", out.maxIceM);
+  out.optimalTempC = h.value("optimal_temp_c", out.optimalTempC);
+  out.tempSigmaC = h.value("temp_sigma_c", out.tempSigmaC);
+  out.optimalPrecipMYr = h.value("optimal_precip_m_yr", out.optimalPrecipMYr);
+  out.riverBonusCap = h.value("river_bonus_cap", out.riverBonusCap);
+  out.minFoundingHabitability = h.value("min_founding_habitability", out.minFoundingHabitability);
+}
+
+void ApplyExpansionJson(const Json& e, Geo::ExpansionParams& out)
+{
+  out.targetFactions = e.value("target_factions", out.targetFactions);
+  out.minCapitalDot = e.value("min_capital_dot", out.minCapitalDot);
+  out.maxGlobalSettledFraction = e.value("max_global_settled_fraction", out.maxGlobalSettledFraction);
+  out.minExpansionHabitability = e.value("min_expansion_habitability", out.minExpansionHabitability);
+  out.expansionProbScale = e.value("expansion_prob_scale", out.expansionProbScale);
+  out.stepStartYears = e.value("step_start_years", out.stepStartYears);
+  out.stepEndYears = e.value("step_end_years", out.stepEndYears);
+}
+
 Geo::DepositClass ParseDepositKey(const std::string& key)
 {
   if (key == "unenriched")
@@ -24,44 +203,6 @@ Geo::DepositClass ParseDepositKey(const std::string& key)
   if (key == "placer")
     return Geo::DepositClass::PlacerConcentration;
   throw std::invalid_argument("Unknown deposit_class: " + key);
-}
-
-std::vector<BiomeSpec> ParseBiomes(std::string_view jsonText)
-{
-  const auto j = Json::parse(jsonText);
-  if (!j.is_object() || !j.contains("biomes") || !j.at("biomes").is_array())
-    throw std::invalid_argument("Expected biomes array");
-  std::vector<BiomeSpec> out;
-  for (const auto& item : j.at("biomes"))
-  {
-    BiomeSpec b;
-    b.id = item.at("id").get<std::string>();
-    b.name = item.at("name").get<std::string>();
-    b.minTempC = item.at("min_temp_c").get<double>();
-    b.maxTempC = item.at("max_temp_c").get<double>();
-    b.minPrecipMYr = item.at("min_precip_m_yr").get<double>();
-    b.maxPrecipMYr = item.at("max_precip_m_yr").get<double>();
-    b.minElevM = item.at("min_elev_m").get<double>();
-    b.maxElevM = item.at("max_elev_m").get<double>();
-    b.soilDepthM = item.at("soil_depth_m").get<double>();
-    b.canopy = item.at("canopy").get<double>();
-    b.shrub = item.at("shrub").get<double>();
-    b.grass = item.at("grass").get<double>();
-    const auto& rgb = item.at("rgb");
-    if (!rgb.is_array() || rgb.size() != 3)
-      throw std::invalid_argument("Invalid biome rgb");
-    for (size_t k = 0; k < 3; ++k)
-    {
-      const int v = rgb.at(k).get<int>();
-      if (v < 0 || v > 255)
-        throw std::invalid_argument("Biome rgb out of [0, 255]");
-      b.rgb[k] = v;
-    }
-    if (b.id.empty() || b.name.empty() || b.minTempC > b.maxTempC || b.minPrecipMYr > b.maxPrecipMYr || b.minElevM > b.maxElevM || b.soilDepthM < 0.0)
-      throw std::invalid_argument("Invalid biome envelope: " + b.id);
-    out.push_back(std::move(b));
-  }
-  return out;
 }
 
 std::vector<ItemTemplate> ParseItems(std::string_view jsonText)
@@ -84,7 +225,85 @@ std::vector<ItemTemplate> ParseItems(std::string_view jsonText)
   }
   return out;
 }
+
+template <typename RuleT>
+void UpsertRuleById(std::vector<RuleT>& rules, RuleT rule)
+{
+  for (auto& existing : rules)
+  {
+    if (existing.id == rule.id)
+    {
+      existing = std::move(rule);
+      return;
+    }
+  }
+  rules.push_back(std::move(rule));
+}
 } // namespace
+
+Geo::BiomeCatalog ParseBiomeCatalog(std::string_view jsonText)
+{
+  const auto j = Json::parse(jsonText);
+  if (!j.is_object() || !j.contains("biomes") || !j.at("biomes").is_array())
+    throw std::invalid_argument("Expected biomes array");
+  Geo::BiomeCatalog cat;
+  for (const auto& item : j.at("biomes"))
+    cat.biomes.push_back(ParseBiomeRule(item));
+  if (j.contains("succession"))
+    cat.succession = ParseStateMachine(j.at("succession"));
+  cat.Validate();
+  return cat;
+}
+
+Geo::EcologyCatalog ParseEcologyCatalog(std::string_view jsonText)
+{
+  const auto j = Json::parse(jsonText);
+  if (!j.is_object())
+    throw std::invalid_argument("Expected ecology catalog JSON object");
+  Geo::EcologyCatalog eco = Geo::DefaultEcologyCatalog();
+  eco.orbitalSubstepsPerKyr = j.value("orbital_substeps_per_kyr", eco.orbitalSubstepsPerKyr);
+  eco.tempRelaxation = j.value("temp_relaxation", eco.tempRelaxation);
+  eco.precipRelaxation = j.value("precip_relaxation", eco.precipRelaxation);
+  eco.vegAlbedoFeedbackC = j.value("veg_albedo_feedback_c", eco.vegAlbedoFeedbackC);
+  eco.monsoonAmplitude = j.value("monsoon_amplitude", eco.monsoonAmplitude);
+  eco.monsoonPeriodKyr = j.value("monsoon_period_kyr", eco.monsoonPeriodKyr);
+  eco.nppMaxKgCM2Yr = j.value("npp_max_kg_c_m2_yr", eco.nppMaxKgCM2Yr);
+  eco.biomassTurnoverYr = j.value("biomass_turnover_yr", eco.biomassTurnoverYr);
+  eco.successionRatePerKyr = j.value("succession_rate_per_kyr", eco.successionRatePerKyr);
+  eco.soilRelaxationScale = j.value("soil_relaxation_scale", eco.soilRelaxationScale);
+  eco.volcanicCoolingC = j.value("volcanic_cooling_c", eco.volcanicCoolingC);
+  eco.pulseIntervalKyr = j.value("pulse_interval_kyr", eco.pulseIntervalKyr);
+  eco.pulseVolcanicDropC = j.value("pulse_volcanic_drop_c", eco.pulseVolcanicDropC);
+  if (j.contains("regime_machine"))
+    eco.regimeMachine = ParseStateMachine(j.at("regime_machine"));
+  eco.Validate();
+  return eco;
+}
+
+Geo::CivilizationCatalog ParseCivilizationCatalog(std::string_view jsonText)
+{
+  const auto j = Json::parse(jsonText);
+  if (!j.is_object())
+    throw std::invalid_argument("Expected civilization catalog JSON object");
+  Geo::CivilizationCatalog cat = Geo::DefaultCivilizationCatalog();
+
+  if (j.contains("habitability"))
+    ApplyHabitabilityJson(j.at("habitability"), cat.habitability);
+  if (j.contains("expansion"))
+    ApplyExpansionJson(j.at("expansion"), cat.expansion);
+  if (j.contains("archetypes") && j.at("archetypes").is_array())
+  {
+    cat.archetypes.clear();
+    for (const auto& entry : j.at("archetypes"))
+      cat.archetypes.push_back(ParseArchetypeRule(entry));
+  }
+  if (j.contains("tech_progression"))
+    cat.techProgression = ParseStateMachine(j.at("tech_progression"));
+  if (j.contains("diplomacy_machine"))
+    cat.diplomacyMachine = ParseStateMachine(j.at("diplomacy_machine"));
+  cat.Validate();
+  return cat;
+}
 
 void DataRegistry::Load(std::string_view configJson,
                         std::string_view compositionsJson,
@@ -99,8 +318,19 @@ void DataRegistry::Load(std::string_view configJson,
   cachedPetrology_ = std::string(petrologyJson);
   baseScenario = Parse(cachedConfig_, cachedCompositions_, cachedReference_);
   petrology = ParsePetrologyCatalog(cachedPetrology_);
-  biomes = ParseBiomes(biomesJson);
+  biomeCatalog = ParseBiomeCatalog(biomesJson);
+  biomes = biomeCatalog.biomes;
   items = ParseItems(itemsJson);
+  ecology = Geo::DefaultEcologyCatalog();
+  civilization = Geo::DefaultCivilizationCatalog();
+}
+
+void DataRegistry::LoadEraCatalogs(std::string_view ecologyJson, std::string_view civilizationJson)
+{
+  if (!ecologyJson.empty())
+    ecology = ParseEcologyCatalog(ecologyJson);
+  if (!civilizationJson.empty())
+    civilization = ParseCivilizationCatalog(civilizationJson);
 }
 
 void DataRegistry::MergeOverride(std::string_view configOverrideJson, std::string_view petrologyOverrideJson)
@@ -127,6 +357,60 @@ void DataRegistry::MergeOverride(std::string_view configOverrideJson, std::strin
     cachedPetrology_ = basePet.dump();
     petrology = ParsePetrologyCatalog(cachedPetrology_);
   }
+}
+
+void DataRegistry::MergeBiomeOverride(std::string_view biomeOverrideJson)
+{
+  const auto patch = Json::parse(biomeOverrideJson);
+  if (!patch.is_object())
+    throw std::invalid_argument("Biome override must be a JSON object");
+  Geo::BiomeCatalog updated = biomeCatalog;
+  if (patch.contains("biomes") && patch.at("biomes").is_array())
+    for (const auto& item : patch.at("biomes"))
+      UpsertRuleById(updated.biomes, ParseBiomeRule(item));
+  if (patch.contains("succession"))
+    updated.succession = ParseStateMachine(patch.at("succession"));
+  updated.Validate();
+  biomeCatalog = std::move(updated);
+  biomes = biomeCatalog.biomes;
+}
+
+void DataRegistry::MergeCivilizationOverride(std::string_view civilizationOverrideJson)
+{
+  const auto patch = Json::parse(civilizationOverrideJson);
+  if (!patch.is_object())
+    throw std::invalid_argument("Civilization override must be a JSON object");
+  Geo::CivilizationCatalog updated = civilization;
+  if (patch.contains("habitability"))
+    ApplyHabitabilityJson(patch.at("habitability"), updated.habitability);
+  if (patch.contains("expansion"))
+    ApplyExpansionJson(patch.at("expansion"), updated.expansion);
+  if (patch.contains("archetypes") && patch.at("archetypes").is_array())
+    for (const auto& entry : patch.at("archetypes"))
+      UpsertRuleById(updated.archetypes, ParseArchetypeRule(entry));
+  if (patch.contains("tech_progression"))
+    updated.techProgression = ParseStateMachine(patch.at("tech_progression"));
+  if (patch.contains("diplomacy_machine"))
+    updated.diplomacyMachine = ParseStateMachine(patch.at("diplomacy_machine"));
+  updated.Validate();
+  civilization = std::move(updated);
+}
+
+void DataRegistry::RegisterBiomeRule(Geo::BiomeRule rule)
+{
+  Geo::BiomeCatalog updated = biomeCatalog;
+  UpsertRuleById(updated.biomes, std::move(rule));
+  updated.Validate();
+  biomeCatalog = std::move(updated);
+  biomes = biomeCatalog.biomes;
+}
+
+void DataRegistry::RegisterArchetypeRule(Geo::ArchetypeRule rule)
+{
+  Geo::CivilizationCatalog updated = civilization;
+  UpsertRuleById(updated.archetypes, std::move(rule));
+  updated.Validate();
+  civilization = std::move(updated);
 }
 
 const ItemTemplate* DataRegistry::FindItemForDeposit(Geo::DepositClass dep) const

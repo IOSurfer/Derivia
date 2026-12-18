@@ -104,11 +104,17 @@ LowPolyParameters MakeLowPolyParameters(const Math::SurfaceGrid& grid, const Pla
   return out;
 }
 
-LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParameters& params, const Catalog* catalog, std::span<const Event> events)
+LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk,
+                                   const LowPolyParameters& params,
+                                   const Catalog* catalog,
+                                   std::span<const Event> events,
+                                   const BiomeCatalog* biomeCatalog)
 {
   params.Validate();
   if (chunk.subcells.empty())
     throw std::invalid_argument("LocalChunk has no subcells");
+  const BiomeCatalog defaultBiomeCat = DefaultBiomeCatalog();
+  const BiomeCatalog& activeBiomes = biomeCatalog ? *biomeCatalog : defaultBiomeCat;
 
   const size_t nSub = chunk.subcells.size();
   double minE = std::numeric_limits<double>::infinity();
@@ -368,21 +374,22 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
 
     const double qMean = (dischargeV[a] + dischargeV[b] + dischargeV[c]) / 3.0;
     const double tLocal = params.temperatureC - 0.0065 * std::max(0.0, cz - params.waterLevelMeters);
-    const BiomeClass biome = isIce ? BiomeClass::IceSheet : ClassifyBiome(tLocal, params.precipitationMetersYr, cz - params.waterLevelMeters, slope);
+    const double relElev = cz - params.waterLevelMeters;
+    const BiomeRule* biomeRule = isIce ? activeBiomes.Find("ice_sheet") : activeBiomes.Classify(tLocal, params.precipitationMetersYr, relElev, slope);
+    const BiomeClass biome = biomeRule ? biomeRule->legacyClass : (isIce ? BiomeClass::IceSheet : ClassifyBiome(tLocal, params.precipitationMetersYr, relElev, slope));
+    const std::string biomeId = biomeRule ? biomeRule->id : std::string(BiomeClassKey(biome));
 
-    const double baseSoil = (biome == BiomeClass::TropicalRainforest || biome == BiomeClass::TemperateRainforest) ? 1.8
-                            : (biome == BiomeClass::TemperateForest || biome == BiomeClass::TemperateSteppe)      ? 1.2
-                                                                                                                  : 0.35;
+    const double baseSoil = biomeRule ? std::max(0.2, biomeRule->soilDepthM) : 0.35;
     const double soilDepth = (isWater || isIce) ? 0.05 : std::clamp(baseSoil * (1.0 - std::min(0.85, slope * 1.4)) + (isFan ? 0.8 : 0.0), 0.05, 3.5);
     FloraWeights flora{};
     if (!isWater && !isIce)
     {
-      if (biome == BiomeClass::TropicalRainforest || biome == BiomeClass::TemperateRainforest || biome == BiomeClass::TemperateForest || biome == BiomeClass::BorealTaiga)
-        flora.canopy = std::clamp(0.85 - slope, 0.0, 1.0);
-      if (biome == BiomeClass::MediterraneanScrub || biome == BiomeClass::PolarTundra || biome == BiomeClass::TemperateForest)
-        flora.shrub = std::clamp(0.65 - slope * 0.6, 0.0, 1.0);
-      if (biome == BiomeClass::TemperateSteppe || biome == BiomeClass::TropicalSavanna || biome == BiomeClass::PolarTundra)
-        flora.grass = std::clamp(0.85 - slope * 0.5, 0.0, 1.0);
+      if (biomeRule)
+      {
+        flora.canopy = std::clamp(biomeRule->canopy - 0.5 * slope, 0.0, 1.0);
+        flora.shrub = std::clamp(biomeRule->shrub - 0.35 * slope, 0.0, 1.0);
+        flora.grass = std::clamp(biomeRule->grass - 0.30 * slope, 0.0, 1.0);
+      }
       if (isRiver || isFan)
         flora.wetland = std::clamp(0.55 - slope, 0.0, 1.0);
     }
@@ -406,7 +413,8 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParamet
                                   isFan,
                                   isCliff,
                                   isBeach,
-                                  flora });
+                                  flora,
+                                  biomeId });
   };
 
   for (int iy = 0; iy < R; ++iy)

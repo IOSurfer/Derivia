@@ -1,6 +1,8 @@
 #pragma once
 #include "Civilization.hpp"
+#include "Mechanism.hpp"
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Derivia::Geo
@@ -56,6 +58,64 @@ struct CouplingTable
   std::vector<CellCouplingSummary> cells;
   std::vector<EquilibriumEvent> events;
 };
+
+/// Mutable monthly state stepped by MechanismGraph<EquilibriumState>.
+struct EquilibriumState
+{
+  int month = 0;
+  int seasonSlice = 0;
+  int monthsTotal = 120;
+  double radiusMeters = 6371200.0;
+  double totalArea = 0.0;
+  double tideFactor = 1.0;
+  OrbitalState orbit;
+  const Math::SurfaceGrid* grid = nullptr;
+  const PlanetarySurface* surface = nullptr;
+  const BiosphereResult* biosphere = nullptr;
+  const CivState* civilization = nullptr;
+
+  std::vector<double> area;
+  std::vector<double> lat;
+  std::vector<double> temp;
+  std::vector<double> minT;
+  std::vector<double> maxT;
+  std::vector<double> moisture;
+  std::vector<double> precip;
+  std::vector<double> peakMoist;
+  std::vector<double> peakRunoff;
+  std::vector<double> harvest;
+  std::vector<double> harvestSum;
+
+  double tempArea = 0.0;
+  double precipArea = 0.0;
+  double moistArea = 0.0;
+  double nppTotal = 0.0;
+  double supplyTotal = 0.0;
+  double demandTotal = 0.0;
+  double prevMonthMeanT = 0.0;
+  double econSum = 0.0;
+  double year9TempSum = 0.0;
+  double year10TempSum = 0.0;
+  int year9Months = 0;
+  int year10Months = 0;
+
+  std::vector<CouplingMonthlyRecord> monthly;
+  std::vector<EquilibriumEvent> events;
+  std::unordered_map<std::string, double> customMetrics;
+};
+
+/// Construct the decoupled monthly equilibrium DAG: orbital_insolation -> thermal_hydrology -> biome_harvest -> economic_balance.
+MechanismGraph<EquilibriumState> DefaultEquilibriumPipeline();
+
+/// Simulate a high-precision coupled 10-year window using a custom MechanismGraph<EquilibriumState>.
+CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,
+                                   const PlanetarySurface& surface,
+                                   const BiosphereResult& biosphere,
+                                   const CivState& civilization,
+                                   OrbitalState orbit0,
+                                   double radiusMeters,
+                                   int months,
+                                   const MechanismGraph<EquilibriumState>& pipeline);
 
 /// Simulate a high-precision coupled 10-year (120-month) atmosphere-ocean-hydrology-biome-economy window.
 CouplingTable RunEquilibriumWindow(const Math::SurfaceGrid& grid,

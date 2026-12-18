@@ -1,0 +1,220 @@
+{
+  "habitability": {
+    "max_elevation_m": 3600.0,
+    "max_ice_m": 5.0,
+    "optimal_temp_c": 15.0,
+    "temp_sigma_c": 11.0,
+    "optimal_precip_m_yr": 0.85,
+    "river_bonus_cap": 0.35,
+    "min_founding_habitability": 0.25
+  },
+  "expansion": {
+    "target_factions": 5,
+    "min_capital_dot": 0.65,
+    "max_global_settled_fraction": 0.72,
+    "min_expansion_habitability": 0.3,
+    "expansion_prob_scale": 0.42,
+    "step_start_years": 200.0,
+    "step_end_years": 2.0
+  },
+  "archetypes": [
+    {
+      "id": "boreal_industrial",
+      "name_prefix": "Northern Ironworks",
+      "legacy_archetype": "boreal_industrial",
+      "priority": 50,
+      "growth_bonus": 0.95,
+      "trade_bonus": 1.05,
+      "mining_bonus": 1.35,
+      "when": {
+        "match_all": true,
+        "metrics": [
+          { "metric": "temp_c", "op": "lt", "value": 10.0 },
+          { "metric": "ocean_fraction", "op": "lt", "value": 0.5 }
+        ]
+      }
+    },
+    {
+      "id": "highland_terraced",
+      "name_prefix": "Cordillera Principality",
+      "legacy_archetype": "highland_terraced",
+      "priority": 40,
+      "growth_bonus": 0.9,
+      "trade_bonus": 0.9,
+      "mining_bonus": 1.2,
+      "when": {
+        "match_all": true,
+        "metrics": [{ "metric": "elevation_m", "op": "gt", "value": 1200.0 }]
+      }
+    },
+    {
+      "id": "maritime_trade",
+      "name_prefix": "Thalassocratic League",
+      "legacy_archetype": "maritime_trade",
+      "priority": 30,
+      "growth_bonus": 1.0,
+      "trade_bonus": 1.35,
+      "mining_bonus": 0.95,
+      "when": {
+        "match_all": true,
+        "metrics": [{ "metric": "temp_c", "op": "gt", "value": 8.0 }],
+        "tags": [{ "tag": "coastal", "expected": true }]
+      }
+    },
+    {
+      "id": "steppe_pastoral",
+      "name_prefix": "Steppe Confederation",
+      "legacy_archetype": "steppe_pastoral",
+      "priority": 20,
+      "growth_bonus": 1.05,
+      "trade_bonus": 1.1,
+      "mining_bonus": 0.9,
+      "when": {
+        "match_all": false,
+        "tags": [
+          { "tag": "biome:temperate_steppe", "expected": true },
+          { "tag": "biome:tropical_savanna", "expected": true }
+        ]
+      }
+    },
+    {
+      "id": "river_agrarian",
+      "name_prefix": "Riverine Commonwealth",
+      "legacy_archetype": "river_agrarian",
+      "priority": 0,
+      "growth_bonus": 1.2,
+      "trade_bonus": 1.0,
+      "mining_bonus": 1.0,
+      "when": {
+        "match_all": true
+      }
+    }
+  ],
+  "tech_progression": {
+    "id": "tech_progression",
+    "initial_state": "Neolithic",
+    "states": [
+      "Neolithic",
+      "Bronze",
+      "Iron",
+      "Medieval",
+      "Industrial",
+      "EarlyModern1930s"
+    ],
+    "transitions": [
+      {
+        "id": "to_bronze",
+        "from": "Neolithic",
+        "to": "Bronze",
+        "priority": 10,
+        "probability": 1.0,
+        "event_tag": "TechAdvance",
+        "when": {
+          "match_all": true,
+          "metrics": [{ "metric": "progress", "op": "ge", "value": 0.22 }]
+        }
+      },
+      {
+        "id": "to_iron",
+        "from": "Bronze",
+        "to": "Iron",
+        "priority": 20,
+        "probability": 1.0,
+        "event_tag": "TechAdvance",
+        "when": {
+          "match_all": true,
+          "metrics": [{ "metric": "progress", "op": "ge", "value": 0.42 }]
+        }
+      },
+      {
+        "id": "to_medieval",
+        "from": "Iron",
+        "to": "Medieval",
+        "priority": 30,
+        "probability": 1.0,
+        "event_tag": "TechAdvance",
+        "when": {
+          "match_all": true,
+          "metrics": [{ "metric": "progress", "op": "ge", "value": 0.62 }]
+        }
+      },
+      {
+        "id": "to_industrial",
+        "from": "Medieval",
+        "to": "Industrial",
+        "priority": 40,
+        "probability": 1.0,
+        "event_tag": "Industrialization",
+        "when": {
+          "match_all": true,
+          "metrics": [{ "metric": "progress", "op": "ge", "value": 0.8 }]
+        }
+      },
+      {
+        "id": "to_1930s",
+        "from": "Industrial",
+        "to": "EarlyModern1930s",
+        "priority": 50,
+        "probability": 1.0,
+        "event_tag": "Industrialization",
+        "when": {
+          "match_all": true,
+          "metrics": [{ "metric": "progress", "op": "ge", "value": 0.92 }]
+        }
+      }
+    ]
+  },
+  "diplomacy_machine": {
+    "id": "polity_diplomacy",
+    "initial_state": "Unmet",
+    "states": ["Unmet", "Neutral", "Allied", "Rival", "War"],
+    "transitions": [
+      {
+        "id": "first_contact",
+        "from": "Unmet",
+        "to": "Neutral",
+        "priority": 100,
+        "probability": 1.0,
+        "event_tag": "TradeRoute",
+        "when": {
+          "match_all": true,
+          "tags": [{ "tag": "border_contact", "expected": true }]
+        }
+      },
+      {
+        "id": "form_rivalry",
+        "from": "Neutral",
+        "to": "Rival",
+        "priority": 20,
+        "probability": 0.14,
+        "when": { "match_all": true }
+      },
+      {
+        "id": "form_alliance",
+        "from": "Neutral",
+        "to": "Allied",
+        "priority": 15,
+        "probability": 0.12,
+        "when": { "match_all": true }
+      },
+      {
+        "id": "declare_war",
+        "from": "Rival",
+        "to": "War",
+        "priority": 30,
+        "probability": 0.22,
+        "event_tag": "WarDeclared",
+        "when": { "match_all": true }
+      },
+      {
+        "id": "sign_peace",
+        "from": "War",
+        "to": "Neutral",
+        "priority": 30,
+        "probability": 0.4,
+        "event_tag": "PeaceTreaty",
+        "when": { "match_all": true }
+      }
+    ]
+  }
+}

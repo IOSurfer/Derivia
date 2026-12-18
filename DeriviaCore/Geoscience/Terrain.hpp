@@ -49,6 +49,7 @@ struct TerrainTriangle
   bool isCoastalCliff;      ///< True on steep rocky coastal escarpments.
   bool isBeach;             ///< True on low-gradient sedimentary shoreline facets.
   FloraWeights flora;       ///< Per-facet canopy/shrub/grass/wetland flora weights.
+  std::string biomeId;      ///< Stable string identifier of the matched BiomeRule.
 };
 
 /// Coarse-to-fine parameters coupling planetary slope with subcell relief into a low-poly mesh.
@@ -85,7 +86,11 @@ struct LowPolyTerrain
 LowPolyParameters MakeLowPolyParameters(const Math::SurfaceGrid& grid, const PlanetarySurface& surface, int cell, double radiusMeters, uint64_t seed = 1);
 
 /// Synthesize a layered low-poly mesh combining coarse planetary trends with fine LocalChunk strata and outcrops.
-LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk, const LowPolyParameters& params = {}, const Catalog* catalog = nullptr, std::span<const Event> events = {});
+LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk,
+                                   const LowPolyParameters& params = {},
+                                   const Catalog* catalog = nullptr,
+                                   std::span<const Event> events = {},
+                                   const BiomeCatalog* biomeCatalog = nullptr);
 
 /// Export a LowPolyTerrain mesh to standard Wavefront OBJ text (East, North, Up vertices and face normals).
 std::string ExportLowPolyOBJ(const LowPolyTerrain& terrain);
