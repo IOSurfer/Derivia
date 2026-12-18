@@ -25,7 +25,7 @@
         />
       </svg>
       <h1>Derivia <b>Atlas</b></h1>
-      <span class="badge">V2</span><span id="meta">Planetary geology</span>
+      <span class="badge">V3</span><span id="meta">Planetary geology</span>
       <button id="details" disabled>Run details</button
       ><label id="open"
         >Open snapshot<input
@@ -39,8 +39,8 @@
       <div class="mark">◎</div>
       <h2>Explore a planetary history</h2>
       <p>
-        Drop a crust v2 snapshot here or open a JSON file.<br />All processing
-        stays on this device.
+        Drop a crust v2 or v3 snapshot here or open a JSON file.<br />All
+        processing stays on this device.
       </p>
       <code
         >DeriviaSim --config Data/example.json --output
@@ -60,6 +60,8 @@
           ><input type="checkbox" id="grid" checked /> Graticule</label
         >
         <label class="toggle"
+          ><input type="checkbox" id="reference" /> Fixed dual mesh</label
+        ><label class="toggle"
           ><input type="checkbox" id="edges" /> Parcel edges</label
         >
         <p class="muted">

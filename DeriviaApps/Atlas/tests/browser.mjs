@@ -29,6 +29,10 @@ try {
   const heap = await page.evaluate(() => performance.memory?.usedJSHeapSize);
   if (heap) console.log("Approximate JS heap MiB", Math.round(heap / 1048576));
   await page.screenshot({ path: resolve(dir, "Atlas-test.png") });
+  if (await page.isEnabled("#reference")) {
+    await page.check("#reference");
+    await page.screenshot({ path: resolve(dir, "Atlas-dual.png") });
+  }
   const canvas = page.locator("canvas");
   const box = await canvas.boundingBox();
   const from = await page.inputValue("#parcel");

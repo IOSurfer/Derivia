@@ -9,7 +9,9 @@ import {
   mkdirSync,
 } from "node:fs";
 import { resolve, join } from "node:path";
-import { Run, stacks } from "../src/model.ts";
+import { geoArea } from "d3-geo";
+import { geoVoronoi } from "d3-geo-voronoi";
+import { Run, stacks, coordinates } from "../src/model.ts";
 import { composition, values } from "../src/fields.ts";
 const root = resolve("../..");
 const exe =
@@ -29,7 +31,8 @@ function generate(steps) {
     patch,
     JSON.stringify({
       steps,
-      rings: 10,
+      mesh_level: 2,
+      processes: { diffusion_km2_myr: 12 },
       plate_speed_cm_yr: 24,
       plate_count: 6,
       log_level: "quiet",
@@ -47,6 +50,15 @@ test("Reconstructed history matches independent stops in the C++ engine", (t) =>
   const data = generate(6),
     run = new Run(data);
   assert.ok(data.events.some((e) => e.process === "relocation"));
+  assert.ok(data.events.some((e) => e.process === "diffusion"));
+  const polygons = geoVoronoi(data.mesh.centers.map(coordinates)).polygons()
+    .features;
+  polygons.forEach((polygon, i) =>
+    assert.ok(Math.abs(geoArea(polygon) - data.mesh.solid_angles[i]) < 1e-12),
+  );
+  const badMesh = structuredClone(data);
+  badMesh.mesh.edges[0] = badMesh.mesh.edges[1];
+  assert.throws(() => new Run(badMesh));
   assert.ok(data.events.some((e) => e.elements_kg));
   for (const step of [0, 1, 3, 5]) {
     const frame = run.frame(step),

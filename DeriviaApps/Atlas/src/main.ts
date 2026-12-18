@@ -112,8 +112,10 @@ function inspect() {
       [o.field === "thickness" ? "Reservoir mass" : "Crust thickness"]:
         o.field === "thickness"
           ? pretty(a.total) + " kg"
-          : pretty(p.crust.reduce((s, l) => s + thickness(l, run.area), 0)) +
-            " km",
+          : pretty(
+              p.crust.reduce((s, l) => s + thickness(l, run.areas[id]), 0),
+            ) + " km",
+      "Reference area": pretty(run.areas[id] / 1e6) + " km²",
       ["Layers in " + o.stack]: String(stack.length),
       [symbol + " in " + o.stack]: Number.isFinite(a.ppm)
         ? pretty(a.ppm) + " ppm"
@@ -312,6 +314,21 @@ function load(data: unknown) {
   const next = new Run(data as import("./model.ts").Snapshot);
   map.setFrame(next.data.parcels);
   run = next;
+  const geometry = run.data.mesh;
+  map.reference = geometry
+    ? {
+        type: "MultiLineString",
+        coordinates: geometry.edges.map(([, , a, b]) => [
+          coordinates(a),
+          coordinates(b),
+        ]),
+      }
+    : undefined;
+  input("reference").disabled = !geometry;
+  input("reference").checked = map.showReference = false;
+  document.querySelector(".badge")!.textContent = geometry
+    ? "ICO L" + run.data.configuration.mesh_level
+    : "V2";
   const { steps, seed, step_myr } = run.data.configuration;
   const names = run.data.element_order;
   options("element", names);
@@ -401,6 +418,10 @@ select("process").onchange = () => {
 };
 $("grid").onchange = () => {
   map.grid = input("grid").checked;
+  map.request();
+};
+$("reference").onchange = () => {
+  map.showReference = input("reference").checked;
   map.request();
 };
 $("edges").onchange = () => {

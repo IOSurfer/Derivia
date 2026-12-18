@@ -41,8 +41,8 @@ console.log("Built " + dist + "/index.html");
 if (process.argv[2]) {
   const path = process.argv[2];
   const data = JSON.parse(read(path));
-  if (data.format !== "derivia.crust.v2")
-    throw Error("Expected a v2 crust snapshot");
+  if (!["derivia.crust.v2", "derivia.crust.v3"].includes(data.format))
+    throw Error("Expected a v2 or v3 crust snapshot");
   const target = join(dirname(path), basename(path, ".json") + ".atlas.html");
   writeFileSync(
     target,

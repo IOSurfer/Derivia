@@ -98,7 +98,7 @@ export function values(run: Run, frame: Parcel[], step: number, o: Options) {
       case "plate":
         return p.plate;
       case "thickness":
-        return p.crust.reduce((v, l) => v + thickness(l, run.area), 0);
+        return p.crust.reduce((v, l) => v + thickness(l, run.areas[i]), 0);
       case "chemistry":
         return composition(run, stack, o.element).ppm;
       case "layers":

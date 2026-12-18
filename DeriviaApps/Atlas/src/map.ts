@@ -22,6 +22,8 @@ export class AtlasMap {
   flat = false;
   grid = true;
   edges = false;
+  reference?: GeoJSON.MultiLineString;
+  showReference = false;
   private radius = 0;
   private raf = 0;
   private graticule = geoGraticule().step([20, 20])();
@@ -172,6 +174,13 @@ export class AtlasMap {
       ctx.fill();
       ctx.strokeStyle = "#acf1fc95";
       ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+    if (this.showReference && this.reference) {
+      ctx.beginPath();
+      path(this.reference);
+      ctx.strokeStyle = "#ffe8a2cc";
+      ctx.lineWidth = 0.85;
       ctx.stroke();
     }
     if (this.grid) {

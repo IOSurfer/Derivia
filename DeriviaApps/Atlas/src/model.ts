@@ -25,11 +25,18 @@ export interface Snapshot {
   format: string;
   elapsed_myr: number;
   configuration: {
-    rings: number;
+    rings?: number;
+    mesh_level?: number;
     radius_km: number;
     seed: number;
     step_myr: number;
     steps: number;
+  };
+  mesh?: {
+    type: string;
+    centers: Vec[];
+    solid_angles: number[];
+    edges: [number, number, Vec, Vec][];
   };
   omega_rad_myr: Vec[];
   element_order: string[];
@@ -84,23 +91,78 @@ const vector = (v: number[], n = 3) =>
   Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 export class Run {
   data: Snapshot;
-  area: number;
+  areas: number[];
   byId = new Map<number, Movement>();
   activity: Movement[][];
   byStep: Movement[][];
   constructor(data: Snapshot) {
     valid(
-      data?.format === "derivia.crust.v2",
-      "Open a derivia.crust.v2 snapshot from DeriviaSim.",
+      data?.format === "derivia.crust.v2" ||
+        data?.format === "derivia.crust.v3",
+      "Open a v2 or v3 crust snapshot from DeriviaSim.",
     );
     const { rings, steps, step_myr, radius_km } = data.configuration;
     const count = data.parcels.length;
+    const scale = (radius_km * 1000) ** 2;
+    if (data.format === "derivia.crust.v2") {
+      valid(
+        !data.mesh &&
+          rings !== undefined &&
+          Number.isInteger(rings) &&
+          rings >= 2 &&
+          rings <= 256 &&
+          count === 2 * rings * rings,
+        "Invalid ring grid.",
+      );
+      this.areas = Array(count).fill((4 * Math.PI * scale) / count);
+    } else {
+      const level = data.configuration.mesh_level,
+        mesh = data.mesh;
+      const unit = (p: Vec) => vector(p) && Math.abs(dot(p, p) - 1) < 1e-10;
+      valid(
+        mesh?.type === "icosphere-voronoi" &&
+          level !== undefined &&
+          Number.isInteger(level) &&
+          level >= 0 &&
+          level <= 7 &&
+          count === 10 * 4 ** level + 2 &&
+          mesh.centers.length === count &&
+          mesh.centers.every(unit) &&
+          vector(mesh.solid_angles, count) &&
+          mesh.solid_angles.every((x) => x > 0) &&
+          Math.abs(mesh.solid_angles.reduce((a, b) => a + b, 0) - 4 * Math.PI) <
+            1e-9 &&
+          mesh.edges.length === 3 * count - 6,
+        "Invalid spherical mesh.",
+      );
+      const seen = new Set<number>();
+      const degree = new Uint8Array(count);
+      for (const [a, b, u, v] of mesh.edges) {
+        const key = a * count + b;
+        valid(
+          Number.isInteger(a) &&
+            Number.isInteger(b) &&
+            a >= 0 &&
+            a < b &&
+            b < count &&
+            !seen.has(key) &&
+            unit(u) &&
+            unit(v) &&
+            dot(u, v) < 1 &&
+            ++degree[a] <= 6 &&
+            ++degree[b] <= 6,
+          "Invalid shared edge.",
+        );
+        seen.add(key);
+      }
+      valid(
+        degree.every((n) => n >= 5),
+        "Incomplete cell boundary.",
+      );
+      this.areas = mesh.solid_angles.map((x) => x * scale);
+    }
     valid(
-      Number.isInteger(rings) &&
-        rings >= 2 &&
-        rings <= 256 &&
-        count === 2 * rings * rings &&
-        Number.isInteger(steps) &&
+      Number.isInteger(steps) &&
         steps >= 0 &&
         steps <= 10000 &&
         step_myr > 0 &&
@@ -111,7 +173,7 @@ export class Run {
       "Invalid grid or clock.",
     );
     this.data = data;
-    this.area = (4 * Math.PI * (radius_km * 1000) ** 2) / count;
+
     this.activity = Array.from({ length: count }, () => []);
     this.byStep = Array.from({ length: steps + 1 }, () => []);
     const names = data.element_order;
@@ -260,7 +322,8 @@ export class Run {
       const relocation = this.activity[i].findLast(
         (e) => e.process === "relocation" && exists(e.time_myr),
       );
-      const start = center(relocation?.target_cell ?? i, rings);
+      const cell = relocation?.target_cell ?? i;
+      const start = this.data.mesh?.centers[cell] ?? center(cell, rings!);
       const normal = rotate(
         start,
         this.data.omega_rad_myr[p.plate],
