@@ -11,9 +11,9 @@
     "solar_constant_w_m2": 1361.0
   },
   "climate": {
-    "base_temp_equator_c": 31.0,
-    "base_temp_pole_c": -6.0,
-    "base_precip_m_yr": 2.25,
+    "base_temp_equator_c": 28.5,
+    "base_temp_pole_c": -9.0,
+    "base_precip_m_yr": 1.65,
     "mean_ocean_depth_m": 2686.0
   },
   "eras": {

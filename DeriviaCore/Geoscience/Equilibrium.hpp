@@ -1,6 +1,7 @@
 #pragma once
 #include "Civilization.hpp"
 #include "Mechanism.hpp"
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -77,6 +78,12 @@ struct SeasonalMonthFrame
   std::vector<double> oceanEastMS;
   std::vector<double> oceanNorthMS;
   std::vector<double> harvest;
+  std::vector<double> surfacePressureHPa;
+  std::vector<double> snowDepthM;
+  std::vector<double> snowlineElevM;
+  std::vector<double> groundwaterM;
+  std::vector<double> baseflowM3S;
+  std::vector<double> lakeDepthM;
 };
 
 /// Spatiotemporal coupled table validating non-divergent stability across seasons and resource flows.
@@ -92,6 +99,8 @@ struct CouplingTable
   std::vector<FiredEvent> customEvents;
   std::vector<SeasonalMonthFrame> finalYear;
 };
+
+struct CirculationCache;
 
 /// Mutable monthly state stepped by MechanismGraph<EquilibriumState>.
 struct EquilibriumState
@@ -111,6 +120,7 @@ struct EquilibriumState
 
   std::vector<double> area;
   std::vector<double> lat;
+  std::vector<double> lon;
   std::vector<double> temp;
   std::vector<double> minT;
   std::vector<double> maxT;
@@ -121,6 +131,20 @@ struct EquilibriumState
   std::vector<double> peakRunoff;
   std::vector<double> harvest;
   std::vector<double> harvestSum;
+  std::vector<double> lapseRateCM;
+  std::vector<double> surfacePressure;
+  std::vector<double> seaLevelPressure;
+  std::vector<double> snowDepth;
+  std::vector<double> glacierDepth;
+  std::vector<double> snowlineElev;
+  std::vector<double> groundwater;
+  std::vector<double> baseflow;
+  std::vector<double> lakeDepth;
+  std::vector<double> etFlux;
+  std::vector<Vec> windMS;
+  std::vector<Vec> oceanMS;
+  std::vector<int> drainageOrder;
+  std::shared_ptr<CirculationCache> circulation;
 
   double tempArea = 0.0;
   double precipArea = 0.0;

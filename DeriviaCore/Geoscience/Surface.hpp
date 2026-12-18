@@ -40,27 +40,28 @@ struct SurfaceParameters
 
 struct CellSurface
 {
-  double airLoadedElevationMeters; ///< Unloaded Airy + thermal elevation relative to reference datum (m).
-  double elevationMeters;          ///< Water-loaded bedrock elevation relative to solved sea level (m; < 0 is ocean).
-  double waterDepthMeters;         ///< Ocean water column depth (m; 0 on land).
-  double thermalSubsidenceMeters;  ///< Water-loaded GDH1 oceanic thermal subsidence contribution (m).
-  double crustalAgeMyr;            ///< Mass-weighted crustal age (Myr).
-  double oceanFraction;            ///< NMORB mass fraction in [0, 1].
-  double radiativeTempC;           ///< Uncoupled radiative equilibrium surface temperature (deg C).
-  double temperatureC;             ///< Coupled surface air temperature (deg C).
-  double temperatureAnomalyC;      ///< Coupled thermal anomaly relative to radiative equilibrium (deg C).
-  Math::Vec surfaceWindMS;         ///< Horizontal surface wind velocity in 3D Cartesian coordinates (m / s).
-  Math::Vec upperWindMS;           ///< Horizontal upper-tropospheric wind velocity with jets in 3D Cartesian coordinates (m / s).
-  double verticalWindMS;           ///< 3-cell overturning vertical motion (> 0 ascent, < 0 subsidence, m / s).
-  double oceanStreamfunction;      ///< Stommel barotropic ocean transport streamfunction Psi (0 on land, Sv).
-  Math::Vec oceanCurrentMS;        ///< Near-surface ocean current velocity in 3D Cartesian coordinates (0 on land, m / s).
-  double precipitationMetersYr;    ///< Mean annual precipitation (m / yr).
-  double iceThicknessMeters;       ///< Equilibrium continental glacier thickness (m).
-  double filledElevationMeters;    ///< Priority-Flood hydrologically conditioned surface relative to sea level (m).
-  double lakeDepthMeters;          ///< Endorheic depression fill depth (m; >= 0).
-  int downstreamCell;              ///< Downstream neighbor cell index on SurfaceGrid, or -1 at ocean/global sink.
-  double drainageAreaM2;           ///< Upstream contributing land area routed through this cell (m^2).
-  double dischargeM3S;             ///< Mean river discharge routed through this cell (m^3 / s).
+  double airLoadedElevationMeters;     ///< Unloaded Airy + thermal elevation relative to reference datum (m).
+  double elevationMeters;              ///< Water-loaded bedrock elevation relative to solved sea level (m; < 0 is ocean).
+  double waterDepthMeters;             ///< Ocean water column depth (m; 0 on land).
+  double thermalSubsidenceMeters;      ///< Water-loaded GDH1 oceanic thermal subsidence contribution (m).
+  double crustalAgeMyr;                ///< Mass-weighted crustal age (Myr).
+  double oceanFraction;                ///< NMORB mass fraction in [0, 1].
+  double radiativeTempC;               ///< Uncoupled radiative equilibrium surface temperature (deg C).
+  double temperatureC;                 ///< Coupled surface air temperature (deg C).
+  double temperatureAnomalyC;          ///< Coupled thermal anomaly relative to radiative equilibrium (deg C).
+  Math::Vec surfaceWindMS;             ///< Horizontal surface wind velocity in 3D Cartesian coordinates (m / s).
+  Math::Vec upperWindMS;               ///< Horizontal upper-tropospheric wind velocity with jets in 3D Cartesian coordinates (m / s).
+  double verticalWindMS;               ///< 3-cell overturning vertical motion (> 0 ascent, < 0 subsidence, m / s).
+  double oceanStreamfunction;          ///< Stommel barotropic ocean transport streamfunction Psi (0 on land, Sv).
+  Math::Vec oceanCurrentMS;            ///< Near-surface ocean current velocity in 3D Cartesian coordinates (0 on land, m / s).
+  double precipitationMetersYr;        ///< Mean annual precipitation (m / yr).
+  double iceThicknessMeters;           ///< Equilibrium continental glacier thickness (m).
+  double filledElevationMeters;        ///< Priority-Flood hydrologically conditioned surface relative to sea level (m).
+  double lakeDepthMeters;              ///< Endorheic depression fill depth (m; >= 0).
+  int downstreamCell;                  ///< Downstream neighbor cell index on SurfaceGrid, or -1 at ocean/global sink.
+  double drainageAreaM2;               ///< Upstream contributing land area routed through this cell (m^2).
+  double dischargeM3S;                 ///< Mean river discharge routed through this cell (m^3 / s).
+  double surfacePressureHPa = 1013.25; ///< Barometric surface air pressure (hPa).
 };
 
 /// Earth-benchmark hypsometric summary computed in 500 m elevation bins.

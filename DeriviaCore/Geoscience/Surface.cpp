@@ -76,12 +76,6 @@ AtmosphericSample SampleAtmosphere(Vec center)
   return { uEast * frame.east + vNorth * frame.north, uUpperEast * frame.east + vUpperNorth * frame.north, verticalRawMS };
 }
 
-Vec SurfaceWindStress(Vec center)
-{
-  const Vec wind = SampleAtmosphere(center).surfaceWindMS;
-  return (kAirDensityKgM3 * kWindDragCoeff * wind.norm()) * wind;
-}
-
 double SolveSeaLevel(std::span<const double> airElev, std::span<const double> area, double loadFactor, double targetVolume)
 {
   const size_t n = airElev.size();
@@ -302,7 +296,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   };
 
   std::vector<Vec> surfaceWind(n), upperWind(n);
-  std::vector<double> verticalWind(n, 0.0), windCurl(n, 0.0);
+  std::vector<double> verticalWind(n, 0.0), windCurl(n, 0.0), seaLevelPressureHPa(n, 1013.25), surfacePressureHPa(n, 1013.25);
   double verticalMean = 0.0;
   for (int i = 0; i < n; ++i)
   {
@@ -326,42 +320,161 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   {
     adj[edge.a].push_back({ edge.b, edge.width, edge.distance });
     adj[edge.b].push_back({ edge.a, edge.width, edge.distance });
-
-    const Vec cA = grid.Center(edge.a);
-    const Vec cB = grid.Center(edge.b);
-    const Vec mid = (cA + cB).normalized();
-
-    // Stokes' theorem on Voronoi edge gives surface wind-stress curl (N / m^3).
-    const Vec tau = SurfaceWindStress(mid);
-    const Vec dVec = edge.end - edge.start;
-    const double orientA = (edge.start - cA).cross(edge.end - cA).dot(cA) >= 0.0 ? 1.0 : -1.0;
-    const double circ = orientA * tau.dot(dVec) * radius;
-    windCurl[edge.a] += circ;
-    windCurl[edge.b] -= circ;
-
-    const Vec tangentVec = cB - cB.dot(mid) * mid;
-    if (tangentVec.isZero(0))
-      continue;
-    const Vec tangent = tangentVec.normalized();
-    const double v = SampleAtmosphere(mid).surfaceWindMS.dot(tangent) * edge.width * radius;
-    if (v > 0.0)
-    {
-      upwind[edge.b].push_back({ edge.a, v });
-      upwindSum[edge.b] += v;
-    }
-    else if (v < 0.0)
-    {
-      upwind[edge.a].push_back({ edge.b, -v });
-      upwindSum[edge.a] += -v;
-    }
   }
-  for (int i = 0; i < n; ++i)
-    windCurl[i] = area[i] > 0.0 ? windCurl[i] / area[i] : 0.0;
 
-  std::vector<double> elevRelSL(n), waterDepth(n), radTemp(n), tempC(n), tempAnomaly(n), oceanPsi(n, 0.0), precip(n), ice(n), lat(n);
+  std::vector<double> elevRelSL(n), waterDepth(n), radTemp(n), tempC(n), tempAnomaly(n), oceanPsi(n, 0.0), precip(n), ice(n), lat(n), lon(n);
   std::vector<Vec> oceanCurrent(n, Vec::Zero());
   for (int i = 0; i < n; ++i)
-    lat[i] = std::asin(std::clamp(grid.Center(i).z(), -1.0, 1.0));
+  {
+    const Vec c = grid.Center(i);
+    lat[i] = std::asin(std::clamp(c.z(), -1.0, 1.0));
+    lon[i] = std::atan2(c.y(), c.x());
+  }
+
+  auto updatePressureAndWind = [&]()
+  {
+    // Solve screened Poisson equation (I - L_p^2 nabla^2) p_SL = p_target blending zonal bands with Rodwell-Hoskins land-sea forcing.
+    constexpr double deg30 = std::numbers::pi / 6.0;
+    constexpr double deg60 = std::numbers::pi / 3.0;
+    constexpr double lpSq = 0.24 * 0.24;
+    std::vector<Eigen::Triplet<double>> pTriplets;
+    pTriplets.reserve(static_cast<size_t>(n) * 7);
+    Eigen::VectorXd pRhs = Eigen::VectorXd::Zero(n);
+
+    for (int i = 0; i < n; ++i)
+    {
+      const double absLat = std::abs(lat[i]);
+      const double pZonal = 1013.25 - 7.5 * std::cos(6.0 * absLat) - 3.5 * std::cos(2.0 * absLat) + 2.0 * std::sin(absLat) * std::sin(absLat);
+      const double subtropBand = std::exp(-std::pow((absLat - deg30) / (18.0 * std::numbers::pi / 180.0), 2));
+      const double subpolBand = std::exp(-std::pow((absLat - deg60) / (16.0 * std::numbers::pi / 180.0), 2));
+      double pForcing = 0.0;
+      if (waterDepth[i] > 0.0)
+      {
+        pForcing += 10.5 * subtropBand * (1.0 + 0.35 * std::sin(2.0 * lon[i] + 0.6));
+        pForcing -= 6.0 * subpolBand * (1.0 + 0.25 * std::cos(2.0 * lon[i]));
+      }
+      else
+      {
+        pForcing -= 8.5 * std::cos(1.35 * absLat);
+        pForcing += 6.5 * std::clamp((absLat - 0.90) / 0.45, 0.0, 1.0);
+        if (elevRelSL[i] > 1200.0)
+          pForcing -= 4.5 * std::clamp((elevRelSL[i] - 1200.0) / 2500.0, 0.0, 1.0);
+      }
+      pRhs[i] = pZonal + pForcing;
+
+      const double solidAngle = grid.SolidAngle(i);
+      double diag = 1.0;
+      for (const auto& nb : adj[i])
+      {
+        const double coeff = lpSq * nb.width / (solidAngle * nb.distance);
+        diag += coeff;
+        pTriplets.emplace_back(i, nb.cell, -coeff);
+      }
+      pTriplets.emplace_back(i, i, diag);
+    }
+
+    Eigen::SparseMatrix<double> pMat(n, n);
+    pMat.setFromTriplets(pTriplets.begin(), pTriplets.end());
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> pSolver;
+    pSolver.compute(pMat);
+    if (pSolver.info() == Eigen::Success)
+    {
+      const Eigen::VectorXd pSol = pSolver.solve(pRhs);
+      if (pSolver.info() == Eigen::Success)
+      {
+        for (int i = 0; i < n; ++i)
+          seaLevelPressureHPa[i] = pSol[i];
+      }
+    }
+
+    constexpr double kEkmanFriction = 3.2e-5;
+    for (int i = 0; i < n; ++i)
+    {
+      const Vec cI = grid.Center(i);
+      const Math::TangentFrame frame = Math::LocalFrame(cI);
+      double xx = 0.0, xy = 0.0, yy = 0.0, bx = 0.0, by = 0.0;
+      for (const auto& nb : adj[i])
+      {
+        const Vec dc = (grid.Center(nb.cell) - cI) * radius;
+        const double dx = dc.dot(frame.east);
+        const double dy = dc.dot(frame.north);
+        const double dist2 = dx * dx + dy * dy;
+        if (!(dist2 > 0.0))
+          continue;
+        const double w = 1.0 / dist2;
+        const double dP = (seaLevelPressureHPa[nb.cell] - seaLevelPressureHPa[i]) * 100.0;
+        xx += w * dx * dx;
+        xy += w * dx * dy;
+        yy += w * dy * dy;
+        bx += w * dx * dP;
+        by += w * dy * dP;
+      }
+      double gx = 0.0, gy = 0.0;
+      const double det = xx * yy - xy * xy;
+      if (det > 1e-24 * (xx + yy + 1.0))
+      {
+        gx = (yy * bx - xy * by) / det;
+        gy = (xx * by - xy * bx) / det;
+      }
+      const double f = 2.0 * kOmegaRadS * std::sin(lat[i]);
+      const double denom = kAirDensityKgM3 * (f * f + kEkmanFriction * kEkmanFriction);
+      double uEk = (-kEkmanFriction * gx - f * gy) / denom;
+      double vEk = (f * gx - kEkmanFriction * gy) / denom;
+      const double ekSpd = std::hypot(uEk, vEk);
+      if (ekSpd > 22.0)
+      {
+        uEk *= 22.0 / ekSpd;
+        vEk *= 22.0 / ekSpd;
+      }
+
+      const auto atm = SampleAtmosphere(cI);
+      const double baseE = atm.surfaceWindMS.dot(frame.east);
+      const double baseN = atm.surfaceWindMS.dot(frame.north);
+      const double uE = 0.80 * uEk + 0.20 * baseE;
+      const double vN = 0.80 * vEk + 0.20 * baseN;
+      surfaceWind[i] = uE * frame.east + vN * frame.north;
+      const double uUpE = atm.upperWindMS.dot(frame.east);
+      upperWind[i] = uUpE * frame.east - vN * frame.north;
+      surfacePressureHPa[i] = seaLevelPressureHPa[i] * std::exp(-std::max(0.0, elevRelSL[i]) / 8400.0);
+    }
+
+    std::fill(windCurl.begin(), windCurl.end(), 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+      upwind[i].clear();
+      upwindSum[i] = 0.0;
+    }
+    for (const auto& edge : grid.Edges())
+    {
+      const Vec cA = grid.Center(edge.a);
+      const Vec cB = grid.Center(edge.b);
+      const Vec mid = (cA + cB).normalized();
+      const Vec uMid = 0.5 * (surfaceWind[edge.a] + surfaceWind[edge.b]);
+      const Vec tau = (kAirDensityKgM3 * kWindDragCoeff * uMid.norm()) * uMid;
+      const Vec dVec = edge.end - edge.start;
+      const double orientA = (edge.start - cA).cross(edge.end - cA).dot(cA) >= 0.0 ? 1.0 : -1.0;
+      const double circ = orientA * tau.dot(dVec) * radius;
+      windCurl[edge.a] += circ;
+      windCurl[edge.b] -= circ;
+
+      const Vec tangentVec = cB - cB.dot(mid) * mid;
+      if (tangentVec.isZero(0))
+        continue;
+      const double v = uMid.dot(tangentVec.normalized()) * edge.width * radius;
+      if (v > 0.0)
+      {
+        upwind[edge.b].push_back({ edge.a, v });
+        upwindSum[edge.b] += v;
+      }
+      else if (v < 0.0)
+      {
+        upwind[edge.a].push_back({ edge.b, -v });
+        upwindSum[edge.a] += -v;
+      }
+    }
+    for (int i = 0; i < n; ++i)
+      windCurl[i] = area[i] > 0.0 ? windCurl[i] / area[i] : 0.0;
+  };
 
   auto solveOceanGyres = [&]()
   {
@@ -411,7 +524,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
           eastTerms.emplace_back(nb.cell, w);
           denomX += w * dx;
         }
-        const double diffCoeff = deltaS * nb.width / (solidAngle * nb.distance);
+        const double diffCoeff = 0.18 * deltaS * nb.width / (solidAngle * nb.distance);
         diag += diffCoeff;
         if (waterDepth[nb.cell] > 0.0)
           triplets.emplace_back(i, nb.cell, -diffCoeff);
@@ -499,6 +612,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
       radTemp[i] = params.equatorTempC - params.poleTempDropC * sLat * sLat - params.lapseRateCM * std::max(0.0, elevRelSL[i]);
     }
 
+    updatePressureAndWind();
     solveOceanGyres();
 
     if (params.oceanHeatTransport == 0.0 && params.atmosphereHeatTransport == 0.0 && params.subsidenceWarmingC == 0.0)
@@ -856,9 +970,9 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   double landArea = 0.0, oceanArea = 0.0, landElevSum = 0.0, oceanDepthSum = 0.0, precipSum = 0.0;
   for (int i = 0; i < n; ++i)
   {
-    result.cells[i] = { airElev[i], elevRelSL[i],   waterDepth[i],  thermalSub[i], crustalAge[i],   oceanFrac[i], radTemp[i],
-                        tempC[i],   tempAnomaly[i], surfaceWind[i], upperWind[i],  verticalWind[i], oceanPsi[i],  oceanCurrent[i],
-                        precip[i],  ice[i],         filled[i],      lakeDepth[i],  downstream[i],   drainage[i],  discharge[i] };
+    result.cells[i] = { airElev[i],     elevRelSL[i],   waterDepth[i], thermalSub[i],   crustalAge[i], oceanFrac[i],         radTemp[i], tempC[i],
+                        tempAnomaly[i], surfaceWind[i], upperWind[i],  verticalWind[i], oceanPsi[i],   oceanCurrent[i],      precip[i],  ice[i],
+                        filled[i],      lakeDepth[i],   downstream[i], drainage[i],     discharge[i],  surfacePressureHPa[i] };
     precipSum += area[i] * precip[i];
     if (waterDepth[i] > 0.0)
     {

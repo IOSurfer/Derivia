@@ -122,11 +122,36 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
   CHECK(eq.finalYear[0].windNorthMS.size() == static_cast<size_t>(s.Grid().Size()));
   CHECK(eq.finalYear[0].oceanEastMS.size() == static_cast<size_t>(s.Grid().Size()));
   CHECK(eq.finalYear[0].oceanNorthMS.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].surfacePressureHPa.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].snowDepthM.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].snowlineElevM.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].groundwaterM.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].baseflowM3S.size() == static_cast<size_t>(s.Grid().Size()));
+  CHECK(eq.finalYear[0].lakeDepthM.size() == static_cast<size_t>(s.Grid().Size()));
   CHECK(eq.finalYear[0].meanLandSoilMoisture > 0.0);
   double seasonalWindShift = 0.0;
+  double maxSnowShift = 0.0;
+  double maxSnowline = 0.0;
+  double maxBaseflow = 0.0;
+  int lowlands = 0, landCells = 0;
   for (int i = 0; i < s.Grid().Size(); ++i)
+  {
     seasonalWindShift += std::abs(eq.finalYear[0].windNorthMS[i] - eq.finalYear[6].windNorthMS[i]);
+    if (surface.cells[i].waterDepthMeters == 0.0)
+    {
+      ++landCells;
+      if (surface.cells[i].elevationMeters < 500.0)
+        ++lowlands;
+      maxSnowShift = std::max(maxSnowShift, std::abs(eq.finalYear[0].snowDepthM[i] - eq.finalYear[6].snowDepthM[i]));
+      maxSnowline = std::max(maxSnowline, eq.finalYear[6].snowlineElevM[i]);
+      maxBaseflow = std::max(maxBaseflow, eq.finalYear[0].baseflowM3S[i]);
+    }
+  }
   CHECK(seasonalWindShift > 0.0);
+  CHECK(lowlands * 3 >= landCells);
+  CHECK(maxSnowShift > 0.0);
+  CHECK(maxSnowline > 100.0);
+  CHECK(maxBaseflow > 0.0);
 
   double landRange = 0.0, oceanRange = 0.0;
   int landCount = 0, oceanCount = 0;

@@ -43,9 +43,9 @@ double SeasonalInsolation(double latRad, int seasonIndex, int slicesPerYear, con
 struct PlanetProfile
 {
   OrbitalState orbit;
-  double baseTempEquatorC = 31.0;
-  double baseTempPoleC = -6.0;
-  double basePrecipMYr = 2.25;
+  double baseTempEquatorC = 28.5;
+  double baseTempPoleC = -9.0;
+  double basePrecipMYr = 1.65;
   double meanOceanDepthMeters = 2686.0;
   int biosphereSteps = 24;
   double biosphereDtKyr = 5.0;

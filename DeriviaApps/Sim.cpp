@@ -420,7 +420,13 @@ int main(int argc, char** argv)
                                     { "wind_north_m_s", roundScaled(mf.windNorthMS, 100.0) },
                                     { "ocean_east_m_s", roundScaled(mf.oceanEastMS, 100.0) },
                                     { "ocean_north_m_s", roundScaled(mf.oceanNorthMS, 100.0) },
-                                    { "harvest", roundScaled(mf.harvest, 1000.0) } });
+                                    { "harvest", roundScaled(mf.harvest, 1000.0) },
+                                    { "surface_pressure_hpa", roundScaled(mf.surfacePressureHPa, 10.0) },
+                                    { "snow_depth_m", roundScaled(mf.snowDepthM, 1000.0) },
+                                    { "snowline_elev_m", roundScaled(mf.snowlineElevM, 1.0) },
+                                    { "groundwater_m", roundScaled(mf.groundwaterM, 1000.0) },
+                                    { "baseflow_m3_s", roundScaled(mf.baseflowM3S, 10.0) },
+                                    { "lake_depth_m", roundScaled(mf.lakeDepthM, 1000.0) } });
         }
         erasJson["equilibrium"] = { { "months_simulated", eq.monthsSimulated },
                                     { "is_bounded_stable", eq.isBoundedStable },
