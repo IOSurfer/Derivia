@@ -1,0 +1,155 @@
+# Atlas workflow
+
+Atlas is a local TypeScript client for derivia.crust.v2. The C++ engine
+owns geological state. Atlas projects, filters and reconstructs exported
+data. It never runs geological rules or uploads a snapshot. The original
+Atlas v1 viewer remains in Archive/Atlas-v1 for old maps.
+
+## Generate a world and open it
+
+1. Build the simulation using the repository README. From the repository
+   root create Workspace and generate a baseline.
+
+```sh
+cmake -E make_directory Workspace
+build/world/Geoscience/DeriviaSim --config Data/example.json --output Workspace/baseline.json
+```
+
+2. Use Node 22.18 or later and npm. Run these commands from the repository
+   root. Installation downloads the packages in package-lock.json.
+
+```sh
+cd DeriviaApps/Atlas
+npm ci
+npm run build -- ../../Workspace/baseline.json
+```
+
+3. Open Workspace/baseline.atlas.html in a modern browser. This standalone
+   file includes a copy of the snapshot. Only distribute it if the underlying
+   data may be shared. The smaller build/Atlas/index.html has no data.
+   Drop any compatible JSON on it. Run npm run build without the file
+   argument to generate only the small viewer.
+
+There is no development server, CDN or browser extension requirement.
+The embedding step serializes JSON into an inert data block. Rebuild
+the standalone copy after changing either data or viewer code.
+
+## Replay a snapshot
+
+```mermaid
+flowchart TD
+  A[Validate snapshot and index events] --> B[Choose a step]
+  B --> C[Find latest relocation or initial center]
+  C --> D[Rotate to selected time]
+  B --> E[Select origins born by this step]
+  E --> F[Add later withdrawals to surviving mass]
+  F --> G[Group by parcel and reservoir]
+  D --> H[Rebuild spherical Voronoi cells]
+  G --> I[Compute field and mask unknown values]
+  H --> J[Project and draw]
+  I --> J
+  J --> K[Inspect layers and follow parent events]
+```
+
+## Read a map
+
+Drag to turn the globe. Use the wheel or zoom controls, then click a
+parcel. Map switches to a global equirectangular projection. Use the
+parcel number box to locate the same parcel after changing fields.
+The crosshair centers the current selection. On small screens the map
+comes first and controls appear below it.
+
+D3 projects spherical Voronoi polygons centered on the moving samples.
+The polygons approximate nearest-sample territories. Their apparent
+areas change with motion and projection. Compute inventories using
+kilograms, never pixel area. The globe applies lighting for depth.
+Use the flat view and inspector for quantitative comparisons.
+
+| Field | Source and interpretation |
+| --- | --- |
+| Crust thickness | Channel mass divided by density and initial area. Fixed palette from 0 to 48 km. Higher values retain the top color. |
+| Plate identity | Persistent zero-based plate ID. Colors are categorical. |
+| Plate speed | Magnitude of the cross product of angular velocity and normal, multiplied by radius in km and divided by 10. Units are cm/yr. |
+| Element abundance | Selected reservoir's known element mass divided by its total mass, multiplied by one million. Only shown with full reference coverage. |
+| Reservoir mass | Sum of all three mass channels across the selected stack in kg. |
+| Layer count | Surviving batches in the selected stack. |
+| Event frequency | Events involving the parcel in this step, optionally filtered by process. A local movement counts once. |
+| Magnetic intensity | Norm of the exported Cartesian field in µT. Only the final sample is available. |
+
+Continuous fields other than thickness use the current frame's range.
+Compare numerical values when switching steps. Gray means empty or
+partially covered on the abundance map. Zero with full coverage is a
+measurement. Use Run details to see global initial and final element
+masses, source coverage and the merged input settings. Reported drift
+compares the totals supplied by the writer. An independent ledger audit
+is required to verify those totals.
+
+## Trace one deposit
+
+1. Select a process such as precipitation. Choose a parcel with a high
+   event count on the map. The event list includes matching events
+   through the displayed step. The map counts just that step.
+2. Select a record to follow its parent chain. A zero-parent movement
+   represents geometry alone. Material records terminate at an initial
+   layer. Selecting a chain record locates its destination at the current
+   time. Use the time slider to see that parcel at deposition.
+3. Select the crust reservoir. Layers are ordered newest first. The
+   colored strip shows their mass shares. Choose Cu or Ni and compare
+   layer concentrations with the aggregate in the inspector.
+4. Rewind to generation and advance one step at a time. The timeline
+   histogram counts all events per step regardless of map filters.
+   Elapsed time increases from zero. A value of 20 Myr means twenty
+   million years after generation.
+
+## Run a controlled experiment
+
+Keep the same executable, reference files, seed, grid and step duration.
+Save a one-variable override in Workspace/experiment.json, for example
+`{"processes":{"leaching_per_myr":0}}`. Run from the repository root.
+
+```sh
+build/world/Geoscience/DeriviaSim --config Data/example.json --override Workspace/experiment.json --output Workspace/control.json
+```
+
+With the default initial conditions, an empty fluid stack and disabled
+leaching should yield no precipitation. Check that both runs still
+conserve known element masses. Save the two inputs, revision, seed,
+observed parcel IDs and numeric values with the experiment.
+
+## Implementation and validation
+
+| Module | Responsibility |
+| --- | --- |
+| src/model.ts | Validate format, index events, reconstruct frames and trace parents |
+| src/fields.ts | Compute physical quantities, units, missing values and colors |
+| src/map.ts | Project and pick spherical cells using d3-geo and d3-geo-voronoi |
+| src/main.ts | Coordinate selections, timeline, file handling and inspector |
+| build.mjs | TypeScript bundling via esbuild, dependency notices and optional snapshot packaging |
+
+A new field should define its unit, valid time range, missing-data rule,
+aggregation and legend. Add a test with a known answer. A new snapshot
+version should have an explicit reader instead of silently changing the
+interpretation of existing files. Dependencies are locked. The generated
+HTML includes the bundled packages' license notices.
+
+Run npm test in DeriviaApps/Atlas after building the kernel. Set
+DERIVIA_SIM to the absolute executable path for a nonstandard build.
+The test generates short histories and compares positions, layer IDs and
+element masses with independently stopped runs. A browser smoke test
+uses installed Chrome through playwright-core. Set ATLAS_BROWSER to
+msedge for Edge. Pass the input and optional embedded copy as arguments.
+
+```sh
+npm run test:browser -- ../../Workspace/baseline.json ../../Workspace/baseline.atlas.html
+```
+
+The browser test assumes the example scenario with at least one step.
+It checks loading, picking, map modes, inspector navigation, invalid
+input recovery and mobile width. It writes a screenshot in Workspace.
+
+The current implementation reads the whole file, stores event indices
+and rebuilds the tessellation when the timeline changes. Its memory use
+grows with parcels, layer batches and event history. Reduce rings or
+steps before trying very large worlds. The current reader assumes a
+constant time step and constant plate angular velocities. Variable
+steps or changing plate IDs would need explicit frame metadata.

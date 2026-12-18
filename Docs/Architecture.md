@@ -10,6 +10,12 @@
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
 Atlas v1. No rendering engine is required for either build.
 
+## Reader guide
+
+Follow the [simulation guide](Simulation.md) for controls and data layout,
+[model reference](Model.md) for the governing equations and approximations,
+and [Atlas workflow](Atlas.md) for visual inspection and replay.
+
 ## Adding a process
 
 An Operator receives a read-only Step after plate rotation. It returns
@@ -27,7 +33,7 @@ committing. Its relative tolerance is 1e-10 with a 1 kg reference floor.
 A layer retains a compressed three-component mixture until selective
 melting or leaching occurs. The ledger then expands element masses using
 the ordered catalog. For an effective partition coefficient D and trial
-fraction f, the extracted share is f / (D × (1 − f) + f). A scalar search
+fraction f, the extracted share is $f/(D(1-f)+f)$. A scalar search
 matches the requested mass. Solving the smaller phase directly avoids
 cancellation near complete depletion. Use Session::Mass on a specific
 layer. Session::Query is for original bulk reference values.

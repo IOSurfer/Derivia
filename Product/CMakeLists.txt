@@ -44,16 +44,26 @@ if(DOXYGEN_FOUND)
   set(DOXYGEN_HAVE_DOT NO)
   set(DOXYGEN_WARN_AS_ERROR FAIL_ON_WARNINGS)
   set(DOXYGEN_FILE_PATTERNS "*.hpp" "*.md")
-  set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${DERIVIA_ROOT_DIR}/Docs/Architecture.md")
+  set(handbook "${CMAKE_CURRENT_BINARY_DIR}/Handbook")
+  foreach(page Architecture Simulation Atlas)
+    configure_file("${DERIVIA_ROOT_DIR}/Docs/${page}.md" "${handbook}/${page}.md" COPYONLY)
+  endforeach()
+  set(DOXYGEN_USE_MDFILE_AS_MAINPAGE "${handbook}/Architecture.md")
   set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Docs")
   set(DOXYGEN_STRIP_FROM_PATH "${DERIVIA_ROOT_DIR}")
   set(doc_options)
   if(DERIVIA_BUILD_DOCS)
     list(APPEND doc_options ALL)
   endif()
+  # Preserve Markdown math for readers and shield TeX commands from Doxygen.
+  set(model_source "${DERIVIA_ROOT_DIR}/Docs/Model.md")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model_source}")
+  file(READ "${model_source}" model_text)
+  string(REPLACE "$$" "```" model_text "${model_text}")
+  string(REPLACE "$" "`" model_text "${model_text}")
+  file(WRITE "${handbook}/Model.md" "${model_text}")
   doxygen_add_docs(DeriviaDocs
-    "${DERIVIA_ROOT_DIR}/Docs/Architecture.md"
-    "${DERIVIA_ROOT_DIR}/Docs/Simulation.md"
+    "${handbook}"
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Math"
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Geoscience"
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Runtime"

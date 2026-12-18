@@ -25,6 +25,21 @@ See [simulation controls and output](Docs/Simulation.md),
 [architecture](Docs/Architecture.md), [data sources](Data/README.md)
 and [Windows superbuild](Docs/BuildDesign.md).
 
+## Atlas and model handbook
+
+- [Atlas workflow](Docs/Atlas.md) covers building the offline viewer,
+  replaying a history, following a deposit and testing a hypothesis.
+- [Planet generation and evolution](Docs/Model.md) gives equations,
+  units, assumptions, implementation rules and scientific sources.
+- [Simulation controls](Docs/Simulation.md) lists parameter limits and
+  the v2 snapshot contract.
+
+From DeriviaApps/Atlas, run `npm ci` and `npm run build`. Open
+build/Atlas/index.html under the repository root and drop a v2 snapshot.
+
+Use a Markdown reader with math and Mermaid support for the illustrated
+handbook. The Doxygen copy preserves model equations as TeX source.
+
 ## API documentation
 
 Install Doxygen 1.9 or later. Reconfigure, then build the DeriviaDocs
