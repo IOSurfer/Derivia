@@ -2,7 +2,11 @@ export type Vec = [number, number, number];
 export const stacks = ["crust", "mantle", "melt", "fluid"] as const;
 export type Stack = (typeof stacks)[number];
 export type Material = { kg: Vec; elements_kg?: number[] };
-export type Layer = Material & { origin: number; time_myr: number };
+export type Layer = Material & {
+  sourceParcel?: number;
+  origin: number;
+  time_myr: number;
+};
 export type Parcel = Record<Stack, Layer[]> & {
   plate: number;
   normal: Vec;
@@ -34,6 +38,7 @@ export interface Snapshot {
   };
   mesh?: {
     type: string;
+    overlaps?: [number, number, number][][];
     centers: Vec[];
     solid_angles: number[];
     edges: [number, number, Vec, Vec][];
@@ -159,6 +164,47 @@ export class Run {
         degree.every((n) => n >= 5),
         "Incomplete cell boundary.",
       );
+      if (mesh.overlaps !== undefined) {
+        valid(
+          Array.isArray(mesh.overlaps) && mesh.overlaps.length === count,
+          "Invalid overlap count.",
+        );
+        const sums = new Float64Array(count),
+          areas = new Float64Array(count);
+        mesh.overlaps.forEach((row, i) => {
+          let area = 0;
+          const sources = new Set<number>();
+          for (const [j, a, w] of row) {
+            valid(
+              Number.isInteger(j) &&
+                j >= 0 &&
+                j < count &&
+                !sources.has(j) &&
+                Number.isFinite(a) &&
+                a > 0 &&
+                Number.isFinite(w) &&
+                w > 0 &&
+                w <= 1,
+              "Invalid overlap.",
+            );
+            sources.add(j);
+            area += a;
+            sums[j] += w;
+            areas[j] += a;
+          }
+          valid(
+            Math.abs(area / mesh.solid_angles[i] - 1) < 1e-9,
+            "Incomplete cell coverage.",
+          );
+        });
+        valid(
+          sums.every((x) => Math.abs(x - 1) < 1e-10) &&
+            mesh.overlaps.every((row) =>
+              row.every(([j, a, w]) => Math.abs(w - a / areas[j]) < 1e-12),
+            ),
+          "Nonconservative weights.",
+        );
+      }
       this.areas = mesh.solid_angles.map((x) => x * scale);
     }
     valid(
@@ -299,6 +345,34 @@ export class Run {
       m.elements_kg?.[index] ??
       dot(m.kg, this.data.elements[this.data.element_order[index]].fractions)
     );
+  }
+  fixedFrame(): Parcel[] {
+    const mesh = this.data.mesh;
+    if (!mesh?.overlaps) throw Error("Missing final remap.");
+    return mesh.overlaps.map((row, i) => {
+      const dominant = row.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+      const cell: Parcel = {
+        ...this.data.parcels[dominant],
+        normal: mesh.centers[i],
+        crust: [],
+        mantle: [],
+        melt: [],
+        fluid: [],
+      };
+      for (const key of stacks) {
+        for (const [sourceParcel, , w] of row) {
+          for (const l of this.data.parcels[sourceParcel][key])
+            cell[key].push({
+              ...l,
+              sourceParcel,
+              kg: l.kg.map((x) => x * w) as Vec,
+              elements_kg: l.elements_kg?.map((x) => x * w),
+            });
+        }
+        cell[key].sort((a, b) => a.origin - b.origin);
+      }
+      return cell;
+    });
   }
   trace(id: number) {
     const chain: Movement[] = [];

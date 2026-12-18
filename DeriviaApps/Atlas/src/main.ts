@@ -50,6 +50,7 @@ function options(id: string, entries: string[]) {
     ...entries.map((v) => new Option(v || "All processes", v)),
   );
 }
+let fixed = false;
 let run: Run,
   frame: Parcel[],
   layers: ReturnType<typeof values>,
@@ -92,6 +93,20 @@ function pick(i: number, focus = true) {
   map.request();
   inspect();
 }
+function mapSource(cell: number) {
+  const c = run.data.mesh!.centers[cell];
+  let best = -Infinity,
+    id = 0;
+  for (const [j] of run.data.mesh!.overlaps![cell]) {
+    const p = run.data.parcels[j].normal;
+    const d = p[0] * c[0] + p[1] * c[1] + p[2] * c[2];
+    if (d > best) {
+      best = d;
+      id = j;
+    }
+  }
+  return id;
+}
 function inspect() {
   const p = frame[id],
     stack = p[o.stack],
@@ -125,6 +140,23 @@ function inspect() {
   for (const b of $("tabs").querySelectorAll("button"))
     b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
   const panel = $("panel");
+  if (fixed) {
+    const row = run.data.mesh!.overlaps![id];
+    const source = mapSource(id);
+    $("summary").insertAdjacentHTML(
+      "beforeend",
+      stats({
+        "Source parcels": String(row.length),
+        "Moving crust at center":
+          pretty(
+            run.data.parcels[source].crust.reduce(
+              (s, l) => s + thickness(l, run.areas[source]),
+              0,
+            ),
+          ) + " km",
+      }),
+    );
+  }
   if (tab === "strata") {
     panel.innerHTML = "<h3>" + o.stack + " · Newest first</h3>";
     if (!stack.length) {
@@ -160,6 +192,7 @@ function inspect() {
         pretty(l.time_myr) +
         " Myr</span></div><small>#" +
         l.origin +
+        (fixed ? " · Parcel #" + l.sourceParcel : "") +
         " · " +
         pretty(c.total) +
         " kg</small><small>" +
@@ -232,7 +265,9 @@ function paint() {
   map.request();
   for (const b of $("fields").querySelectorAll("button")) {
     b.setAttribute("aria-pressed", String(b.dataset.field === o.field));
-    b.disabled = b.dataset.field === "magnetic" && step !== end;
+    b.disabled =
+      (b.dataset.field === "magnetic" && step !== end) ||
+      (fixed && ["activity", "rate", "magnetic"].includes(b.dataset.field!));
     if (b.dataset.field === "magnetic")
       b.title = "Available on the final snapshot only";
   }
@@ -250,7 +285,7 @@ function paint() {
     [
       suffix,
       step === end ? "Final snapshot" : "Reconstructed",
-      number(frame.length) + " parcels",
+      number(frame.length) + (fixed ? " fixed cells" : " moving parcels"),
     ]
       .filter(Boolean)
       .join(" · "),
@@ -274,9 +309,23 @@ function paint() {
 function at(i: number, reuse = false) {
   const end = run.data.configuration.steps;
   step = Math.max(0, Math.min(i, end));
-  frame = run.frame(step);
+  const toggle = input("remap");
+  toggle.disabled = step !== end || !run.data.mesh?.overlaps;
+  if (toggle.disabled) toggle.checked = false;
+  const keepPoint =
+    !reuse && fixed !== toggle.checked ? map.sites[id] : undefined;
+  fixed = toggle.checked;
+  set("inspector", fixed ? "Cell inspector" : "Parcel inspector");
+  select("process").disabled = fixed;
+  document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
+    fixed;
+  if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
+    o.field = "thickness";
+  if (fixed) tab = "strata";
+  frame = fixed ? run.fixedFrame() : run.frame(step);
   if (!reuse) map.setFrame(frame);
-  if (tab === "trace") tab = "events";
+  if (keepPoint && map.mesh) id = map.selected = map.mesh.find(...keepPoint);
+  if (tab === "trace") tab = "strata";
   input("step").value = String(step);
   button("prev").disabled = step === 0;
   button("next").disabled = step === end;
@@ -313,6 +362,7 @@ function load(data: unknown) {
   stop();
   const next = new Run(data as import("./model.ts").Snapshot);
   map.setFrame(next.data.parcels);
+  input("remap").checked = false;
   run = next;
   const geometry = run.data.mesh;
   map.reference = geometry
@@ -420,6 +470,10 @@ $("grid").onchange = () => {
   map.grid = input("grid").checked;
   map.request();
 };
+$("remap").onchange = () => {
+  stop();
+  at(step);
+};
 $("reference").onchange = () => {
   map.showReference = input("reference").checked;
   map.request();
@@ -472,6 +526,10 @@ $("panel").onclick = (e) => {
     origin = +b.dataset.origin;
     inspect();
   } else if (b.dataset.locate) {
+    if (fixed) {
+      input("remap").checked = false;
+      at(step);
+    }
     id = map.selected = +b.dataset.locate;
     map.focus(id);
     inspect();

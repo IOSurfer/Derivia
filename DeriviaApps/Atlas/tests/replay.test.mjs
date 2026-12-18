@@ -56,6 +56,33 @@ test("Reconstructed history matches independent stops in the C++ engine", (t) =>
   polygons.forEach((polygon, i) =>
     assert.ok(Math.abs(geoArea(polygon) - data.mesh.solid_angles[i]) < 1e-12),
   );
+  const remapped = run.fixedFrame();
+  const sourceAreas = new Float64Array(data.parcels.length);
+  for (const row of data.mesh.overlaps)
+    for (const [j, a] of row) sourceAreas[j] += a;
+  const moving = geoVoronoi(
+    data.parcels.map((p) => coordinates(p.normal)),
+  ).polygons().features;
+  moving.forEach((f, i) =>
+    assert.ok(Math.abs(geoArea(f) - sourceAreas[i]) < 1e-11),
+  );
+  for (const key of stacks) {
+    const totals = (frame, i) =>
+      frame.reduce(
+        (s, p) => s + p[key].reduce((m, l) => m + run.amount(l, i), 0),
+        0,
+      );
+    data.element_order.forEach((name, i) => {
+      const before = totals(data.parcels, i);
+      assert.ok(
+        Math.abs(totals(remapped, i) - before) <= 1e-10 * Math.max(1, before),
+        name,
+      );
+    });
+  }
+  const badWeight = structuredClone(data);
+  badWeight.mesh.overlaps[0][0][2] *= 0.5;
+  assert.throws(() => new Run(badWeight));
   const badMesh = structuredClone(data);
   badMesh.mesh.edges[0] = badMesh.mesh.edges[1];
   assert.throws(() => new Run(badMesh));

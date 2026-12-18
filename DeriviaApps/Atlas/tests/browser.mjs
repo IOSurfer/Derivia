@@ -33,6 +33,17 @@ try {
     await page.check("#reference");
     await page.screenshot({ path: resolve(dir, "Atlas-dual.png") });
   }
+  if (await page.isEnabled("#remap")) {
+    await page.check("#remap");
+    await page.waitForFunction(() =>
+      document.querySelector("#subtitle").textContent.includes("fixed cells"),
+    );
+    assert.match(await page.innerText("#panel"), /Parcel #/);
+    await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });
+    await page.locator("[data-origin]").first().click();
+    assert.match(await page.innerText("#panel"), /Initial layer/);
+    await page.uncheck("#remap");
+  }
   const canvas = page.locator("canvas");
   const box = await canvas.boundingBox();
   const from = await page.inputValue("#parcel");
