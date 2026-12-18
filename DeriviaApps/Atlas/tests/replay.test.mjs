@@ -391,6 +391,10 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
   assert.ok(eras.eraEvents.length >= 1);
   assert.equal(eras.chunkStore?.chunkCount, 8);
   assert.equal(eras.chunkStore?.resolution, 2);
+  assert.ok(eras.civHistory.length >= 1);
+  assert.ok(eras.factions[0].scaleId);
+  assert.ok(eras.finalYear[0].windEastMS?.length === data.mesh.centers.length);
+  assert.ok(eras.finalYear[0].meanLandSoilMoisture != null);
 
   const nppVals = values(run, run.fixedFrame(), data.configuration.steps, {
     field: "npp",
@@ -399,6 +403,13 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
     process: "",
   });
   assert.ok(nppVals.max > 0);
+  const wildVals = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "wildness",
+    stack: "crust",
+    element: 0,
+    process: "",
+  });
+  assert.ok(wildVals.min >= 0 && wildVals.max <= 1);
   const moistJul = values(run, run.fixedFrame(), data.configuration.steps, {
     field: "moisture",
     stack: "crust",

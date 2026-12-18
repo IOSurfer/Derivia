@@ -53,6 +53,7 @@ try {
     await page.locator("#seasonMonth").dispatchEvent("input");
     assert.match(await page.innerText("#seasonClock"), /Jul/);
     await page.click('[data-field="civ"]');
+    await page.click('[data-field="wildness"]');
     await page.click('[data-field="artifacts"]');
     await page.check("#vectors");
     await page.check("#roads");
@@ -81,6 +82,13 @@ try {
     await page.locator("svg.eq-chart").waitFor();
     await page.locator("svg.orbit-diagram").waitFor();
     assert.match(await page.innerText("#panel"), /10-Year Equilibrium Series/);
+    assert.match(await page.innerText("#panel"), /Scale/);
+    if ((await page.locator("#civHistorySlider").count()) > 0) {
+      await page.locator("#civHistorySlider").fill("0");
+      await page.locator("#civHistorySlider").dispatchEvent("input");
+    }
+    await page.selectOption("#eraEventFilter", "discovery");
+    await page.selectOption("#eraEventFilter", "all");
     await page.screenshot({ path: resolve(dir, "Atlas-eras.png") });
     await page.uncheck("#seasonToggle");
     await page.click('[data-tab="local"]');

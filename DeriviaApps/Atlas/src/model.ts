@@ -104,6 +104,7 @@ export interface Snapshot {
         mean_temp_c: number;
         mean_precip_m_yr: number;
         mean_soil_moisture: number;
+        mean_land_soil_moisture?: number;
         global_runoff_m3_s: number;
         global_npp: number;
         economic_balance: number;
@@ -114,6 +115,10 @@ export interface Snapshot {
         vertical_wind_m_s: number[];
         wind_scale: number[];
         ocean_current_scale: number[];
+        wind_east_m_s?: number[];
+        wind_north_m_s?: number[];
+        ocean_east_m_s?: number[];
+        ocean_north_m_s?: number[];
         harvest: number[];
       }[];
     };
@@ -125,13 +130,18 @@ export interface Snapshot {
         name: string;
         archetype_id: string;
         era_id: string;
+        scale_id?: string;
         capital_cell: number;
         population: number;
         treasury: number;
         culture: number;
+        explored_count?: number;
+        discovered_techs?: string[];
       }[];
       diplomacy: string[][];
       owner_faction: number[];
+      wildness_index?: number[];
+      civilization_index?: number[];
       settlements: {
         id: number;
         cell: number;
@@ -154,6 +164,24 @@ export interface Snapshot {
         type: string;
         summary: string;
       }[];
+      discoveries?: {
+        year: number;
+        faction_id: number;
+        cell: number;
+        category: string;
+        summary: string;
+      }[];
+      history?: {
+        year: number;
+        step_index: number;
+        settled_land_fraction: number;
+        owner_faction: number[];
+        faction_scales: string[];
+        faction_eras: string[];
+        faction_populations: number[];
+        settlement_count: number;
+        road_count: number;
+      }[];
       custom_events: {
         rule_id: string;
         era: string;
@@ -174,6 +202,7 @@ export interface Snapshot {
         mean_temp_c: number;
         mean_precip_m_yr: number;
         mean_soil_moisture: number;
+        mean_land_soil_moisture?: number;
         global_runoff_m3_s: number;
         global_npp: number;
         economic_balance: number;
@@ -184,6 +213,10 @@ export interface Snapshot {
         vertical_wind_m_s: number[];
         wind_scale: number[];
         ocean_current_scale: number[];
+        wind_east_m_s?: number[];
+        wind_north_m_s?: number[];
+        ocean_east_m_s?: number[];
+        ocean_north_m_s?: number[];
         harvest: number[];
       }[];
     };
@@ -197,6 +230,7 @@ export interface Snapshot {
         mean_temp_c: number;
         mean_precip_m_yr: number;
         mean_soil_moisture: number;
+        mean_land_soil_moisture?: number;
         global_npp: number;
         economic_balance: number;
         temp_drift_c: number;
@@ -222,6 +256,7 @@ export interface Snapshot {
         mean_temp_c: number;
         mean_precip_m_yr: number;
         mean_soil_moisture: number;
+        mean_land_soil_moisture?: number;
         global_runoff_m3_s: number;
         global_npp: number;
         economic_balance: number;
@@ -232,6 +267,10 @@ export interface Snapshot {
         vertical_wind_m_s: number[];
         wind_scale: number[];
         ocean_current_scale: number[];
+        wind_east_m_s?: number[];
+        wind_north_m_s?: number[];
+        ocean_east_m_s?: number[];
+        ocean_north_m_s?: number[];
         harvest: number[];
       }[];
     };
@@ -409,6 +448,7 @@ export type SeasonalMonthView = {
   meanTempC: number;
   meanPrecipMYr: number;
   meanSoilMoisture: number;
+  meanLandSoilMoisture?: number;
   globalRunoffM3S: number;
   globalNpp: number;
   economicBalance: number;
@@ -419,6 +459,10 @@ export type SeasonalMonthView = {
   verticalWindMS: Float64Array;
   windScale: Float64Array;
   oceanCurrentScale: Float64Array;
+  windEastMS?: Float64Array;
+  windNorthMS?: Float64Array;
+  oceanEastMS?: Float64Array;
+  oceanNorthMS?: Float64Array;
   harvest: Float64Array;
 };
 export type PlanetaryErasView = {
@@ -430,6 +474,8 @@ export type PlanetaryErasView = {
   biomassKgCM2: Float64Array;
   soilDepthMeters: Float64Array;
   ownerFaction: Int32Array;
+  wildnessIndex: Float64Array;
+  civilizationIndex: Float64Array;
   factionNames: string[];
   planet: {
     obliquityDeg: number;
@@ -442,10 +488,13 @@ export type PlanetaryErasView = {
     name: string;
     archetypeId: string;
     eraId: string;
+    scaleId?: string;
     capitalCell: number;
     population: number;
     treasury: number;
     culture: number;
+    exploredCount?: number;
+    discoveredTechs?: string[];
   }[];
   diplomacy: string[][];
   equilibriumMonthly: {
@@ -453,6 +502,7 @@ export type PlanetaryErasView = {
     meanTempC: number;
     meanPrecipMYr: number;
     meanSoilMoisture: number;
+    meanLandSoilMoisture?: number;
     globalNpp: number;
     economicBalance: number;
   }[];
@@ -463,6 +513,24 @@ export type PlanetaryErasView = {
     timeLabel: string;
     cell: number;
     summary: string;
+  }[];
+  discoveries: {
+    year: number;
+    factionId: number;
+    cell: number;
+    category: string;
+    summary: string;
+  }[];
+  civHistory: {
+    year: number;
+    stepIndex: number;
+    settledLandFraction: number;
+    ownerFaction: Int32Array;
+    factionScales: string[];
+    factionEras: string[];
+    factionPopulations: number[];
+    settlementCount: number;
+    roadCount: number;
   }[];
   chunkStore?: {
     directory: string;
@@ -534,7 +602,7 @@ function normalize(v: Vec): Vec {
   const len = Math.hypot(...v);
   return len > 0 ? [v[0] / len, v[1] / len, v[2] / len] : [0, 0, 0];
 }
-function localFrame(direction: Vec) {
+export function localFrame(direction: Vec) {
   const up = normalize(direction);
   const rawEast: Vec = [-up[1], up[0], 0];
   const east =
@@ -1935,6 +2003,8 @@ export class Run {
       const biomassKgCM2 = new Float64Array(n);
       const soilDepthMeters = new Float64Array(n);
       const ownerFaction = new Int32Array(n).fill(-1);
+      const wildnessIndex = new Float64Array(n);
+      const civilizationIndex = new Float64Array(n);
       const artifactDensity = new Float64Array(n);
       const distinct = new Set<string>();
       for (let i = 0; i < n; i++) {
@@ -1948,6 +2018,11 @@ export class Run {
         biomassKgCM2[i] = bc.biomass;
         soilDepthMeters[i] = bc.soil_depth_m;
         ownerFaction[i] = ce.civilization.owner_faction[i] ?? -1;
+        const w =
+          ce.civilization.wildness_index?.[i] ??
+          (ownerFaction[i] >= 0 ? 0.25 : 0.85);
+        wildnessIndex[i] = w;
+        civilizationIndex[i] = ce.civilization.civilization_index?.[i] ?? 1 - w;
         artifactDensity[i] = ce.civilization.artifact_field[i]?.density ?? 0;
       }
       const factions = ce.civilization.factions.map((f) => ({
@@ -1955,10 +2030,31 @@ export class Run {
         name: f.name,
         archetypeId: f.archetype_id,
         eraId: f.era_id,
+        scaleId: f.scale_id,
         capitalCell: f.capital_cell,
         population: f.population,
         treasury: f.treasury,
         culture: f.culture,
+        exploredCount: f.explored_count,
+        discoveredTechs: f.discovered_techs ?? [],
+      }));
+      const discoveries = (ce.civilization.discoveries ?? []).map((d) => ({
+        year: d.year,
+        factionId: d.faction_id,
+        cell: d.cell,
+        category: d.category,
+        summary: d.summary,
+      }));
+      const civHistory = (ce.civilization.history ?? []).map((h) => ({
+        year: h.year,
+        stepIndex: h.step_index,
+        settledLandFraction: h.settled_land_fraction,
+        ownerFaction: Int32Array.from(h.owner_faction),
+        factionScales: h.faction_scales ?? [],
+        factionEras: h.faction_eras ?? [],
+        factionPopulations: h.faction_populations ?? [],
+        settlementCount: h.settlement_count,
+        roadCount: h.road_count,
       }));
       const settlements = ce.civilization.settlements.map((s) => ({
         id: s.id,
@@ -1993,6 +2089,13 @@ export class Run {
           cell: e.cell,
           summary: e.summary,
         })),
+        ...discoveries.map((d) => ({
+          era: "discovery",
+          category: d.category,
+          timeLabel: `${Math.round(d.year)} yr`,
+          cell: d.cell,
+          summary: d.summary,
+        })),
         ...ce.civilization.custom_events.map((e) => ({
           era: "custom",
           category: `${e.era}: ${e.category}`,
@@ -2024,6 +2127,8 @@ export class Run {
         biomassKgCM2,
         soilDepthMeters,
         ownerFaction,
+        wildnessIndex,
+        civilizationIndex,
         factionNames: factions.map((f) => f.name),
         planet: {
           obliquityDeg: ce.planet.obliquity_deg,
@@ -2033,11 +2138,14 @@ export class Run {
         },
         factions,
         diplomacy: ce.civilization.diplomacy,
+        discoveries,
+        civHistory,
         equilibriumMonthly: ce.equilibrium.monthly.map((m) => ({
           month: m.month,
           meanTempC: m.mean_temp_c,
           meanPrecipMYr: m.mean_precip_m_yr,
           meanSoilMoisture: m.mean_soil_moisture,
+          meanLandSoilMoisture: m.mean_land_soil_moisture,
           globalNpp: m.global_npp,
           economicBalance: m.economic_balance,
         })),
@@ -2052,6 +2160,7 @@ export class Run {
           meanTempC: fy.mean_temp_c,
           meanPrecipMYr: fy.mean_precip_m_yr,
           meanSoilMoisture: fy.mean_soil_moisture,
+          meanLandSoilMoisture: fy.mean_land_soil_moisture,
           globalRunoffM3S: fy.global_runoff_m3_s,
           globalNpp: fy.global_npp,
           economicBalance: fy.economic_balance,
@@ -2062,6 +2171,18 @@ export class Run {
           verticalWindMS: Float64Array.from(fy.vertical_wind_m_s),
           windScale: Float64Array.from(fy.wind_scale),
           oceanCurrentScale: Float64Array.from(fy.ocean_current_scale),
+          windEastMS: fy.wind_east_m_s
+            ? Float64Array.from(fy.wind_east_m_s)
+            : undefined,
+          windNorthMS: fy.wind_north_m_s
+            ? Float64Array.from(fy.wind_north_m_s)
+            : undefined,
+          oceanEastMS: fy.ocean_east_m_s
+            ? Float64Array.from(fy.ocean_east_m_s)
+            : undefined,
+          oceanNorthMS: fy.ocean_north_m_s
+            ? Float64Array.from(fy.ocean_north_m_s)
+            : undefined,
           harvest: Float64Array.from(fy.harvest),
         })),
         eraEvents,
@@ -2413,16 +2534,31 @@ export class Run {
       else if (m >= 108) y10Sum += meanT;
     }
     const maxYearDriftC = Math.abs(y10Sum / 12 - y9Sum / 12);
+    const wildnessIndex = new Float64Array(n);
+    const civilizationIndex = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const w =
+        surf.cells[i].waterDepthMeters > 0
+          ? 0.9
+          : ownerFaction[i] >= 0
+            ? 0.25
+            : 0.88;
+      wildnessIndex[i] = w;
+      civilizationIndex[i] = 1 - w;
+    }
     const factions: PlanetaryErasView["factions"] = factionNames.map(
       (name, idx) => ({
         id: idx,
         name,
         archetypeId: "preview",
         eraId: "EarlyModern1930s",
+        scaleId: "Kingdom",
         capitalCell: settlements[idx]?.cell ?? 0,
         population: 45000,
         treasury: 1200,
         culture: 80,
+        exploredCount: Math.round(n * 0.25),
+        discoveredTechs: ["agriculture", "pottery_trade", "iron_working"],
       }),
     );
     const diplomacy = factionNames.map((_, a) =>
@@ -2437,6 +2573,8 @@ export class Run {
       biomassKgCM2,
       soilDepthMeters,
       ownerFaction,
+      wildnessIndex,
+      civilizationIndex,
       factionNames,
       planet: {
         obliquityDeg: 23.44,
@@ -2446,6 +2584,8 @@ export class Run {
       },
       factions,
       diplomacy,
+      discoveries: [],
+      civHistory: [],
       equilibriumMonthly,
       finalYear,
       eraEvents: settlements.slice(0, 6).map((s) => ({

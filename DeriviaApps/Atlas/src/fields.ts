@@ -21,6 +21,7 @@ export const labels = {
   biomass: "Standing biomass",
   soil: "Soil depth",
   civ: "Civilizations",
+  wildness: "Wildness / Civilization",
   artifacts: "Artifact potential",
   plate: "Plate identity",
   rate: "Plate speed",
@@ -37,6 +38,7 @@ export interface Options {
   element: number;
   process: string;
   seasonMonth?: number;
+  civHistoryIndex?: number;
 }
 export const pretty = (n: number) =>
   !Number.isFinite(n)
@@ -154,6 +156,7 @@ export function values(
       "biomass",
       "soil",
       "civ",
+      "wildness",
       "artifacts",
     ].includes(o.field)
       ? run.surface()
@@ -167,6 +170,7 @@ export function values(
       "soil",
       "moisture",
       "civ",
+      "wildness",
       "artifacts",
       "temperature",
       "precipitation",
@@ -182,6 +186,13 @@ export function values(
     o.seasonMonth >= 0 &&
     o.seasonMonth < eras.finalYear.length
       ? eras.finalYear[o.seasonMonth]
+      : undefined;
+  const civHistFrame =
+    eras &&
+    o.civHistoryIndex != null &&
+    o.civHistoryIndex >= 0 &&
+    o.civHistoryIndex < eras.civHistory.length
+      ? eras.civHistory[o.civHistoryIndex]
       : undefined;
   const data = frame.map((p, i) => {
     const stack = p[o.stack];
@@ -207,13 +218,23 @@ export function values(
                 ? 1
                 : Math.min(0.95, 0.45 * surf.cells[i].precipitationMetersYr)
               : NaN;
-      case "civ":
-        return eras
-          ? eras.ownerFaction[i] >= 0
+      case "civ": {
+        const owner = civHistFrame
+          ? (civHistFrame.ownerFaction[i] ?? -1)
+          : eras
             ? eras.ownerFaction[i]
+            : -1;
+        return eras
+          ? owner >= 0
+            ? owner
             : surf!.cells[i].waterDepthMeters > 0
               ? -2
               : -1
+          : NaN;
+      }
+      case "wildness":
+        return eras && surf!.cells[i].waterDepthMeters === 0
+          ? eras.wildnessIndex[i]
           : NaN;
       case "artifacts":
         return eras && surf!.cells[i].waterDepthMeters === 0
@@ -295,6 +316,7 @@ export function values(
     biomass: "kg C/m²",
     soil: "m",
     civ: "polity",
+    wildness: "idx",
     artifacts: "idx",
     chemistry: "ppm",
     layers: "layers",
@@ -318,6 +340,9 @@ export function values(
   } else if (o.field === "elevation" && surf) {
     min = -6000;
     max = 4000;
+  } else if (o.field === "wildness") {
+    min = 0;
+    max = 1;
   } else if (
     (o.field === "temp_anomaly" || o.field === "vertical_wind") &&
     finite.length

@@ -7,6 +7,7 @@ import {
   exportLowPolyOBJ,
   exportPlanetLowPolyOBJ,
   exportSubsurfaceOBJ,
+  localFrame,
   sampleDrillCore,
   stacks,
   coordinates,
@@ -51,6 +52,7 @@ const surfaceFields = [
   "biomass",
   "soil",
   "civ",
+  "wildness",
   "artifacts",
 ];
 let eraEventFilter = "all";
@@ -122,6 +124,7 @@ const o: Options = {
   element: 0,
   process: "",
   seasonMonth: -1,
+  civHistoryIndex: -1,
 };
 const map = new AtlasMap(
   $<HTMLCanvasElement>("d3canvas"),
@@ -270,6 +273,11 @@ function inspect() {
           (owner >= 0 ? eras.factionNames[owner] : "Unsettled") +
           " · Art. " +
           pretty(eras.artifactDensity[id]),
+        "Wildness / civ":
+          pretty((eras.wildnessIndex[id] ?? 0.5) * 100) +
+          "% wild · " +
+          pretty((eras.civilizationIndex[id] ?? 0.5) * 100) +
+          "% civ",
         "Thermal anomaly":
           (cellSurf.temperatureAnomalyC >= 0 ? "+" : "") +
           pretty(cellSurf.temperatureAnomalyC) +
@@ -802,6 +810,26 @@ function inspect() {
     const filteredEvents = eras.eraEvents.filter(
       (ev) => eraEventFilter === "all" || ev.era === eraEventFilter,
     );
+    const histList = eras.civHistory;
+    const activeHistIdx =
+      o.civHistoryIndex != null &&
+      o.civHistoryIndex >= 0 &&
+      o.civHistoryIndex < histList.length
+        ? o.civHistoryIndex
+        : histList.length - 1;
+    const activeHist = histList.length ? histList[activeHistIdx] : undefined;
+    const civScrubberHtml = histList.length
+      ? `<h3>Civilization History</h3>` +
+        `<div class="row" style="gap:6px;align-items:center">` +
+        `<input id="civHistorySlider" type="range" min="0" max="${histList.length - 1}" step="1" value="${activeHistIdx}" style="flex:1" aria-label="Civilization history step" />` +
+        `<button id="civHistoryReset" type="button">Final</button>` +
+        `</div>` +
+        `<small id="civHistoryLabel" class="local-caption">${
+          o.civHistoryIndex != null && o.civHistoryIndex >= 0 && activeHist
+            ? `Year ${Math.round(activeHist.year)} · Settled ${pretty(activeHist.settledLandFraction * 100)}% · ${activeHist.settlementCount} settlements · ${activeHist.roadCount} links`
+            : `Final state (${histList.length} keyframes · ${pretty(eras.settledLandFraction * 100)}% settled)`
+        }</small>`
+      : "";
     panel.innerHTML =
       `<span class="era-badge">${eras.source === "cpp" ? "C++ Multi-Era Engine" : "Client Era Preview"}</span>` +
       stats({
@@ -826,11 +854,15 @@ function inspect() {
               " °C · " +
               pretty(activeSeason.meanPrecipMYr) +
               " m/yr",
-            "Soil moist / Runoff":
+            "Soil moist (all/land)":
               pretty(activeSeason.meanSoilMoisture * 100) +
-              "% · " +
-              pretty(activeSeason.globalRunoffM3S) +
-              " m³/s",
+              "% / " +
+              pretty(
+                (activeSeason.meanLandSoilMoisture ??
+                  activeSeason.meanSoilMoisture) * 100,
+              ) +
+              "%",
+            "Global runoff": pretty(activeSeason.globalRunoffM3S) + " m³/s",
           })
         : "") +
       (eras.chunkStore
@@ -841,12 +873,13 @@ function inspect() {
             Deltas: String(eras.chunkStore.deltaCount),
           })
         : "") +
+      civScrubberHtml +
       "<h3>Polities &amp; Diplomacy</h3>" +
-      '<table class="era-table"><thead><tr><th>Polity</th><th>Archetype</th><th>Era</th><th>Pop</th></tr></thead><tbody>' +
+      '<table class="era-table"><thead><tr><th>Polity</th><th>Scale</th><th>Era</th><th>Techs</th><th>Explored</th><th>Pop</th></tr></thead><tbody>' +
       eras.factions
         .map(
           (f) =>
-            `<tr><td>${f.name}</td><td>${f.archetypeId}</td><td>${f.eraId}</td><td>${number(Math.round(f.population))}</td></tr>`,
+            `<tr><td>${f.name}</td><td>${f.scaleId ?? "—"}</td><td>${f.eraId}</td><td>${f.discoveredTechs?.length ?? 0}</td><td>${f.exploredCount ?? "—"}</td><td>${number(Math.round(f.population))}</td></tr>`,
         )
         .join("") +
       "</tbody></table>" +
@@ -869,6 +902,7 @@ function inspect() {
       '<option value="all">All eras &amp; custom rules</option>' +
       '<option value="biosphere">Biosphere</option>' +
       '<option value="civilization">Civilization</option>' +
+      '<option value="discovery">Discoveries</option>' +
       '<option value="equilibrium">Equilibrium</option>' +
       '<option value="custom">Custom rules</option>' +
       "</select>" +
@@ -879,6 +913,27 @@ function inspect() {
             `<button class="item" data-locate-cell="${ev.cell}"><div class="row"><b>${ev.category}</b><span>${ev.timeLabel}</span></div><small>${ev.era} · Cell #${ev.cell}</small><small>${ev.summary}</small></button>`,
         )
         .join("");
+    if (histList.length) {
+      const slider = $<HTMLInputElement>("civHistorySlider");
+      slider.oninput = () => {
+        o.civHistoryIndex = +slider.value;
+        o.field = "civ";
+        const h = histList[o.civHistoryIndex];
+        set(
+          "civHistoryLabel",
+          `Year ${Math.round(h.year)} · Settled ${pretty(h.settledLandFraction * 100)}% · ${h.settlementCount} settlements · ${h.roadCount} links`,
+        );
+        paint();
+      };
+      $("civHistoryReset").onclick = () => {
+        o.civHistoryIndex = -1;
+        set(
+          "civHistoryLabel",
+          `Final state (${histList.length} keyframes · ${pretty(eras.settledLandFraction * 100)}% settled)`,
+        );
+        paint();
+      };
+    }
     const filterSelect = $<HTMLSelectElement>("eraEventFilter");
     filterSelect.value = eraEventFilter;
     filterSelect.onchange = () => {
@@ -1140,19 +1195,36 @@ function updateVectorsForSeason() {
   }
   map.vectors = surf.cells.map((cell, cellIdx) => {
     const isOcean = cell.waterDepthMeters > 0;
-    const rawV = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
-    const scale = sm
-      ? isOcean
-        ? sm.oceanCurrentScale[cellIdx]
-        : sm.windScale[cellIdx]
-      : 1;
-    const v: [number, number, number] = [
-      rawV[0] * scale,
-      rawV[1] * scale,
-      rawV[2] * scale,
-    ];
-    const spd = Math.hypot(...v);
     const center = run.data.mesh!.centers[cellIdx];
+    let v: [number, number, number];
+    if (sm && isOcean && sm.oceanEastMS && sm.oceanNorthMS) {
+      const f = localFrame(center);
+      const e = sm.oceanEastMS[cellIdx] ?? 0;
+      const nn = sm.oceanNorthMS[cellIdx] ?? 0;
+      v = [
+        f.east[0] * e + f.north[0] * nn,
+        f.east[1] * e + f.north[1] * nn,
+        f.east[2] * e + f.north[2] * nn,
+      ];
+    } else if (sm && !isOcean && sm.windEastMS && sm.windNorthMS) {
+      const f = localFrame(center);
+      const e = sm.windEastMS[cellIdx] ?? 0;
+      const nn = sm.windNorthMS[cellIdx] ?? 0;
+      v = [
+        f.east[0] * e + f.north[0] * nn,
+        f.east[1] * e + f.north[1] * nn,
+        f.east[2] * e + f.north[2] * nn,
+      ];
+    } else {
+      const rawV = isOcean ? cell.oceanCurrentMS : cell.surfaceWindMS;
+      const scale = sm
+        ? isOcean
+          ? sm.oceanCurrentScale[cellIdx]
+          : sm.windScale[cellIdx]
+        : 1;
+      v = [rawV[0] * scale, rawV[1] * scale, rawV[2] * scale];
+    }
+    const spd = Math.hypot(...v);
     const arc =
       spd > 0 ? 0.048 * Math.min(1.5, spd / (isOcean ? 0.35 : 10)) : 0;
     const tipRaw =
@@ -1237,6 +1309,7 @@ function load(data: unknown) {
   o.process = "";
   o.stack = "crust";
   o.field = "thickness";
+  o.civHistoryIndex = -1;
   tab = "strata";
   select("stack").value = o.stack;
   input("step").max = String(steps);
