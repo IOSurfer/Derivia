@@ -93,6 +93,24 @@ LowPolyTerrain BuildLowPolyTerrain(const LocalChunk& chunk,
                                    std::span<const Event> events = {},
                                    const BiomeCatalog* biomeCatalog = nullptr);
 
+/// Sample a compactly supported, seam-consistent world-space surface elevation (m) at unit direction dirUnit.
+double SampleSeamlessSurfaceElevation(const Math::SurfaceGrid& grid,
+                                      const PlanetarySurface& surface,
+                                      Math::Vec dirUnit,
+                                      double radiusMeters,
+                                      double lithologyReliefMeters,
+                                      std::uint64_t seed = 1);
+
+/// Synthesize a seamless LowPolyTerrain patch whose shared Voronoi edge points match neighboring chunks exactly.
+LowPolyTerrain BuildSeamlessLowPolyTerrain(const Math::SurfaceGrid& grid,
+                                           const ChunkIndex& chunks,
+                                           const PlanetarySurface& surface,
+                                           int cell,
+                                           const LowPolyParameters& params = {},
+                                           const Catalog* catalog = nullptr,
+                                           std::span<const Event> events = {},
+                                           const BiomeCatalog* biomeCatalog = nullptr);
+
 /// Export a LowPolyTerrain mesh to standard Wavefront OBJ text (East, North, Up vertices and face normals).
 std::string ExportLowPolyOBJ(const LowPolyTerrain& terrain);
 

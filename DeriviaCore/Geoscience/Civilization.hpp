@@ -185,6 +185,15 @@ struct RoadLink
   double traffic = 0.0;
 };
 
+/// Four-tier cognitive exploration state recorded per polity agent.
+enum class ExplorationTier : std::uint8_t
+{
+  Unknown = 0,
+  Rumored = 1,
+  Surveyed = 2,
+  Detailed = 3
+};
+
 struct FactionState
 {
   int id = 0;
@@ -203,6 +212,9 @@ struct FactionState
   double controlRadiusRad = 0.25;
   double maritimeRangeRad = 0.0;
   int exploredCount = 0;
+  int detailedCount = 0;
+  int surveyedCount = 0;
+  int rumoredCount = 0;
   std::vector<std::string> discoveredTechs;
 };
 
@@ -278,7 +290,9 @@ struct CivState
   std::unordered_map<std::string, int> ruleCooldowns;
   std::vector<FiredEvent> customEvents;
 
-  std::vector<std::vector<std::uint8_t>> agentExplored; ///< Per-agent Fog of War visibility mask [faction][cell].
+  std::vector<std::vector<std::uint8_t>> agentExplored; ///< Per-agent cognitive ExplorationTier [faction][cell] in {0, 1, 2, 3}.
+  std::vector<std::uint8_t> maxExplorationTier;         ///< Highest ExplorationTier achieved across all polities per cell.
+  std::vector<int> coastalCells;                        ///< Precomputed coastal land cell indices for O(coastal) maritime scans.
   std::vector<double> wildnessIndex;                    ///< Cell wildness score in [0, 1] (1 = untamed wilderness).
   std::vector<double> civilizationIndex;                ///< Cell civilization development index in [0, 1] (1 - wildnessIndex).
   std::vector<NaturalDiscovery> discoveries;

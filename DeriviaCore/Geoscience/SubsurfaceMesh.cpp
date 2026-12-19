@@ -127,6 +127,85 @@ SubsurfaceVolume BuildSubsurfaceMesh(const LocalChunk& chunk, const LocalAquifer
   return vol;
 }
 
+SubsurfaceVolume BuildSeamlessSubsurfaceMesh(const Math::SurfaceGrid& grid,
+                                             const ChunkIndex& chunks,
+                                             const PlanetarySurface& surface,
+                                             int cell,
+                                             const LocalAquifer& aquifer,
+                                             const Catalog* catalog,
+                                             std::span<const Event> events,
+                                             const PetrologyCatalog* rules)
+{
+  const auto chunk = chunks.Subdivide(cell, 4);
+  SubsurfaceVolume vol = BuildSubsurfaceMesh(chunk, aquifer, catalog, events, rules);
+
+  const Vec cA = grid.Center(cell);
+  const Math::TangentFrame frame = Math::LocalFrame(cA);
+  const double radius = chunks.RadiusMeters();
+  const auto& csA = surface.cells[cell];
+  if (csA.waterDepthMeters > 0.0)
+    return vol;
+
+  for (int nb : grid.Neighbors(cell))
+  {
+    const auto& csB = surface.cells[nb];
+    if (csB.waterDepthMeters > 0.0)
+      continue;
+    const bool karstLink = (csA.precipitationMetersYr > 0.65 && csB.precipitationMetersYr > 0.65) || (vol.caveChamberCount > 0 && csB.elevationMeters >= 0.0);
+    const bool oreLink = csA.oceanFraction < 0.6 && csB.oceanFraction < 0.6 && std::abs(csA.elevationMeters - csB.elevationMeters) < 1800.0;
+    if (!karstLink && !oreLink)
+      continue;
+
+    const Vec cB = grid.Center(nb);
+    const Vec mid = (cA + cB).normalized();
+    const auto midOff = Math::TangentOffset(frame, mid, radius);
+    const double eMid = midOff.x();
+    const double nMid = midOff.y();
+    const double segLen = std::hypot(eMid, nMid);
+    if (!(segLen > 1.0))
+      continue;
+
+    const double baseElev = 0.5 * (csA.elevationMeters + csB.elevationMeters);
+    if (karstLink)
+    {
+      const double zPortal = baseElev - 140.0;
+      const double hx = std::clamp(0.18 * segLen, 120.0, 4500.0);
+      const double hy = std::clamp(0.14 * segLen, 90.0, 3500.0);
+      AppendFacetedBox(vol,
+                       0.85 * eMid,
+                       0.85 * nMid,
+                       zPortal,
+                       hx,
+                       hy,
+                       60.0,
+                       SubsurfaceFeature::KarstCave,
+                       LithologyClass::CarbonatePlatform,
+                       DepositClass::UnenrichedHost,
+                       "Cross-Chunk Karst Portal");
+      ++vol.boundaryPortalCount;
+    }
+    if (oreLink)
+    {
+      const double zVein = baseElev - 320.0;
+      const double hx = std::clamp(0.16 * segLen, 100.0, 3500.0);
+      const double hy = std::clamp(0.08 * segLen, 60.0, 2000.0);
+      AppendFacetedBox(vol,
+                       0.88 * eMid,
+                       0.88 * nMid,
+                       zVein,
+                       hx,
+                       hy,
+                       85.0,
+                       SubsurfaceFeature::HydrothermalVein,
+                       LithologyClass::HydrothermalVeinRock,
+                       DepositClass::HydrothermalVein,
+                       "Cross-Chunk Vein Connector");
+      ++vol.boundaryPortalCount;
+    }
+  }
+  return vol;
+}
+
 std::string ExportSubsurfaceOBJ(const SubsurfaceVolume& volume)
 {
   std::ostringstream out;

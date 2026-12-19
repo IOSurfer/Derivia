@@ -451,68 +451,207 @@ void StepAgentPerception(CivState& st, double)
   const int F = static_cast<int>(st.factions.size());
   if (static_cast<int>(st.agentExplored.size()) != F)
     st.agentExplored.assign(F, std::vector<std::uint8_t>(n, 0));
+  if (static_cast<int>(st.maxExplorationTier.size()) != n)
+    st.maxExplorationTier.assign(n, 0);
+  if (st.coastalCells.empty())
+  {
+    for (int i = 0; i < n; ++i)
+    {
+      if (st.surface->cells[i].waterDepthMeters > 0.0)
+        continue;
+      const bool isCoast = std::any_of(st.grid->Neighbors(i).begin(), st.grid->Neighbors(i).end(), [&](int nb) { return st.surface->cells[nb].waterDepthMeters > 0.0; });
+      if (isCoast)
+        st.coastalCells.push_back(i);
+    }
+  }
+
+  constexpr auto kUnknown = static_cast<std::uint8_t>(ExplorationTier::Unknown);
+  constexpr auto kRumored = static_cast<std::uint8_t>(ExplorationTier::Rumored);
+  constexpr auto kSurveyed = static_cast<std::uint8_t>(ExplorationTier::Surveyed);
+  constexpr auto kDetailed = static_cast<std::uint8_t>(ExplorationTier::Detailed);
+
+  auto isHarsh = [&](int cell)
+  {
+    const auto& cs = st.surface->cells[cell];
+    const double wild = cell < static_cast<int>(st.wildnessIndex.size()) ? st.wildnessIndex[cell] : 0.8;
+    return cs.iceThicknessMeters > 50.0 || cs.elevationMeters > 2400.0 || (cs.waterDepthMeters == 0.0 && st.habitability[cell] < 0.12 && wild > 0.82);
+  };
 
   for (int f = 0; f < F; ++f)
   {
     auto& exp = st.agentExplored[f];
     const auto& fac = st.factions[f];
     std::vector<int> newlySeen;
+    std::vector<int> nextSurveyed;
+    std::vector<int> nextRumored;
+    const bool hasNav = fac.maritimeRangeRad >= 0.85;
+    const bool hasAir = fac.era >= TechEra::EarlyModern1930s;
+    const double curiosityBoost = std::clamp(fac.traits.scientificCuriosity, 0.7, 1.5);
 
-    // Seed visibility from owned settlements + 1-ring frontier.
+    // Owned cells and immediate neighbors gain Detailed knowledge (tier 3).
+    std::vector<int> coastalHubs;
+    for (const auto& s : st.settlements)
+    {
+      if (s.factionId != f)
+        continue;
+      if (exp[s.cell] < kDetailed)
+      {
+        exp[s.cell] = kDetailed;
+        newlySeen.push_back(s.cell);
+      }
+      for (int nb : st.grid->Neighbors(s.cell))
+      {
+        if (exp[nb] < kDetailed)
+        {
+          if (st.surface->cells[nb].waterDepthMeters == 0.0 || fac.maritimeRangeRad > 0.0 || !isHarsh(nb))
+            exp[nb] = kDetailed;
+          else
+            exp[nb] = std::max(exp[nb], kSurveyed);
+          newlySeen.push_back(nb);
+        }
+      }
+      if (s.coastal && coastalHubs.size() < 6)
+        coastalHubs.push_back(s.cell);
+    }
+
+    // Frontier ring expansion: passable land upgrades to Surveyed (2), harsh wilderness resists at Rumored (1).
     std::vector<int> frontier;
     for (int i = 0; i < n; ++i)
     {
-      if (exp[i])
+      if (exp[i] >= kSurveyed)
         frontier.push_back(i);
-      else if (st.ownerFaction[i] == f)
+    }
+    const int maxNewSurvey = static_cast<int>(10.0 * curiosityBoost + (hasAir ? 8.0 : 0.0));
+    int surveyedThisStep = 0;
+    for (int c : frontier)
+    {
+      if (surveyedThisStep >= maxNewSurvey && st.stepIndex > 0)
+        break;
+      const auto& cSurf = st.surface->cells[c];
+      for (int nb : st.grid->Neighbors(c))
       {
-        exp[i] = 1;
-        frontier.push_back(i);
+        if (exp[nb] >= kSurveyed)
+          continue;
+        const auto& ns = st.surface->cells[nb];
+        if (ns.waterDepthMeters > 1500.0 && !hasNav)
+        {
+          if (exp[nb] < kRumored && cSurf.waterDepthMeters == 0.0)
+            exp[nb] = kRumored;
+          continue;
+        }
+        const bool harsh = isHarsh(nb);
+        if (harsh && !hasAir)
+        {
+          // Polar ice, high plateaus, and deep deserts resist detailed surveying until late-era aviation.
+          if (exp[nb] < kRumored)
+          {
+            const double roll = Math::Hash01(Math::Hash3D(nb, st.stepIndex, f, st.seed ^ 0x5c07u));
+            if (roll < 0.22 * curiosityBoost)
+              exp[nb] = kRumored;
+          }
+          continue;
+        }
+        const double maxArc = fac.controlRadiusRad + (hasNav ? 0.35 : 0.0) + (hasAir ? 0.50 : 0.0);
+        if (st.grid->Center(fac.capitalCell).dot(st.grid->Center(nb)) < std::cos(std::min(2.6, maxArc)))
+        {
+          if (exp[nb] < kRumored)
+            exp[nb] = kRumored;
+          continue;
+        }
+        exp[nb] = kSurveyed;
+        nextSurveyed.push_back(nb);
+        newlySeen.push_back(nb);
+        ++surveyedThisStep;
       }
     }
-    for (int c : frontier)
+
+    // Propagate Rumored (1) knowledge 1 hop outward from newly surveyed cells.
+    for (int c : nextSurveyed)
     {
       for (int nb : st.grid->Neighbors(c))
       {
-        if (!exp[nb])
+        if (exp[nb] == kUnknown)
         {
-          if (st.surface->cells[nb].waterDepthMeters == 0.0 || fac.maritimeRangeRad > 0.0 || st.ownerFaction[c] == f)
+          const auto& ns = st.surface->cells[nb];
+          if (ns.waterDepthMeters <= 1500.0 || hasNav)
           {
-            exp[nb] = 1;
-            newlySeen.push_back(nb);
+            exp[nb] = kRumored;
+            nextRumored.push_back(nb);
           }
         }
       }
     }
 
-    // Maritime exploration reaches across ocean corridors when sailing/navigation is discovered.
-    if (fac.maritimeRangeRad > 0.0)
+    // Maritime coastal hopping over precomputed coastalCells (O(coastal) instead of O(S * N)).
+    if (fac.maritimeRangeRad > 0.0 && !coastalHubs.empty())
     {
-      const double minDot = std::cos(std::min(2.5, fac.maritimeRangeRad));
-      for (const auto& s : st.settlements)
+      const double minDot = std::cos(std::min(1.65, fac.maritimeRangeRad));
+      int maritimeHits = 0;
+      const int maritimeCap = hasNav ? 24 : 10;
+      for (int hub : coastalHubs)
       {
-        if (s.factionId != f || !s.coastal)
-          continue;
-        const Math::Vec pS = st.grid->Center(s.cell);
-        for (int j = 0; j < n; ++j)
+        const Math::Vec pS = st.grid->Center(hub);
+        for (int c : st.coastalCells)
         {
-          if (exp[j])
+          if (exp[c] >= kSurveyed)
             continue;
-          if (pS.dot(st.grid->Center(j)) >= minDot)
+          if (pS.dot(st.grid->Center(c)) >= minDot)
           {
-            exp[j] = 1;
-            if (st.surface->cells[j].waterDepthMeters == 0.0)
-              newlySeen.push_back(j);
+            if (isHarsh(c) && !hasAir)
+            {
+              exp[c] = std::max(exp[c], kRumored);
+            }
+            else if (maritimeHits < maritimeCap)
+            {
+              exp[c] = kSurveyed;
+              newlySeen.push_back(c);
+              ++maritimeHits;
+            }
+            else
+            {
+              exp[c] = std::max(exp[c], kRumored);
+            }
           }
         }
       }
     }
 
-    int count = 0;
-    for (std::uint8_t v : exp)
-      if (v)
-        ++count;
-    st.factions[f].exploredCount = count;
+    // Share Rumored hints across friendly diplomatic partners without scanning the full world needlessly.
+    if (st.stepIndex % 4 == 0 && static_cast<int>(st.diplomacy.size()) == F)
+    {
+      for (int other = 0; other < F; ++other)
+      {
+        if (other == f)
+          continue;
+        const auto rel = st.diplomacy[f][other];
+        if (rel != DiplomacyRelation::Allied)
+          continue;
+        const auto& otherExp = st.agentExplored[other];
+        for (const auto& s : st.settlements)
+        {
+          if (s.factionId == other && exp[s.cell] < kRumored && otherExp[s.cell] >= kSurveyed)
+            exp[s.cell] = kRumored;
+        }
+      }
+    }
+
+    int det = 0, surv = 0, rum = 0;
+    for (int i = 0; i < n; ++i)
+    {
+      const auto tier = exp[i];
+      if (tier > st.maxExplorationTier[i])
+        st.maxExplorationTier[i] = tier;
+      if (tier >= kDetailed)
+        ++det;
+      else if (tier == kSurveyed)
+        ++surv;
+      else if (tier == kRumored)
+        ++rum;
+    }
+    st.factions[f].detailedCount = det;
+    st.factions[f].surveyedCount = surv;
+    st.factions[f].rumoredCount = rum;
+    st.factions[f].exploredCount = det + surv + rum;
 
     for (int c : newlySeen)
     {
@@ -600,7 +739,7 @@ void StepExpansionMigration(CivState& st, double dtYears)
     {
       if (st.ownerFaction[nb] >= 0)
         continue;
-      if (!st.agentExplored.empty() && !st.agentExplored[src.factionId][nb])
+      if (!st.agentExplored.empty() && st.agentExplored[src.factionId][nb] < static_cast<std::uint8_t>(ExplorationTier::Surveyed))
         continue;
       if (capVec.dot(st.grid->Center(nb)) < minDot && fac.scale < PolityScale::Kingdom)
         continue;
@@ -617,16 +756,13 @@ void StepExpansionMigration(CivState& st, double dtYears)
     {
       const double seaMinDot = std::cos(std::min(2.2, fac.maritimeRangeRad));
       const Math::Vec srcVec = st.grid->Center(src.cell);
-      for (int c = 0; c < n; ++c)
+      for (int c : st.coastalCells)
       {
-        if (st.ownerFaction[c] >= 0 || st.surface->cells[c].waterDepthMeters > 0.0)
+        if (st.ownerFaction[c] >= 0)
           continue;
-        if (!st.agentExplored.empty() && !st.agentExplored[src.factionId][c])
+        if (!st.agentExplored.empty() && st.agentExplored[src.factionId][c] < static_cast<std::uint8_t>(ExplorationTier::Surveyed))
           continue;
         if (srcVec.dot(st.grid->Center(c)) < seaMinDot)
-          continue;
-        const bool isCoast = std::any_of(st.grid->Neighbors(c).begin(), st.grid->Neighbors(c).end(), [&](int nb2) { return st.surface->cells[nb2].waterDepthMeters > 0.0; });
-        if (!isCoast)
           continue;
         const double util = st.habitability[c] * fac.traits.maritimeAffinity;
         if (util > bestScore)
@@ -1175,7 +1311,7 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
       const std::string initEraId = activeCat.techProgression.initialState.empty() ? std::string("Neolithic") : activeCat.techProgression.initialState;
       const TechEra initEra = activeCat.techProgression.initialState.empty() ? TechEra::Neolithic : ParseTechEraKey(initEraId);
 
-      st.factions.push_back({ fId, fName, arch, initEra, c, 250.0, 2000.0, 1.0, archId, initEraId, PolityScale::Tribe, "Tribe", traits, 0.26, 0.0, 1, {} });
+      st.factions.push_back({ fId, fName, arch, initEra, c, 250.0, 2000.0, 1.0, archId, initEraId, PolityScale::Tribe, "Tribe", traits, 0.26, 0.0, 1, 1, 0, 0, {} });
       st.ownerFaction[c] = fId;
       st.settlements.push_back({ fId, c, fId, 2, fName + " Capital", arch, 2000.0, 250.0, coastal, archId });
       st.events.push_back({ 0.0, fId, c, CivEventType::Founding, st.factions.back().name + " established" });
@@ -1200,6 +1336,9 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
                             0.26,
                             0.0,
                             1,
+                            1,
+                            0,
+                            0,
                             {} });
     st.ownerFaction[c] = 0;
     st.settlements.push_back({ 0, c, 0, 2, "Refuge Capital", CivArchetype::HighlandTerraced, 1500.0, 250.0, false, "highland_terraced" });
@@ -1208,8 +1347,21 @@ CivState RunCivilizationEra(const Math::SurfaceGrid& grid,
   const int F = static_cast<int>(st.factions.size());
   st.diplomacy.assign(F, std::vector<DiplomacyRelation>(F, DiplomacyRelation::Unmet));
   st.agentExplored.assign(F, std::vector<std::uint8_t>(n, 0));
+  st.maxExplorationTier.assign(n, 0);
+  st.coastalCells.clear();
+  for (int i = 0; i < n; ++i)
+  {
+    if (surface.cells[i].waterDepthMeters > 0.0)
+      continue;
+    const bool isCoast = std::any_of(grid.Neighbors(i).begin(), grid.Neighbors(i).end(), [&](int nb) { return surface.cells[nb].waterDepthMeters > 0.0; });
+    if (isCoast)
+      st.coastalCells.push_back(i);
+  }
   for (int f = 0; f < F; ++f)
-    st.agentExplored[f][st.factions[f].capitalCell] = 1;
+  {
+    st.agentExplored[f][st.factions[f].capitalCell] = static_cast<std::uint8_t>(ExplorationTier::Detailed);
+    st.maxExplorationTier[st.factions[f].capitalCell] = static_cast<std::uint8_t>(ExplorationTier::Detailed);
+  }
 
   for (int k = 0; k < steps; ++k)
   {

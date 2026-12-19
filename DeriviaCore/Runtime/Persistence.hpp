@@ -1,13 +1,19 @@
 #pragma once
 #include "DeriviaCore/Geoscience/Chunks.hpp"
+#include "DeriviaCore/Geoscience/Civilization.hpp"
+#include "DeriviaCore/Geoscience/Specimen.hpp"
+#include "DeriviaCore/Geoscience/SubsurfaceMesh.hpp"
+#include "DeriviaCore/Geoscience/Terrain.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <list>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace Derivia::Runtime
 {
+class DataRegistry;
 /// Content-addressable key identifying one cached local terrain/strata chunk.
 struct ChunkKey
 {
@@ -120,11 +126,74 @@ public:
 
   ChunkStore& Deltas() { return deltas_; }
   const ChunkStore& Deltas() const { return deltas_; }
+  const std::filesystem::path& Directory() const { return directory_; }
   WorldDatabaseSummary Summary() const;
 
 private:
   std::filesystem::path directory_;
   std::vector<ChunkIndexEntry> entries_;
   ChunkStore deltas_;
+};
+
+/// In-memory streamed regional chunk bundle with seamless terrain, caves and deferred gameplay content.
+struct StreamedChunk
+{
+  Geo::LocalChunk chunk;
+  Geo::LowPolyTerrain terrain;
+  Geo::SubsurfaceVolume subsurface;
+  std::uint64_t revision = 1;
+  bool dirty = false;
+  std::vector<Geo::Specimen> specimens;
+  std::vector<std::string> spawnedArtifacts;
+};
+
+/// LRU-bounded streaming cache backed by WorldDatabase with incremental delta rebuild and deferred instantiation.
+class StreamingChunkManager
+{
+public:
+  StreamingChunkManager(WorldDatabase& db,
+                        const Geo::ChunkIndex& index,
+                        const Math::SurfaceGrid& grid,
+                        const Geo::PlanetarySurface& surface,
+                        std::uint64_t epochId,
+                        size_t maxCachedChunks = 32);
+
+  /// Stream all cells inside a spherical cone, evicting LRU entries (flushing dirty chunks) beyond capacity.
+  std::vector<int> StreamRegion(Math::Vec centerUnit, double angularRadiusRad, int resolution = 4);
+
+  /// Load one chunk from disk or generate seamlessly on demand and promote it in the LRU cache.
+  const StreamedChunk& LoadOrGet(int cellId, int resolution = 4);
+
+  /// Return pointer to a currently cached chunk without promoting or loading, or nullptr if absent.
+  StreamedChunk* GetCached(int cellId);
+
+  /// Record a player/runtime delta, incrementally update cached geometry in-place, and bump revision.
+  void ApplyDeltaAndRebuild(DeltaRecord record);
+
+  /// Deterministically bind concrete Specimen items and artifact IDs, skipping collected artifact deltas.
+  void InstantiateChunkContent(int cellId, const Geo::ArtifactFieldCell& artifactCell, const Geo::Catalog& catalog, const DataRegistry& registry, std::uint64_t seed);
+
+  /// Flush all dirty cached chunks and the delta log back to WorldDatabase.
+  void Flush();
+
+  size_t CachedCount() const { return cache_.size(); }
+  size_t EvictionCount() const { return evictions_; }
+
+private:
+  void ApplyDeltaToChunk(StreamedChunk& sc, const DeltaRecord& rec);
+  void EvictIfNeeded();
+  void TouchLRU(int cellId);
+
+  WorldDatabase& db_;
+  const Geo::ChunkIndex& index_;
+  const Math::SurfaceGrid& grid_;
+  const Geo::PlanetarySurface& surface_;
+  std::uint64_t epochId_ = 0;
+  size_t maxCachedChunks_ = 32;
+  size_t evictions_ = 0;
+
+  std::list<int> lruOrder_;
+  std::unordered_map<int, std::list<int>::iterator> lruPos_;
+  std::unordered_map<int, StreamedChunk> cache_;
 };
 } // namespace Derivia::Runtime

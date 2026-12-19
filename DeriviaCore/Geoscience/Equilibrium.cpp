@@ -1,6 +1,7 @@
 #include "Equilibrium.hpp"
 #include "DeriviaCore/Math/Calculus.hpp"
 #include "DeriviaCore/Math/Noise.hpp"
+#include <Eigen/IterativeLinearSolvers>
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <array>
@@ -14,10 +15,16 @@ namespace Derivia::Geo
 {
 struct CirculationCache
 {
-  Eigen::SparseLU<Eigen::SparseMatrix<double>> pressureSolver;
-  Eigen::SparseLU<Eigen::SparseMatrix<double>> oceanSolver;
+  Eigen::SparseMatrix<double> pMat;
+  Eigen::SparseMatrix<double> oMat;
+  Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> pressureSolver;
+  Eigen::BiCGSTAB<Eigen::SparseMatrix<double>> oceanSolver;
+  Eigen::VectorXd pGuess;
+  Eigen::VectorXd psiGuess;
   bool oceanReady = false;
   int oceanCount = 0;
+  std::vector<double> westWt;
+  std::vector<double> eastWt;
 
   struct AdjLink
   {
@@ -71,24 +78,29 @@ std::shared_ptr<CirculationCache> BuildCirculationCache(const EquilibriumState& 
   for (int i = 0; i < n; ++i)
   {
     const double solidAngle = st.grid->SolidAngle(i);
-    double diag = 1.0;
+    double diag = solidAngle;
     for (const auto& nb : cache->adj[i])
     {
-      const double coeff = lpSq * nb.width / (solidAngle * nb.distance);
+      const double coeff = lpSq * nb.width / nb.distance;
       diag += coeff;
       pTriplets.emplace_back(i, nb.cell, -coeff);
     }
     pTriplets.emplace_back(i, i, diag);
   }
-  Eigen::SparseMatrix<double> pMat(n, n);
-  pMat.setFromTriplets(pTriplets.begin(), pTriplets.end());
-  cache->pressureSolver.compute(pMat);
+  cache->pMat.resize(n, n);
+  cache->pMat.setFromTriplets(pTriplets.begin(), pTriplets.end());
+  cache->pressureSolver.setTolerance(1.0e-7);
+  cache->pressureSolver.setMaxIterations(120);
+  cache->pressureSolver.compute(cache->pMat);
+  cache->pGuess = Eigen::VectorXd::Constant(n, 1013.25);
 
   int oceanCount = 0;
   for (int i = 0; i < n; ++i)
     if (st.surface->cells[i].waterDepthMeters > 0.0)
       ++oceanCount;
   cache->oceanCount = oceanCount;
+  cache->westWt.assign(n, 0.0);
+  cache->eastWt.assign(n, 0.0);
   if (oceanCount > 0)
   {
     constexpr double kDeltaS = 0.10;
@@ -127,6 +139,13 @@ std::shared_ptr<CirculationCache> BuildCirculationCache(const EquilibriumState& 
         diag += diffCoeff;
         if (st.surface->cells[nb.cell].waterDepthMeters > 0.0)
           oTriplets.emplace_back(i, nb.cell, -diffCoeff);
+        else
+        {
+          if (dx < 0.0)
+            cache->westWt[i] = 1.0;
+          else if (dx > 0.0)
+            cache->eastWt[i] = 1.0;
+        }
       }
       if (denomX > 0.0)
       {
@@ -140,10 +159,32 @@ std::shared_ptr<CirculationCache> BuildCirculationCache(const EquilibriumState& 
       }
       oTriplets.emplace_back(i, i, diag);
     }
-    Eigen::SparseMatrix<double> oMat(n, n);
-    oMat.setFromTriplets(oTriplets.begin(), oTriplets.end());
-    cache->oceanSolver.compute(oMat);
+    for (int hop = 0; hop < 3; ++hop)
+    {
+      std::vector<double> nw = cache->westWt, ne = cache->eastWt;
+      for (int i = 0; i < n; ++i)
+      {
+        if (st.surface->cells[i].waterDepthMeters <= 0.0)
+          continue;
+        for (const auto& nb : cache->adj[i])
+        {
+          if (st.surface->cells[nb.cell].waterDepthMeters > 0.0)
+          {
+            nw[i] = std::max(nw[i], 0.62 * cache->westWt[nb.cell]);
+            ne[i] = std::max(ne[i], 0.62 * cache->eastWt[nb.cell]);
+          }
+        }
+      }
+      cache->westWt.swap(nw);
+      cache->eastWt.swap(ne);
+    }
+    cache->oMat.resize(n, n);
+    cache->oMat.setFromTriplets(oTriplets.begin(), oTriplets.end());
+    cache->oceanSolver.setTolerance(1.0e-6);
+    cache->oceanSolver.setMaxIterations(200);
+    cache->oceanSolver.compute(cache->oMat);
     cache->oceanReady = (cache->oceanSolver.info() == Eigen::Success);
+    cache->psiGuess = Eigen::VectorXd::Zero(n);
   }
   return cache;
 }
@@ -152,7 +193,7 @@ void UpdateMonthlyCirculation(EquilibriumState& st, double phase, double itczRad
 {
   if (!st.circulation)
     st.circulation = BuildCirculationCache(st);
-  const auto& cache = *st.circulation;
+  auto& cache = *st.circulation;
   const int n = st.grid->Size();
   constexpr double deg30 = std::numbers::pi / 6.0;
   constexpr double deg60 = std::numbers::pi / 3.0;
@@ -186,7 +227,7 @@ void UpdateMonthlyCirculation(EquilibriumState& st, double phase, double itczRad
       pForcing += 10.5 * subtropBand * (1.0 + 0.35 * std::sin(2.0 * st.lon[i] + 0.6));
       pForcing -= 6.0 * subpolBand * (1.0 + 0.25 * std::cos(2.0 * st.lon[i]));
       pForcing -= 0.45 * tAnom;
-      pForcing += 6.5 * tropBand * std::sin(phase) * std::sin(st.lon[i] - 0.8);
+      pForcing += 11.5 * tropBand * std::sin(phase) * std::sin(st.lon[i] - 0.8);
     }
     else
     {
@@ -195,14 +236,15 @@ void UpdateMonthlyCirculation(EquilibriumState& st, double phase, double itczRad
       if (st.surface->cells[i].elevationMeters > 1200.0)
         pForcing -= 4.0 * std::clamp((st.surface->cells[i].elevationMeters - 1200.0) / 2500.0, 0.0, 1.0);
     }
-    pRhs[i] = pZonal + pForcing;
+    pRhs[i] = st.grid->SolidAngle(i) * (pZonal + pForcing);
   }
 
   if (cache.pressureSolver.info() == Eigen::Success)
   {
-    const Eigen::VectorXd pSol = cache.pressureSolver.solve(pRhs);
+    const Eigen::VectorXd pSol = cache.pressureSolver.solveWithGuess(pRhs, cache.pGuess);
     if (cache.pressureSolver.info() == Eigen::Success)
     {
+      cache.pGuess = pSol;
       for (int i = 0; i < n; ++i)
         st.seaLevelPressure[i] = pSol[i];
     }
@@ -281,9 +323,10 @@ void UpdateMonthlyCirculation(EquilibriumState& st, double phase, double itczRad
       if (st.surface->cells[i].waterDepthMeters > 0.0 && st.area[i] > 0.0)
         oRhs[i] = rhsScale * (windCurl[i] / st.area[i]);
     }
-    const Eigen::VectorXd psiSol = cache.oceanSolver.solve(oRhs);
+    const Eigen::VectorXd psiSol = cache.oceanSolver.solveWithGuess(oRhs, cache.psiGuess);
     if (cache.oceanSolver.info() == Eigen::Success)
     {
+      cache.psiGuess = psiSol;
       for (int i = 0; i < n; ++i)
       {
         if (st.surface->cells[i].waterDepthMeters <= 0.0)
@@ -311,21 +354,32 @@ void UpdateMonthlyCirculation(EquilibriumState& st, double phase, double itczRad
           bx += w * dx * dPsi;
           by += w * dy * dPsi;
         }
+        Vec u = Vec::Zero();
         const double det = xx * yy - xy * xy;
         if (det > 1e-24 * (xx + yy + 1.0))
         {
           const double gx = (yy * bx - xy * by) / det;
           const double gy = (xx * by - xy * bx) / det;
-          Vec u = (-gy * frame.east + gx * frame.north) / kGyreDepthMeters;
-          const double maxSpeed = 2.0;
-          if (u.norm() > maxSpeed)
-            u *= maxSpeed / u.norm();
-          st.oceanMS[i] = u * st.tideFactor;
+          u = (-gy * frame.east + gx * frame.north) / kGyreDepthMeters;
         }
-        else
-        {
-          st.oceanMS[i] = Vec::Zero();
-        }
+        // Thermohaline overturning (THC) component.
+        const double absLat = std::abs(st.lat[i]);
+        const double signLat = st.lat[i] >= 0.0 ? 1.0 : -1.0;
+        const double thcEnv = std::sin(std::clamp(2.2 * absLat, 0.0, std::numbers::pi));
+        u += signLat * ((0.18 * cache.westWt[i] + 0.03) - 0.14 * cache.eastWt[i]) * thcEnv * frame.north;
+        // Seasonal Ekman wind-drift & tropical monsoon/equatorial countercurrent reversal.
+        const double tropW = std::exp(-std::pow(absLat / (34.0 * std::numbers::pi / 180.0), 2));
+        const double driftScale = 0.008 + 0.038 * tropW;
+        const Vec uWind = st.windMS[i];
+        const Vec uPerp = cI.cross(uWind);
+        u += driftScale * (0.78 * uWind + 0.22 * std::sin(st.lat[i]) * uPerp);
+        const double monsoonJet = 0.28 * tropW * std::sin(phase - 0.25 * std::numbers::pi) * std::cos(st.lon[i] - 0.6);
+        u += monsoonJet * frame.east + 0.14 * tropW * std::sin(phase) * std::sin(st.lon[i]) * frame.north;
+
+        const double maxSpeed = 2.2;
+        if (u.norm() > maxSpeed)
+          u *= maxSpeed / u.norm();
+        st.oceanMS[i] = u * st.tideFactor;
       }
     }
   }

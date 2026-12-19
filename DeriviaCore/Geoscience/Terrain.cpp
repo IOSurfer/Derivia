@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <numbers>
 #include <sstream>
 #include <stdexcept>
 
@@ -559,5 +560,139 @@ std::string ExportPlanetaryLowPolyOBJ(const PlanetaryLowPolyMesh& mesh)
   emitGroup("land", false);
   emitGroup("ocean", true);
   return out.str();
+}
+
+namespace
+{
+struct SeamlessSample
+{
+  double elevationMeters = 0.0;
+  double tempC = 15.0;
+  double precipMYr = 1.0;
+  double dischargeM3S = 0.0;
+  double iceMeters = 0.0;
+};
+
+SeamlessSample SampleSeamlessFields(const Math::SurfaceGrid& grid, const PlanetarySurface& surface, Math::Vec dirUnit, double lithologyReliefMeters, std::uint64_t seed)
+{
+  const Math::Vec u = dirUnit.normalized();
+  const int home = grid.Locate(u);
+  const double meanSpacing = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(std::max(1, grid.Size())));
+  const double supportRad = 1.12 * meanSpacing;
+
+  double wSum = 0.0;
+  SeamlessSample out{};
+  auto accumulate = [&](int cid)
+  {
+    const double arc = std::acos(std::clamp(u.dot(grid.Center(cid)), -1.0, 1.0));
+    if (arc >= supportRad)
+      return;
+    const double t = 1.0 - arc / supportRad;
+    const double w = t * t * (3.0 - 2.0 * t);
+    const auto& cs = surface.cells[static_cast<size_t>(cid)];
+    wSum += w;
+    out.elevationMeters += w * cs.elevationMeters;
+    out.tempC += w * cs.temperatureC;
+    out.precipMYr += w * cs.precipitationMetersYr;
+    out.dischargeM3S += w * cs.dischargeM3S;
+    out.iceMeters += w * cs.iceThicknessMeters;
+  };
+  accumulate(home);
+  for (int nb : grid.Neighbors(home))
+    accumulate(nb);
+
+  if (wSum > 0.0)
+  {
+    out.elevationMeters /= wSum;
+    out.tempC /= wSum;
+    out.precipMYr /= wSum;
+    out.dischargeM3S /= wSum;
+    out.iceMeters /= wSum;
+  }
+  else
+  {
+    const auto& cs = surface.cells[static_cast<size_t>(home)];
+    out = { cs.elevationMeters, cs.temperatureC, cs.precipitationMetersYr, cs.dischargeM3S, cs.iceThicknessMeters };
+  }
+
+  const Math::FractalParameters noiseParams{ .octaves = 3, .frequency = 1.0, .lacunarity = 2.0, .gain = 0.5, .ridgePower = 2.0, .basis = Math::NoiseBasis::Simplex };
+  out.elevationMeters += Math::Fbm3D(u * 28.0, seed, noiseParams) * lithologyReliefMeters;
+  return out;
+}
+} // namespace
+
+double SampleSeamlessSurfaceElevation(const Math::SurfaceGrid& grid,
+                                      const PlanetarySurface& surface,
+                                      Math::Vec dirUnit,
+                                      double /*radiusMeters*/,
+                                      double lithologyReliefMeters,
+                                      std::uint64_t seed)
+{
+  return SampleSeamlessFields(grid, surface, dirUnit, lithologyReliefMeters, seed).elevationMeters;
+}
+
+LowPolyTerrain BuildSeamlessLowPolyTerrain(const Math::SurfaceGrid& grid,
+                                           const ChunkIndex& chunks,
+                                           const PlanetarySurface& surface,
+                                           int cell,
+                                           const LowPolyParameters& params,
+                                           const Catalog* catalog,
+                                           std::span<const Event> events,
+                                           const BiomeCatalog* biomeCatalog)
+{
+  params.Validate();
+  const auto chunk = chunks.Subdivide(cell, 4);
+  LowPolyTerrain terrain = BuildLowPolyTerrain(chunk, params, catalog, events, biomeCatalog);
+
+  const Math::Vec cCenter = grid.Center(cell);
+  const Math::TangentFrame frame = Math::LocalFrame(cCenter);
+  const double radius = chunks.RadiusMeters();
+  const BiomeCatalog defaultBio = DefaultBiomeCatalog();
+  const BiomeCatalog& activeBiomes = biomeCatalog ? *biomeCatalog : defaultBio;
+
+  terrain.minElevationMeters = std::numeric_limits<double>::infinity();
+  terrain.maxElevationMeters = -std::numeric_limits<double>::infinity();
+  for (auto& v : terrain.vertices)
+  {
+    const Math::Vec dir = (cCenter + frame.east * (v.eastMeters / radius) + frame.north * (v.northMeters / radius)).normalized();
+    const auto s = SampleSeamlessFields(grid, surface, dir, params.lithologyReliefMeters, params.seed);
+    v.elevationMeters = s.elevationMeters;
+    terrain.minElevationMeters = std::min(terrain.minElevationMeters, v.elevationMeters);
+    terrain.maxElevationMeters = std::max(terrain.maxElevationMeters, v.elevationMeters);
+  }
+
+  double slopeSum = 0.0;
+  for (auto& tri : terrain.triangles)
+  {
+    const auto& p0 = terrain.vertices[tri.v0];
+    const auto& p1 = terrain.vertices[tri.v1];
+    const auto& p2 = terrain.vertices[tri.v2];
+    const Math::Vec a(p0.eastMeters, p0.northMeters, p0.elevationMeters);
+    const Math::Vec b(p1.eastMeters, p1.northMeters, p1.elevationMeters);
+    const Math::Vec c(p2.eastMeters, p2.northMeters, p2.elevationMeters);
+    Math::Vec n = (b - a).cross(c - a);
+    const double nLen = n.norm();
+    tri.normal = nLen > 0.0 ? (n / nLen) : Math::Vec(0.0, 0.0, 1.0);
+    if (tri.normal.z() < 0.0)
+      tri.normal = -tri.normal;
+    tri.slopeRadians = std::acos(std::clamp(tri.normal.z(), 0.0, 1.0));
+    slopeSum += tri.slopeRadians;
+
+    const double centE = (p0.eastMeters + p1.eastMeters + p2.eastMeters) / 3.0;
+    const double centN = (p0.northMeters + p1.northMeters + p2.northMeters) / 3.0;
+    const Math::Vec centDir = (cCenter + frame.east * (centE / radius) + frame.north * (centN / radius)).normalized();
+    const auto sf = SampleSeamlessFields(grid, surface, centDir, params.lithologyReliefMeters, params.seed);
+    const double centElev = (p0.elevationMeters + p1.elevationMeters + p2.elevationMeters) / 3.0;
+    tri.isWater = centElev < params.waterLevelMeters;
+    tri.isIce = !tri.isWater && sf.iceMeters > 5.0;
+    tri.riverDischargeM3S = std::max(tri.riverDischargeM3S, sf.dischargeM3S);
+    if (const BiomeRule* br = activeBiomes.Classify(sf.tempC, sf.precipMYr, centElev))
+    {
+      tri.biome = br->legacyClass;
+      tri.biomeId = br->id;
+    }
+  }
+  terrain.meanSlopeRadians = terrain.triangles.empty() ? 0.0 : slopeSum / static_cast<double>(terrain.triangles.size());
+  return terrain;
 }
 } // namespace Derivia::Geo

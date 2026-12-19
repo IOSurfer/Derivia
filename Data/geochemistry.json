@@ -1,7 +1,7 @@
 {
   "erosion_m_myr": 55,
   "processes": {
-    "diffusion_km2_myr": 8,
+    "diffusion_km2_myr": 0,
     "stream_power_per_myr": 0.05,
     "gap_reach": 1.25,
     "mantle_km": 35,

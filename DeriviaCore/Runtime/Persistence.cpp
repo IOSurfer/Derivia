@@ -1,12 +1,18 @@
 #include "Persistence.hpp"
+#include "Registry.hpp"
+#include "DeriviaCore/Geoscience/Hydrogeology.hpp"
+#include "DeriviaCore/Math/Noise.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <numbers>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_set>
 
 namespace Derivia::Runtime
 {
@@ -562,5 +568,217 @@ WorldDatabaseSummary WorldDatabase::Summary() const
     sum.resolution = std::max(sum.resolution, e.key.resolution);
   }
   return sum;
+}
+
+StreamingChunkManager::StreamingChunkManager(WorldDatabase& db,
+                                             const Geo::ChunkIndex& index,
+                                             const Math::SurfaceGrid& grid,
+                                             const Geo::PlanetarySurface& surface,
+                                             std::uint64_t epochId,
+                                             size_t maxCachedChunks)
+  : db_(db)
+  , index_(index)
+  , grid_(grid)
+  , surface_(surface)
+  , epochId_(epochId)
+  , maxCachedChunks_(std::max<size_t>(1, maxCachedChunks))
+{
+}
+
+void StreamingChunkManager::TouchLRU(int cellId)
+{
+  auto it = lruPos_.find(cellId);
+  if (it != lruPos_.end())
+  {
+    lruOrder_.erase(it->second);
+  }
+  lruOrder_.push_front(cellId);
+  lruPos_[cellId] = lruOrder_.begin();
+}
+
+void StreamingChunkManager::EvictIfNeeded()
+{
+  while (cache_.size() > maxCachedChunks_ && !lruOrder_.empty())
+  {
+    const int victim = lruOrder_.back();
+    lruOrder_.pop_back();
+    lruPos_.erase(victim);
+    auto cit = cache_.find(victim);
+    if (cit != cache_.end())
+    {
+      if (cit->second.dirty)
+      {
+        const auto& sc = cit->second;
+        const auto& cs = surface_.cells[static_cast<size_t>(victim)];
+        db_.PutChunk(sc.chunk, epochId_, cs.elevationMeters, std::string{}, -1);
+      }
+      cache_.erase(cit);
+      ++evictions_;
+    }
+  }
+}
+
+void StreamingChunkManager::ApplyDeltaToChunk(StreamedChunk& sc, const DeltaRecord& rec)
+{
+  if (rec.type == DeltaType::Excavation || rec.type == DeltaType::DrillHole)
+  {
+    const double radiusM = rec.type == DeltaType::Excavation ? std::max(800.0, rec.depthMeters * 8.0) : 250.0;
+    const double maxDrop = std::max(1.0, rec.depthMeters);
+    double minE = 1.0e18, maxE = -1.0e18;
+    for (auto& v : sc.terrain.vertices)
+    {
+      const double d = std::hypot(v.eastMeters - rec.eastMeters, v.northMeters - rec.northMeters);
+      if (d < radiusM)
+      {
+        const double falloff = 1.0 - d / radiusM;
+        v.elevationMeters -= maxDrop * falloff * falloff;
+      }
+      minE = std::min(minE, v.elevationMeters);
+      maxE = std::max(maxE, v.elevationMeters);
+    }
+    if (!sc.terrain.vertices.empty())
+    {
+      sc.terrain.minElevationMeters = minE;
+      sc.terrain.maxElevationMeters = maxE;
+    }
+    if (rec.type == DeltaType::Excavation && sc.subsurface.oreBodyCount > 0)
+      --sc.subsurface.oreBodyCount;
+  }
+  else if (rec.type == DeltaType::ArtifactCollected && !rec.payload.empty())
+  {
+    auto& arts = sc.spawnedArtifacts;
+    arts.erase(std::remove(arts.begin(), arts.end(), rec.payload), arts.end());
+  }
+}
+
+StreamedChunk* StreamingChunkManager::GetCached(int cellId)
+{
+  auto it = cache_.find(cellId);
+  return it != cache_.end() ? &it->second : nullptr;
+}
+
+const StreamedChunk& StreamingChunkManager::LoadOrGet(int cellId, int resolution)
+{
+  if (cellId < 0 || cellId >= grid_.Size())
+    throw std::out_of_range("cellId out of range in StreamingChunkManager::LoadOrGet");
+  auto existing = cache_.find(cellId);
+  if (existing != cache_.end())
+  {
+    TouchLRU(cellId);
+    return existing->second;
+  }
+
+  StreamedChunk sc{};
+  const ChunkKey key{ epochId_, cellId, resolution };
+  if (ChunkStore::HasChunk(key, db_.Directory()))
+    sc.chunk = db_.GetChunk(key);
+  else
+    sc.chunk = index_.Subdivide(cellId, resolution);
+
+  auto lp = Geo::MakeLowPolyParameters(grid_, surface_, cellId, index_.RadiusMeters(), epochId_ ^ static_cast<std::uint64_t>(cellId));
+  lp.resolution = 10;
+  sc.terrain = Geo::BuildSeamlessLowPolyTerrain(grid_, index_, surface_, cellId, lp);
+
+  Geo::HydrogeologyParameters aqParams{};
+  aqParams.steps = 8;
+  aqParams.rechargeMetersYr = std::max(0.1, surface_.cells[static_cast<size_t>(cellId)].precipitationMetersYr);
+  aqParams.seed = static_cast<std::uint32_t>((epochId_ ^ static_cast<std::uint64_t>(cellId)) & 0xffffffffu);
+  const auto aquifer = Geo::EvolveAquifer(sc.chunk, aqParams);
+  sc.subsurface = Geo::BuildSeamlessSubsurfaceMesh(grid_, index_, surface_, cellId, aquifer);
+
+  for (const auto& rec : db_.Deltas().DeltasForCell(cellId))
+  {
+    ApplyDeltaToChunk(sc, rec);
+    ++sc.revision;
+  }
+
+  TouchLRU(cellId);
+  auto [ins, ok] = cache_.emplace(cellId, std::move(sc));
+  EvictIfNeeded();
+  return ins->second;
+}
+
+std::vector<int> StreamingChunkManager::StreamRegion(Math::Vec centerUnit, double angularRadiusRad, int resolution)
+{
+  const Math::Vec center = centerUnit.normalized();
+  const double minDot = std::cos(std::clamp(angularRadiusRad, 0.0, std::numbers::pi));
+  std::vector<int> cells;
+  for (int i = 0; i < grid_.Size(); ++i)
+  {
+    if (grid_.Center(i).dot(center) >= minDot)
+      cells.push_back(i);
+  }
+  for (int c : cells)
+    (void)LoadOrGet(c, resolution);
+  return cells;
+}
+
+void StreamingChunkManager::ApplyDeltaAndRebuild(DeltaRecord record)
+{
+  db_.Deltas().AppendDelta(record);
+  auto it = cache_.find(record.cellId);
+  if (it != cache_.end())
+  {
+    ApplyDeltaToChunk(it->second, record);
+    ++it->second.revision;
+    it->second.dirty = true;
+    TouchLRU(record.cellId);
+  }
+}
+
+void StreamingChunkManager::InstantiateChunkContent(int cellId,
+                                                    const Geo::ArtifactFieldCell& artifactCell,
+                                                    const Geo::Catalog& catalog,
+                                                    const DataRegistry& registry,
+                                                    std::uint64_t seed)
+{
+  StreamedChunk& sc = const_cast<StreamedChunk&>(LoadOrGet(cellId, 4));
+  sc.specimens.clear();
+  sc.spawnedArtifacts.clear();
+
+  const Geo::ThermalProfile thermal{};
+  std::uint64_t specId = static_cast<std::uint64_t>(cellId) * 1000ull + 1ull;
+  for (size_t q = 0; q < sc.chunk.subcells.size() && sc.specimens.size() < 4; ++q)
+  {
+    const auto& sub = sc.chunk.subcells[q];
+    if (sub.strata.empty() || sub.thicknessMeters <= 1.0)
+      continue;
+    const auto core = Geo::SampleCore(sub, std::min(500.0, 0.5 * sub.thicknessMeters), catalog, {}, thermal, &registry.petrology);
+    if (!core.intervals.empty())
+    {
+      sc.specimens.push_back(Geo::ExtractSpecimen(core.intervals.front(), cellId, sub.eastMeters, sub.northMeters, 2.5, catalog, {}, specId++));
+    }
+  }
+
+  std::unordered_set<std::string> collected;
+  for (const auto& rec : db_.Deltas().DeltasForCell(cellId))
+  {
+    if (rec.type == DeltaType::ArtifactCollected && !rec.payload.empty())
+      collected.insert(rec.payload);
+  }
+
+  const double score = artifactCell.density * std::max(0.1, artifactCell.preservationScore);
+  const int count = std::clamp(static_cast<int>(std::floor(score * 6.0)), 0, 5);
+  for (int k = 0; k < count; ++k)
+  {
+    const auto h = Math::Hash3D(cellId, k, artifactCell.dominantEra, seed);
+    const std::string artId = "artifact_" + std::to_string(cellId) + "_" + std::to_string(k) + "_" + std::to_string(h & 0xffffu);
+    if (!collected.contains(artId))
+      sc.spawnedArtifacts.push_back(artId);
+  }
+}
+
+void StreamingChunkManager::Flush()
+{
+  for (auto& [cellId, sc] : cache_)
+  {
+    if (sc.dirty)
+    {
+      const auto& cs = surface_.cells[static_cast<size_t>(cellId)];
+      db_.PutChunk(sc.chunk, epochId_, cs.elevationMeters, std::string{}, -1);
+      sc.dirty = false;
+    }
+  }
+  db_.Save();
 }
 } // namespace Derivia::Runtime

@@ -89,8 +89,21 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
   {
     CHECK(static_cast<int>(fac.era) <= static_cast<int>(Geo::TechEra::EarlyModern1930s));
     CHECK(fac.exploredCount > 0);
+    CHECK(fac.detailedCount > 0);
+    CHECK(fac.detailedCount + fac.surveyedCount + fac.rumoredCount == fac.exploredCount);
     CHECK_FALSE(fac.scaleId.empty());
   }
+  CHECK(civ.maxExplorationTier.size() == static_cast<size_t>(s.Grid().Size()));
+  int highTierCells = 0, lowTierCells = 0;
+  for (const auto tier : civ.maxExplorationTier)
+  {
+    if (tier >= static_cast<std::uint8_t>(Geo::ExplorationTier::Surveyed))
+      ++highTierCells;
+    if (tier <= static_cast<std::uint8_t>(Geo::ExplorationTier::Rumored))
+      ++lowTierCells;
+  }
+  CHECK(highTierCells > 0);
+  CHECK(lowTierCells > 0);
   CHECK(civ.agentExplored.size() == civ.factions.size());
   CHECK(civ.wildnessIndex.size() == static_cast<size_t>(s.Grid().Size()));
   CHECK(civ.civilizationIndex.size() == static_cast<size_t>(s.Grid().Size()));
@@ -171,4 +184,30 @@ TEST_CASE("Non-geological biosphere, dynamic civilization and 10-year equilibriu
   REQUIRE(landCount > 0);
   REQUIRE(oceanCount > 0);
   CHECK(landRange / landCount > oceanRange / oceanCount);
+
+  double maxOceanAngleDeg = 0.0;
+  for (int i = 0; i < s.Grid().Size(); ++i)
+  {
+    if (surface.cells[i].waterDepthMeters <= 0.0)
+      continue;
+    const double e0 = eq.finalYear[0].oceanEastMS[i], n0 = eq.finalYear[0].oceanNorthMS[i];
+    const double e6 = eq.finalYear[6].oceanEastMS[i], n6 = eq.finalYear[6].oceanNorthMS[i];
+    const double m0 = std::hypot(e0, n0), m6 = std::hypot(e6, n6);
+    if (m0 > 0.02 && m6 > 0.02)
+    {
+      const double cosA = std::clamp((e0 * e6 + n0 * n6) / (m0 * m6), -1.0, 1.0);
+      maxOceanAngleDeg = std::max(maxOceanAngleDeg, std::acos(cosA) * 180.0 / 3.14159265358979323846);
+    }
+  }
+  CHECK(maxOceanAngleDeg > 45.0);
+
+  // Climate-coupled erosion option inside Runtime::Session preserves exact global element mass.
+  Runtime::Session coupled(scenario, {}, Runtime::SessionOptions{ .climateCoupledErosion = true, .climateRefreshInterval = 2 });
+  const auto initElems = coupled.Read().Elements(coupled.Catalog());
+  for (int k = 0; k < 4; ++k)
+    coupled.Tick();
+  const auto finalElems = coupled.Read().Elements(coupled.Catalog());
+  REQUIRE(finalElems.size() == initElems.size());
+  for (Eigen::Index j = 0; j < initElems.size(); ++j)
+    CHECK(std::abs(finalElems[j] - initElems[j]) <= 1.0e-10 * std::max(1.0, initElems[j]));
 }

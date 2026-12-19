@@ -1,5 +1,6 @@
 #include "Surface.hpp"
 #include "DeriviaCore/Math/Calculus.hpp"
+#include <Eigen/IterativeLinearSolvers>
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <array>
@@ -331,9 +332,12 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     lon[i] = std::atan2(c.y(), c.x());
   }
 
+  std::vector<double> pPrev(n, 1013.25);
+  std::vector<double> psiPrev(n, 0.0);
   auto updatePressureAndWind = [&]()
   {
-    // Solve screened Poisson equation (I - L_p^2 nabla^2) p_SL = p_target blending zonal bands with Rodwell-Hoskins land-sea forcing.
+    // Solve symmetric finite-volume screened Poisson (A - L_p^2 div grad) p_SL = A * p_target
+    // blending zonal bands with Rodwell-Hoskins land-sea forcing.
     constexpr double deg30 = std::numbers::pi / 6.0;
     constexpr double deg60 = std::numbers::pi / 3.0;
     constexpr double lpSq = 0.24 * 0.24;
@@ -360,13 +364,13 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         if (elevRelSL[i] > 1200.0)
           pForcing -= 4.5 * std::clamp((elevRelSL[i] - 1200.0) / 2500.0, 0.0, 1.0);
       }
-      pRhs[i] = pZonal + pForcing;
-
       const double solidAngle = grid.SolidAngle(i);
-      double diag = 1.0;
+      pRhs[i] = solidAngle * (pZonal + pForcing);
+
+      double diag = solidAngle;
       for (const auto& nb : adj[i])
       {
-        const double coeff = lpSq * nb.width / (solidAngle * nb.distance);
+        const double coeff = lpSq * nb.width / nb.distance;
         diag += coeff;
         pTriplets.emplace_back(i, nb.cell, -coeff);
       }
@@ -375,15 +379,18 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
 
     Eigen::SparseMatrix<double> pMat(n, n);
     pMat.setFromTriplets(pTriplets.begin(), pTriplets.end());
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> pSolver;
+    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> pSolver;
+    pSolver.setTolerance(1.0e-7);
+    pSolver.setMaxIterations(120);
     pSolver.compute(pMat);
     if (pSolver.info() == Eigen::Success)
     {
-      const Eigen::VectorXd pSol = pSolver.solve(pRhs);
+      Eigen::VectorXd pGuess = Eigen::Map<const Eigen::VectorXd>(pPrev.data(), n);
+      const Eigen::VectorXd pSol = pSolver.solveWithGuess(pRhs, pGuess);
       if (pSolver.info() == Eigen::Success)
       {
         for (int i = 0; i < n; ++i)
-          seaLevelPressureHPa[i] = pSol[i];
+          seaLevelPressureHPa[i] = pPrev[i] = pSol[i];
       }
     }
 
@@ -545,17 +552,62 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
 
     Eigen::SparseMatrix<double> mat(n, n);
     mat.setFromTriplets(triplets.begin(), triplets.end());
-    Eigen::SparseLU<Eigen::SparseMatrix<double>> solver;
+    Eigen::BiCGSTAB<Eigen::SparseMatrix<double>> solver;
+    solver.setTolerance(1.0e-6);
+    solver.setMaxIterations(200);
     solver.compute(mat);
     if (solver.info() != Eigen::Success)
       throw std::runtime_error("Stommel ocean streamfunction decomposition failed");
-    const Eigen::VectorXd sol = solver.solve(rhs);
+    Eigen::VectorXd psiGuess = Eigen::Map<const Eigen::VectorXd>(psiPrev.data(), n);
+    const Eigen::VectorXd sol = solver.solveWithGuess(rhs, psiGuess);
     if (solver.info() != Eigen::Success)
       throw std::runtime_error("Stommel ocean streamfunction solve failed");
 
     for (int i = 0; i < n; ++i)
       if (waterDepth[i] > 0.0)
-        oceanPsi[i] = sol[i];
+        oceanPsi[i] = psiPrev[i] = sol[i];
+
+    // Precompute western/eastern basin boundary proximity for thermohaline overturning (THC).
+    std::vector<double> westWt(n, 0.0), eastWt(n, 0.0);
+    if (params.oceanHeatTransport > 0.0)
+    {
+      for (int i = 0; i < n; ++i)
+      {
+        if (waterDepth[i] <= 0.0)
+          continue;
+        const Vec cI = grid.Center(i);
+        const Math::TangentFrame frame = Math::LocalFrame(cI);
+        for (const auto& nb : adj[i])
+        {
+          if (waterDepth[nb.cell] > 0.0)
+            continue;
+          const double eComp = (grid.Center(nb.cell) - cI).dot(frame.east);
+          if (eComp < 0.0)
+            westWt[i] = 1.0;
+          else if (eComp > 0.0)
+            eastWt[i] = 1.0;
+        }
+      }
+      for (int hop = 0; hop < 3; ++hop)
+      {
+        std::vector<double> nw = westWt, ne = eastWt;
+        for (int i = 0; i < n; ++i)
+        {
+          if (waterDepth[i] <= 0.0)
+            continue;
+          for (const auto& nb : adj[i])
+          {
+            if (waterDepth[nb.cell] > 0.0)
+            {
+              nw[i] = std::max(nw[i], 0.62 * westWt[nb.cell]);
+              ne[i] = std::max(ne[i], 0.62 * eastWt[nb.cell]);
+            }
+          }
+        }
+        westWt.swap(nw);
+        eastWt.swap(ne);
+      }
+    }
 
     for (int i = 0; i < n; ++i)
     {
@@ -580,17 +632,27 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         bx += w * dx * dPsiM3S;
         by += w * dy * dPsiM3S;
       }
+      Vec u = Vec::Zero();
       const double det = xx * yy - xy * xy;
       if (det > 1e-24 * (xx + yy + 1.0))
       {
         const double gx = (yy * bx - xy * by) / det;
         const double gy = (xx * by - xy * bx) / det;
-        Vec u = (-gy * frame.east + gx * frame.north) / kGyreDepthMeters;
-        const double spd = u.norm();
-        if (spd > 2.5)
-          u *= 2.5 / spd;
-        oceanCurrent[i] = u;
+        u = (-gy * frame.east + gx * frame.north) / kGyreDepthMeters;
       }
+      if (params.oceanHeatTransport > 0.0)
+      {
+        // Baroclinic meridional thermohaline overturning: warm poleward western flank, cool equatorward eastern return.
+        const double absLat = std::abs(lat[i]);
+        const double signLat = lat[i] >= 0.0 ? 1.0 : -1.0;
+        const double thcEnvelope = std::sin(std::clamp(2.2 * absLat, 0.0, std::numbers::pi));
+        const double vThc = signLat * ((0.18 * westWt[i] + 0.03) - 0.14 * eastWt[i]) * thcEnvelope;
+        u += vThc * frame.north;
+      }
+      const double spd = u.norm();
+      if (spd > 2.5)
+        u *= 2.5 / spd;
+      oceanCurrent[i] = u;
     }
   };
 

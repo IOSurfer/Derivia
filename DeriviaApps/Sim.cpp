@@ -9,6 +9,7 @@
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -162,7 +163,8 @@ int main(int argc, char** argv)
         log.log(r.level == Level::Debug ? spdlog::level::debug : spdlog::level::info,
                 "{}",
                 Json{ { "seed", seed }, { "level", r.level == Level::Debug ? "debug" : "info" }, { "event", r.code }, { "time_myr", r.timeMyr }, { "events", r.events } }.dump());
-      });
+      },
+      SessionOptions{ .climateCoupledErosion = exportEras });
     auto initial = run.Read().Elements(run.Catalog());
     for (int i = 0; i < steps; ++i)
       run.Tick();
@@ -207,32 +209,119 @@ int main(int argc, char** argv)
       ++index;
     }
 
-    if (exportEras || !storeDir.empty())
+    if (!skipRemap || exportEras || !storeDir.empty())
     {
       DataRegistry registry;
-      const fs::path dataDir(data);
-      const auto petText = LoadOptional(dataDir / "petrology.json");
-      const auto bioText = LoadOptional(dataDir / "biomes.json");
-      const auto itemText = LoadOptional(dataDir / "items.json");
-      if (!petText.empty() && !bioText.empty() && !itemText.empty())
+      Geo::SurfaceParameters surfParams = Geo::SurfaceParameters::GeologicalCoarse();
+      if (exportEras || !storeDir.empty())
       {
-        registry.Load(input, Load(dataDir / "compositions.json"), reference, petText, bioText, itemText);
+        const fs::path dataDir(data);
+        const auto petText = LoadOptional(dataDir / "petrology.json");
+        const auto bioText = LoadOptional(dataDir / "biomes.json");
+        const auto itemText = LoadOptional(dataDir / "items.json");
+        if (!petText.empty() && !bioText.empty() && !itemText.empty())
+        {
+          registry.Load(input, Load(dataDir / "compositions.json"), reference, petText, bioText, itemText);
+        }
+        else
+        {
+          registry.biomeCatalog = Geo::DefaultBiomeCatalog();
+          registry.biomes = registry.biomeCatalog.biomes;
+        }
+        registry.LoadEraCatalogs(
+          LoadOptional(dataDir / "ecology.json"), LoadOptional(dataDir / "civilization.json"), LoadOptional(dataDir / "planet.json"), LoadOptional(dataDir / "events.json"));
+
+        surfParams.equatorTempC = registry.planet.baseTempEquatorC;
+        surfParams.poleTempDropC = std::max(0.0, registry.planet.baseTempEquatorC - registry.planet.baseTempPoleC);
+        surfParams.basePrecipitationMYr = registry.planet.basePrecipMYr;
+        surfParams.meanOceanDepthMeters = registry.planet.meanOceanDepthMeters;
       }
-      else
-      {
-        registry.biomeCatalog = Geo::DefaultBiomeCatalog();
-        registry.biomes = registry.biomeCatalog.biomes;
-      }
-      registry.LoadEraCatalogs(
-        LoadOptional(dataDir / "ecology.json"), LoadOptional(dataDir / "civilization.json"), LoadOptional(dataDir / "planet.json"), LoadOptional(dataDir / "events.json"));
 
       const Geo::ChunkIndex chunks(run.Grid(), run.Read(), radiusMeters);
-      Geo::SurfaceParameters surfParams = Geo::SurfaceParameters::GeologicalCoarse();
-      surfParams.equatorTempC = registry.planet.baseTempEquatorC;
-      surfParams.poleTempDropC = std::max(0.0, registry.planet.baseTempEquatorC - registry.planet.baseTempPoleC);
-      surfParams.basePrecipitationMYr = registry.planet.basePrecipMYr;
-      surfParams.meanOceanDepthMeters = registry.planet.meanOceanDepthMeters;
       const auto surface = Geo::ComputeSurface(run.Grid(), chunks, surfParams);
+
+      if (!skipRemap)
+      {
+        const size_t nCells = surface.cells.size();
+        auto roundAt = [](double v, double scale) { return std::round(v * scale) / scale; };
+        Json airElev = Json::array(), elev = Json::array(), waterDepth = Json::array();
+        Json thermalSub = Json::array(), crustalAge = Json::array(), oceanFrac = Json::array();
+        Json radTemp = Json::array(), tempC = Json::array(), tempAnom = Json::array();
+        Json precip = Json::array(), ice = Json::array(), filledElev = Json::array();
+        Json lakeDepth = Json::array(), downstream = Json::array(), drainageArea = Json::array();
+        Json discharge = Json::array(), verticalWind = Json::array(), oceanPsi = Json::array();
+        Json pressureHPa = Json::array();
+        Json windE = Json::array(), windN = Json::array();
+        Json upperWindE = Json::array(), upperWindN = Json::array();
+        Json oceanE = Json::array(), oceanN = Json::array();
+
+        for (size_t i = 0; i < nCells; ++i)
+        {
+          const auto& c = surface.cells[i];
+          const auto frame = Math::LocalFrame(run.Grid().Center(static_cast<int>(i)));
+          airElev.push_back(c.airLoadedElevationMeters);
+          elev.push_back(c.elevationMeters);
+          waterDepth.push_back(c.waterDepthMeters);
+          thermalSub.push_back(roundAt(c.thermalSubsidenceMeters, 100.0));
+          crustalAge.push_back(roundAt(c.crustalAgeMyr, 100.0));
+          oceanFrac.push_back(roundAt(c.oceanFraction, 10000.0));
+          radTemp.push_back(c.radiativeTempC);
+          tempC.push_back(c.temperatureC);
+          tempAnom.push_back(c.temperatureAnomalyC);
+          precip.push_back(c.precipitationMetersYr);
+          ice.push_back(c.iceThicknessMeters);
+          filledElev.push_back(c.filledElevationMeters);
+          lakeDepth.push_back(c.lakeDepthMeters);
+          downstream.push_back(c.downstreamCell);
+          drainageArea.push_back(c.drainageAreaM2);
+          discharge.push_back(c.dischargeM3S);
+          verticalWind.push_back(c.verticalWindMS);
+          oceanPsi.push_back(c.oceanStreamfunction);
+          pressureHPa.push_back(roundAt(c.surfacePressureHPa, 10.0));
+          windE.push_back(roundAt(c.surfaceWindMS.dot(frame.east), 100.0));
+          windN.push_back(roundAt(c.surfaceWindMS.dot(frame.north), 100.0));
+          upperWindE.push_back(roundAt(c.upperWindMS.dot(frame.east), 100.0));
+          upperWindN.push_back(roundAt(c.upperWindMS.dot(frame.north), 100.0));
+          oceanE.push_back(roundAt(c.oceanCurrentMS.dot(frame.east), 1000.0));
+          oceanN.push_back(roundAt(c.oceanCurrentMS.dot(frame.north), 1000.0));
+        }
+
+        header["surface"] = { { "sea_level_m", surface.seaLevelMeters },
+                              { "ocean_volume_m3", surface.oceanVolumeM3 },
+                              { "ice_volume_m3", surface.iceVolumeM3 },
+                              { "land_fraction", surface.landFraction },
+                              { "mean_land_elevation_m", surface.meanLandElevationMeters },
+                              { "mean_ocean_depth_m", surface.meanOceanDepthMeters },
+                              { "mean_precip_m_yr", surface.meanPrecipitationMetersYr },
+                              { "continental_mode_m", surface.hypsometry.continentalModeMeters },
+                              { "oceanic_mode_m", surface.hypsometry.oceanicModeMeters },
+                              { "bimodal_separation_m", surface.hypsometry.bimodalSeparationMeters },
+                              { "air_elev_m", std::move(airElev) },
+                              { "elevation_m", std::move(elev) },
+                              { "water_depth_m", std::move(waterDepth) },
+                              { "thermal_subsidence_m", std::move(thermalSub) },
+                              { "crustal_age_myr", std::move(crustalAge) },
+                              { "ocean_fraction", std::move(oceanFrac) },
+                              { "rad_temp_c", std::move(radTemp) },
+                              { "temp_c", std::move(tempC) },
+                              { "temp_anomaly_c", std::move(tempAnom) },
+                              { "precip_m_yr", std::move(precip) },
+                              { "ice_m", std::move(ice) },
+                              { "filled_elevation_m", std::move(filledElev) },
+                              { "lake_depth_m", std::move(lakeDepth) },
+                              { "downstream_cell", std::move(downstream) },
+                              { "drainage_area_m2", std::move(drainageArea) },
+                              { "discharge_m3_s", std::move(discharge) },
+                              { "vertical_wind_m_s", std::move(verticalWind) },
+                              { "ocean_psi_sv", std::move(oceanPsi) },
+                              { "surface_pressure_hpa", std::move(pressureHPa) },
+                              { "wind_east_m_s", std::move(windE) },
+                              { "wind_north_m_s", std::move(windN) },
+                              { "upper_wind_east_m_s", std::move(upperWindE) },
+                              { "upper_wind_north_m_s", std::move(upperWindN) },
+                              { "ocean_east_m_s", std::move(oceanE) },
+                              { "ocean_north_m_s", std::move(oceanN) } };
+      }
 
       Geo::BiosphereResult bio;
       Geo::CivState civ;
@@ -302,6 +391,9 @@ int main(int argc, char** argv)
                                    { "treasury", f.treasury },
                                    { "culture", f.cultureScore },
                                    { "explored_count", f.exploredCount },
+                                   { "detailed_count", f.detailedCount },
+                                   { "surveyed_count", f.surveyedCount },
+                                   { "rumored_count", f.rumoredCount },
                                    { "discovered_techs", f.discoveredTechs } });
         }
         Json dipJson = Json::array();
@@ -354,11 +446,15 @@ int main(int argc, char** argv)
                                  { "settlement_count", h.settlementCount },
                                  { "road_count", h.roadCount } });
         }
+        Json maxTierJson = Json::array();
+        for (const auto tier : civ.maxExplorationTier)
+          maxTierJson.push_back(static_cast<int>(tier));
         erasJson["civilization"] = { { "elapsed_years", civ.elapsedYears },
                                      { "settled_land_fraction", civ.settledLandFraction },
                                      { "factions", std::move(factionsJson) },
                                      { "diplomacy", std::move(dipJson) },
                                      { "owner_faction", civ.ownerFaction },
+                                     { "max_exploration_tier", std::move(maxTierJson) },
                                      { "wildness_index", civ.wildnessIndex },
                                      { "civilization_index", civ.civilizationIndex },
                                      { "settlements", std::move(settlesJson) },

@@ -185,6 +185,53 @@ Evolution::Evolution(Parameters p, Catalog input)
   hypsoFbm.gain = 0.5;
   hypsoFbm.basis = Math::NoiseBasis::Simplex;
 
+  struct RiftBasin
+  {
+    Vec center;
+    double depthKm;
+    double sigmaRad;
+  };
+  std::vector<RiftBasin> riftBasins;
+  for (int k = 0; k < contCount && riftBasins.size() < 5; ++k)
+  {
+    const int id = contOrder[static_cast<size_t>(k)];
+    if (interiorRank[id] <= 0.42)
+      continue;
+    const Vec c = grid.Center(id);
+    // Spread deterministic basin picks across distinct continental interiors.
+    const double pickScore = Math::Hash01(Math::Hash3D(id, p.seed, 0x71f7u));
+    if (pickScore < 0.55)
+      continue;
+    bool farEnough = true;
+    for (const auto& b : riftBasins)
+      if (b.center.dot(c) >= 0.80)
+        farEnough = false;
+    if (!farEnough)
+      continue;
+    const double depthKm = 2.5 + 1.7 * Math::Hash01(Math::Hash3D(id, p.seed, 0x71f8u));
+    const double sigmaRad = 0.10 + 0.06 * Math::Hash01(Math::Hash3D(id, p.seed, 0x71f9u));
+    riftBasins.push_back({ c, depthKm, sigmaRad });
+  }
+  if (riftBasins.size() < 5)
+  {
+    for (int k = 0; k < contCount && riftBasins.size() < 5; ++k)
+    {
+      const int id = contOrder[static_cast<size_t>(k)];
+      if (interiorRank[id] <= 0.42)
+        continue;
+      const Vec c = grid.Center(id);
+      bool farEnough = true;
+      for (const auto& b : riftBasins)
+        if (b.center.dot(c) >= 0.80)
+          farEnough = false;
+      if (!farEnough)
+        continue;
+      const double depthKm = 2.5 + 1.7 * Math::Hash01(Math::Hash3D(id, p.seed, 0x71f8u));
+      const double sigmaRad = 0.10 + 0.06 * Math::Hash01(Math::Hash3D(id, p.seed, 0x71f9u));
+      riftBasins.push_back({ c, depthKm, sigmaRad });
+    }
+  }
+
   const Vec secondary = random.Direction();
   const Vec mixingAxis = random.Direction();
   for (int i = 0; i < grid.Size(); ++i)
@@ -200,8 +247,15 @@ Evolution::Evolution(Parameters p, Catalog input)
     const double reliefNoise = Math::Fbm3D(normal, static_cast<std::uint64_t>(p.seed) ^ 0x51a7u, hypsoFbm);
     if (continental[i])
     {
-      // McKenzie (1978) passive-margin to cratonic shield thickness profile (m).
-      const double totalKm = std::clamp(17.8 + 11.2 * std::pow(interiorRank[i], 2.2) + 2.4 * reliefNoise, 16.4, 35.0);
+      // McKenzie (1978) passive-margin to cratonic shield thickness profile (m) plus interior rift basins.
+      double basinThinKm = 0.0;
+      for (const auto& b : riftBasins)
+      {
+        const double arc = std::acos(std::clamp(b.center.dot(normal), -1.0, 1.0));
+        basinThinKm += b.depthKm * std::exp(-0.5 * (arc * arc) / (b.sigmaRad * b.sigmaRad));
+      }
+      const double rawTotalKm = std::clamp(17.8 + 11.2 * std::pow(interiorRank[i], 2.2) + 2.4 * reliefNoise, 16.4, 35.0);
+      const double totalKm = basinThinKm > 0.0 ? std::max(16.8, rawTotalKm - basinThinKm) : rawTotalKm;
       const double lower = (totalKm * 0.58 * 1000.0) * 2900.0 * area;
       const double upper = (totalKm * 0.42 * 1000.0) * 2700.0 * area;
       double exchanged = upper * p.crustMixing * (0.5 + 0.5 * std::sin(9 * normal.dot(mixingAxis) + texture));
@@ -243,7 +297,7 @@ Evolution::Evolution(Parameters p, Catalog input)
     if (nLayers > 0)
     {
       Math::FractalParameters provFbm{};
-      provFbm.octaves = 4;
+      provFbm.octaves = 3;
       provFbm.frequency = 3.2;
       provFbm.lacunarity = 2.15;
       provFbm.gain = 0.5;
@@ -274,6 +328,20 @@ Evolution::Evolution(Parameters p, Catalog input)
         }
       }
 
+      // Precompute per-cell amplitude multipliers once per cell instead of per layer for L5 speed.
+      Eigen::MatrixXd cellAmp(nCells, nElem);
+      for (int i = 0; i < nCells; ++i)
+      {
+        const Vec c = grid.Center(i);
+        for (int e = 0; e < nElem; ++e)
+        {
+          const double fGrp = groupNoise[static_cast<size_t>(i)][static_cast<size_t>(elemGroup[static_cast<size_t>(e)])];
+          const double fEl = Math::Fbm3D(c, elemSeed[static_cast<size_t>(e)], provFbm);
+          cellAmp(i, e) =
+            elemMajor[static_cast<size_t>(e)] ? std::clamp(std::exp(0.04 * fGrp + 0.03 * fEl), 0.90, 1.12) : std::clamp(std::exp(0.25 * fGrp + 1.05 * fEl), 0.15, 6.5);
+        }
+      }
+
       Eigen::MatrixXd mat(nLayers, nElem);
       Eigen::VectorXd rowTarget(nLayers);
       Eigen::VectorXd colTarget = Eigen::VectorXd::Zero(nElem);
@@ -281,23 +349,13 @@ Evolution::Evolution(Parameters p, Catalog input)
       for (int l = 0; l < nLayers; ++l)
       {
         const int cIdx = layerCell[static_cast<size_t>(l)];
-        const Vec c = grid.Center(cIdx);
         const Mixture& kg = layers[static_cast<size_t>(l)]->kg;
         rowTarget(l) = kg.sum();
         for (int e = 0; e < nElem; ++e)
         {
           const double baseMass = std::max(0.0, elemFrac[static_cast<size_t>(e)].dot(kg));
           colTarget(e) += baseMass;
-          if (!(baseMass > 0.0))
-          {
-            mat(l, e) = 0.0;
-            continue;
-          }
-          const double fGrp = groupNoise[static_cast<size_t>(cIdx)][static_cast<size_t>(elemGroup[static_cast<size_t>(e)])];
-          const double fEl = Math::Fbm3D(c, elemSeed[static_cast<size_t>(e)], provFbm);
-          const double amp =
-            elemMajor[static_cast<size_t>(e)] ? std::clamp(std::exp(0.04 * fGrp + 0.03 * fEl), 0.90, 1.12) : std::clamp(std::exp(0.25 * fGrp + 1.05 * fEl), 0.15, 6.5);
-          mat(l, e) = baseMass * amp;
+          mat(l, e) = baseMass > 0.0 ? baseMass * cellAmp(cIdx, e) : 0.0;
         }
       }
 

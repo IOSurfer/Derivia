@@ -44,11 +44,17 @@ struct Interval
   std::span<const Geo::Event> events;
 };
 using Observer = std::function<void(const Geo::State&, Interval)>;
+/// Optional runtime behavior switches keeping default Session construction backward-compatible.
+struct SessionOptions
+{
+  bool climateCoupledErosion = false;
+  int climateRefreshInterval = 4;
+};
 /// Owns one isolated simulation. Observers must not re-enter the session.
 class Session
 {
 public:
-  explicit Session(Scenario scenario, LogSink sink = {});
+  explicit Session(Scenario scenario, LogSink sink = {}, SessionOptions options = {});
   void Tick();
   void Tick(double durationMyr, const Observer& afterCommit);
   /// Return the event chain from newest deposit back to an initial layer.
