@@ -202,9 +202,14 @@ triggers and spatial chunk persistence are all configured externally in `Data/`:
 ### Multi-era & spatial database CLI options
 
 Pass `--eras` and `--store` to `DeriviaSim` alongside the standard snapshot flags
-to run the C++ multi-era pipelines (`Biosphere`, `Civilization`, `Equilibrium`),
-embed their outputs under `"eras"` in the exported JSON snapshot, and materialize
-an indexed binary chunk store (`manifest.json`, `.dvc` blobs, and `world.deltas`):
+to enable climate-coupled deep-time erosion (`SessionOptions::climateCoupledErosion`),
+run the C++ multi-era pipelines (`Biosphere`, `Civilization`, `Equilibrium`),
+embed their outputs under `"eras"` (including 4-tier exploration metrics) in the
+exported JSON snapshot, and materialize an indexed binary chunk store
+(`manifest.json`, `.dvc` blobs, and `world.deltas`). Whenever `--no-remap` is not
+set, `DeriviaSim` also exports the authoritative C++ planetary `"surface"`
+payload (topography, climate, pressure, winds, Stommel/THC ocean currents, and
+Priority-Flood hydrology) directly into the snapshot header.
 
 ```sh
 build/world/Geoscience/DeriviaSim --config Data/example.json --data Data --eras --store Workspace/world_db --chunk-resolution 4 --chunk-limit 32 --output Workspace/world-eras.json

@@ -978,9 +978,26 @@ flowchart LR
    Hock (2003) [25] degree-day snowpack and glacier melt feeding groundwater baseflow
    and routed ephemeral rivers/dynamic depression lakes, and Eltahir–Bras (1996) [26]
    downwind evapotranspiration precipitation recycling. Monthly sea-level pressure and
-   Ekman–geostrophic winds are re-solved each month along with Year-10 monthly Stommel
-   ocean gyres while preserving bounded year-9-to-year-10 drift
+   Ekman–geostrophic winds are re-solved each month with strengthened seasonal
+   monsoon/Ekman wind-drift reversals, along with Year-10 monthly Stommel ocean gyres
+   (baroclinic western/eastern boundary thermohaline meridional overturning, solved
+   with `Eigen::BiCGSTAB` and SPD finite-volume `Eigen::ConjugateGradient` for
+   pressure so L5 meshes stay fast) while preserving bounded year-9-to-year-10 drift
    (`maxYearToYearTempDriftC < 0.75 C`).
+6. **Macro endorheic rift basins & climate-coupled deep-time erosion**: Initial
+   continental thickness seeds five separated deep-interior Gaussian rift basins
+   supporting macro endorheic depressions and seasonal playa lakes, while
+   `Runtime::SessionOptions::climateCoupledErosion` (enabled automatically for
+   `--eras`) refreshes coarse `Surface` precipitation and glacier coverage every
+   `climateRefreshInterval` ticks to modulate `Geo::Process::Erosion` transfers
+   while preserving exact global element conservation.
+7. **4-tier civilization exploration (`ExplorationTier`)**: Per-faction Fog of
+   War tracks `Unknown` (`0`), `Rumored` (`1`), `Surveyed` (`2`), and `Detailed`
+   (`3`) tiers (`detailedCount`, `surveyedCount`, `rumoredCount`, global
+   `maxExplorationTier`). Harsh terrain and deep ocean resist advancing beyond
+   `Rumored` until prerequisite technologies (`navigation`, `aviation_1930s`) are
+   discovered, friendly polities share `Rumored` hints, and maritime scouting runs
+   over precomputed `coastalCells`.
 
 ## 15. Bridge layer: specimens, data registry, chunk persistence and ECS
 
@@ -998,9 +1015,16 @@ flowchart LR
   (`MechanismGraph<StateT>`) allow ecological regimes, biome classification,
   civilization archetypes, tech/diplomacy transitions, and equilibrium probes to
   be modified or extended independently without coupling mechanism internals.
-- **Hybrid chunk cache & spatial delta log** (`Persistence.hpp`): `ChunkStore`
-  writes FNV-1a checksummed binary `LocalChunk` blobs alongside an append-only,
-  spatially indexed binary delta log with log compaction.
+- **Hybrid chunk cache, seamless stitching & streaming** (`Persistence.hpp`, `Terrain.hpp`, `SubsurfaceMesh.hpp`):
+  `ChunkStore` writes FNV-1a checksummed binary `LocalChunk` blobs alongside an
+  append-only, spatially indexed binary delta log with compaction.
+  `BuildSeamlessLowPolyTerrain` uses compact-support smoothstep IDW over
+  `home + Neighbors(home)` and world-space 3D fBm so adjacent Voronoi edges match
+  exactly; `BuildSeamlessSubsurfaceMesh` emits aligned cross-chunk karst/vein
+  portal connectors (`boundaryPortalCount`). `StreamingChunkManager` provides an
+  LRU-bounded chunk cache (`StreamRegion`, `LoadOrGet`), incremental delta rebuilds
+  with revision bumps (`ApplyDeltaAndRebuild`), and deterministic deferred
+  instantiation honoring `ArtifactCollected` deltas (`InstantiateChunkContent`).
 - **Runtime ECS** (`WorldECS.hpp`): sparse-set entity/component storage and
   deterministic system scheduler kept inside `DeriviaRuntime` to preserve pure
   value semantics in `DeriviaGeo`.
