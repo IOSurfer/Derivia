@@ -25,6 +25,7 @@ export const labels = {
   biomass: "Standing biomass",
   soil: "Soil depth",
   civ: "Civilizations",
+  exploration: "Exploration tiers",
   wildness: "Wildness / Civilization",
   artifacts: "Artifact potential",
   plate: "Plate identity",
@@ -129,6 +130,7 @@ const BIOME_PALETTE = [
   "#2e94b2",
   "#124276",
 ];
+const EXPLORATION_PALETTE = ["#1e2633", "#4c6a84", "#6fb39a", "#f2cf66"];
 export function values(
   run: Run,
   frame: Parcel[],
@@ -145,7 +147,7 @@ export function values(
   const surf =
     areas === run.areas &&
     frame.length === run.data.parcels.length &&
-    run.data.mesh?.overlaps &&
+    Boolean(run.data.surface) &&
     [
       "elevation",
       "precipitation",
@@ -164,6 +166,7 @@ export function values(
       "biomass",
       "soil",
       "civ",
+      "exploration",
       "wildness",
       "artifacts",
     ].includes(o.field)
@@ -171,6 +174,7 @@ export function values(
       : undefined;
   const eras =
     surf &&
+    Boolean(run.data.eras) &&
     [
       "biome",
       "npp",
@@ -182,6 +186,7 @@ export function values(
       "groundwater",
       "lakes",
       "civ",
+      "exploration",
       "wildness",
       "artifacts",
       "temperature",
@@ -234,8 +239,7 @@ export function values(
         return sm?.surfacePressureHPa
           ? sm.surfacePressureHPa[i]
           : surf
-            ? 1013.25 *
-              Math.exp(-Math.max(0, surf.cells[i].elevationMeters) / 8400)
+            ? surf.cells[i].surfacePressureHPa
             : NaN;
       case "snow":
         return sm?.snowDepthM
@@ -286,6 +290,8 @@ export function values(
         return eras && surf!.cells[i].waterDepthMeters === 0
           ? eras.wildnessIndex[i]
           : NaN;
+      case "exploration":
+        return eras ? eras.maxExplorationTier[i] : NaN;
       case "artifacts":
         return eras && surf!.cells[i].waterDepthMeters === 0
           ? eras.artifactDensity[i]
@@ -370,6 +376,7 @@ export function values(
     biomass: "kg C/m²",
     soil: "m",
     civ: "polity",
+    exploration: "tier",
     wildness: "idx",
     artifacts: "idx",
     chemistry: "ppm",
@@ -397,6 +404,9 @@ export function values(
   } else if (o.field === "wildness") {
     min = 0;
     max = 1;
+  } else if (o.field === "exploration") {
+    min = 0;
+    max = 3;
   } else if (
     (o.field === "temp_anomaly" || o.field === "vertical_wind") &&
     finite.length
@@ -410,6 +420,11 @@ export function values(
     if (o.field === "plate")
       return plates[v] ?? "hsl(" + v * 137.508 + " 46% 59%)";
     if (o.field === "biome") return BIOME_PALETTE[v] ?? "#444658";
+    if (o.field === "exploration")
+      return (
+        EXPLORATION_PALETTE[Math.max(0, Math.min(3, Math.round(v)))] ??
+        "#1e2633"
+      );
     if (o.field === "civ") {
       if (v === -2) return "#12344d";
       if (v === -1) return "#2f3d47";

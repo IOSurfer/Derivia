@@ -353,11 +353,7 @@ test("Planetary surface computes water balance, bimodal hypsometry and acyclic P
   const planetObj = exportPlanetLowPolyOBJ(finePlanet, 18, true);
   assert.ok(planetObj.includes("g land") && planetObj.includes("g ocean"));
 
-  const eras = run.eras();
-  assert.ok(eras.distinctBiomes >= 3);
-  assert.ok(eras.settledLandFraction > 0.05 && eras.settledLandFraction < 0.85);
-  assert.ok(eras.isBoundedStable);
-  assert.equal(eras.monthsSimulated, 120);
+  assert.throws(() => run.eras(), /--eras/);
 
   const subVol = buildSubsurfacePreview(run, 0);
   assert.ok(subVol.caveChamberCount > 0 || subVol.oreBodyCount > 0);
@@ -393,6 +389,28 @@ test("Atlas hydrates C++ --eras and --store payloads directly", () => {
   assert.equal(eras.chunkStore?.resolution, 2);
   assert.ok(eras.civHistory.length >= 1);
   assert.ok(eras.factions[0].scaleId);
+  assert.ok(eras.factions[0].detailedCount >= 1);
+  assert.equal(
+    eras.factions[0].detailedCount +
+      eras.factions[0].surveyedCount +
+      eras.factions[0].rumoredCount,
+    eras.factions[0].exploredCount,
+  );
+  assert.ok(eras.maxExplorationTier.length === data.mesh.centers.length);
+  const surf = run.surface();
+  assert.ok(surf.cells.some((c) => Math.hypot(...c.surfaceWindMS) > 0.5));
+  assert.ok(
+    surf.cells.some(
+      (c) => c.waterDepthMeters > 0 && Math.hypot(...c.oceanCurrentMS) > 0.01,
+    ),
+  );
+  const expVals = values(run, run.fixedFrame(), data.configuration.steps, {
+    field: "exploration",
+    stack: "crust",
+    element: 0,
+    process: "",
+  });
+  assert.ok(expVals.min >= 0 && expVals.max <= 3 && expVals.max >= 2);
   assert.ok(eras.finalYear[0].windEastMS?.length === data.mesh.centers.length);
   assert.ok(
     eras.finalYear[0].surfacePressureHPa?.length === data.mesh.centers.length,

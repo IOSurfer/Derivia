@@ -56,9 +56,24 @@ const surfaceFields = [
   "biomass",
   "soil",
   "civ",
+  "exploration",
   "wildness",
   "artifacts",
 ];
+const erasOnlyFields = [
+  "biome",
+  "npp",
+  "biomass",
+  "soil",
+  "civ",
+  "exploration",
+  "wildness",
+  "artifacts",
+  "snow",
+  "groundwater",
+  "lakes",
+];
+const EXPLORATION_LABELS = ["Unknown", "Rumored", "Surveyed", "Detailed"];
 let eraEventFilter = "all";
 const MONTH_NAMES = [
   "Jan",
@@ -224,18 +239,19 @@ function inspect() {
   for (const b of $("tabs").querySelectorAll("button"))
     b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
   const panel = $("panel");
-  if (fixed) {
+  if (fixed && run.data.surface) {
     const row = run.data.mesh!.overlaps![id];
     const source = mapSource(id);
     const cellSurf = run.surface().cells[id];
-    const eras = run.eras();
+    const eras = run.data.eras ? run.eras() : undefined;
     const sm =
+      eras &&
       o.seasonMonth != null &&
       o.seasonMonth >= 0 &&
       o.seasonMonth < eras.finalYear.length
         ? eras.finalYear[o.seasonMonth]
         : undefined;
-    const owner = eras.ownerFaction[id];
+    const owner = eras ? eras.ownerFaction[id] : -1;
     const tShow = sm ? sm.tempC[id] : cellSurf.temperatureC;
     const pShow = sm ? sm.precipMYr[id] : cellSurf.precipitationMetersYr;
     const wShow = sm ? sm.verticalWindMS[id] : cellSurf.verticalWindMS;
@@ -247,6 +263,7 @@ function inspect() {
       : cellSurf.waterDepthMeters > 0
         ? 1
         : Math.min(0.95, 0.45 * cellSurf.precipitationMetersYr);
+    const expTier = eras ? (eras.maxExplorationTier[id] ?? 0) : 0;
     $("summary").insertAdjacentHTML(
       "beforeend",
       stats({
@@ -266,36 +283,38 @@ function inspect() {
           " m/yr · Moist " +
           pretty(moistShow * 100) +
           "%",
-        Biome:
-          eras.biomeNames[id] +
-          " (NPP " +
-          pretty(sm ? sm.harvest[id] : eras.nppKgCM2Yr[id]) +
-          " · Soil " +
-          pretty(eras.soilDepthMeters[id]) +
-          " m)",
-        "Civilization & rel.":
-          (owner >= 0 ? eras.factionNames[owner] : "Unsettled") +
-          " · Art. " +
-          pretty(eras.artifactDensity[id]),
-        "Wildness / civ":
-          pretty((eras.wildnessIndex[id] ?? 0.5) * 100) +
-          "% wild · " +
-          pretty((eras.civilizationIndex[id] ?? 0.5) * 100) +
-          "% civ",
+        ...(eras
+          ? {
+              Biome:
+                eras.biomeNames[id] +
+                " (NPP " +
+                pretty(sm ? sm.harvest[id] : eras.nppKgCM2Yr[id]) +
+                " · Soil " +
+                pretty(eras.soilDepthMeters[id]) +
+                " m)",
+              "Civilization & rel.":
+                (owner >= 0 ? eras.factionNames[owner] : "Unsettled") +
+                " · Art. " +
+                pretty(eras.artifactDensity[id]),
+              Exploration: EXPLORATION_LABELS[expTier] ?? "Unknown",
+              "Wildness / civ":
+                pretty((eras.wildnessIndex[id] ?? 0.5) * 100) +
+                "% wild · " +
+                pretty((eras.civilizationIndex[id] ?? 0.5) * 100) +
+                "% civ",
+            }
+          : {}),
         "Thermal anomaly":
           (cellSurf.temperatureAnomalyC >= 0 ? "+" : "") +
           pretty(cellSurf.temperatureAnomalyC) +
           " °C",
         "Hydro & pressure":
-          pretty(
-            sm?.surfacePressureHPa?.[id] ??
-              1013.25 * Math.exp(-Math.max(0, cellSurf.elevationMeters) / 8400),
-          ) +
+          pretty(sm?.surfacePressureHPa?.[id] ?? cellSurf.surfacePressureHPa) +
           " hPa · Snowline " +
           pretty(sm?.snowlineElevM?.[id] ?? 0) +
           " m",
         "Snow / GW / Lake":
-          pretty(sm?.snowDepthM?.[id] ?? 0) +
+          pretty(sm?.snowDepthM?.[id] ?? cellSurf.iceThicknessMeters) +
           " m · GW " +
           pretty(sm?.groundwaterM?.[id] ?? 0) +
           " m · Lake " +
@@ -751,7 +770,7 @@ function inspect() {
       a.click();
       URL.revokeObjectURL(url);
     };
-  } else if (tab === "eras" && fixed) {
+  } else if (tab === "eras" && fixed && run.data.eras) {
     const eras = run.eras();
     const dipRows = eras.diplomacy.slice(0, eras.factions.length);
     const activeMoIdx =
@@ -850,7 +869,7 @@ function inspect() {
         }</small>`
       : "";
     panel.innerHTML =
-      `<span class="era-badge">${eras.source === "cpp" ? "C++ Multi-Era Engine" : "Client Era Preview"}</span>` +
+      `<span class="era-badge">C++ Multi-Era Engine</span>` +
       stats({
         Obliquity: pretty(eras.planet.obliquityDeg) + "°",
         Solar: pretty(eras.planet.solarConstantWM2) + " W/m²",
@@ -894,11 +913,11 @@ function inspect() {
         : "") +
       civScrubberHtml +
       "<h3>Polities &amp; Diplomacy</h3>" +
-      '<table class="era-table"><thead><tr><th>Polity</th><th>Scale</th><th>Era</th><th>Techs</th><th>Explored</th><th>Pop</th></tr></thead><tbody>' +
+      '<table class="era-table"><thead><tr><th>Polity</th><th>Scale</th><th>Era</th><th>Techs</th><th>Det / Surv / Rum</th><th>Pop</th></tr></thead><tbody>' +
       eras.factions
         .map(
           (f) =>
-            `<tr><td>${f.name}</td><td>${f.scaleId ?? "—"}</td><td>${f.eraId}</td><td>${f.discoveredTechs?.length ?? 0}</td><td>${f.exploredCount ?? "—"}</td><td>${number(Math.round(f.population))}</td></tr>`,
+            `<tr><td>${f.name}</td><td>${f.scaleId ?? "—"}</td><td>${f.eraId}</td><td>${f.discoveredTechs?.length ?? 0}</td><td>${f.detailedCount ?? "—"} / ${f.surveyedCount ?? "—"} / ${f.rumoredCount ?? "—"}</td><td>${number(Math.round(f.population))}</td></tr>`,
         )
         .join("") +
       "</tbody></table>" +
@@ -1041,7 +1060,7 @@ function paint() {
     ].includes(o.field);
     let sunDeclDeg = 14;
     let cityCells: number[] = [];
-    if (fixed && run.data.mesh.overlaps) {
+    if (fixed && run.data.eras) {
       const eras = run.eras();
       cityCells = eras.settlements.map((s) => s.cell);
       if (
@@ -1071,13 +1090,17 @@ function paint() {
   for (const b of $("fields").querySelectorAll("button")) {
     const fieldName = b.dataset.field!;
     const surfaceOnly = surfaceFields.includes(fieldName);
+    const erasOnly = erasOnlyFields.includes(fieldName);
     b.setAttribute("aria-pressed", String(fieldName === o.field));
     b.disabled =
       (fieldName === "magnetic" && step !== end) ||
-      (surfaceOnly && !fixed) ||
+      (surfaceOnly && (!fixed || !run.data.surface)) ||
+      (erasOnly && !run.data.eras) ||
       (fixed && ["activity", "rate", "magnetic"].includes(fieldName));
     if (fieldName === "magnetic")
       b.title = "Available on the final snapshot only";
+    else if (erasOnly && !run.data.eras)
+      b.title = "Run DeriviaSim with --eras to enable this layer";
     else if (surfaceOnly) b.title = "Enable Remap to fixed cells";
   }
   const suffix =
@@ -1107,16 +1130,18 @@ function paint() {
         ? "12 Whittaker & marine biomes · categorical"
         : o.field === "civ"
           ? "Polities & settlements · pre-1930s frontier"
-          : missing === frame.length
-            ? "No measured values in this reservoir"
-            : pretty(min) +
-              '<span class="ramp" style="background:linear-gradient(90deg,' +
-              palette.join(",") +
-              ')"></span>' +
-              pretty(max) +
-              " " +
-              unit +
-              (missing ? " · " + number(missing) + " unavailable" : "");
+          : o.field === "exploration"
+            ? "Unknown · Rumored · Surveyed · Detailed"
+            : missing === frame.length
+              ? "No measured values in this reservoir"
+              : pretty(min) +
+                '<span class="ramp" style="background:linear-gradient(90deg,' +
+                palette.join(",") +
+                ')"></span>' +
+                pretty(max) +
+                " " +
+                unit +
+                (missing ? " · " + number(missing) + " unavailable" : "");
   inspect();
 }
 function at(i: number, reuse = false) {
@@ -1135,15 +1160,17 @@ function at(i: number, reuse = false) {
   document.querySelector<HTMLButtonElement>('[data-tab="terrain"]')!.disabled =
     !fixed;
   document.querySelector<HTMLButtonElement>('[data-tab="eras"]')!.disabled =
-    !fixed;
+    !fixed || !run.data.eras;
   document.querySelector<HTMLButtonElement>('[data-tab="events"]')!.disabled =
     fixed;
   if (fixed && ["activity", "rate", "magnetic"].includes(o.field))
     o.field = "thickness";
-  if (!fixed && surfaceFields.includes(o.field)) o.field = "thickness";
-  input("vectors").disabled = !fixed;
-  input("roads").disabled = !fixed;
-  $("seasonBar").hidden = !fixed;
+  if ((!fixed || !run.data.surface) && surfaceFields.includes(o.field))
+    o.field = "thickness";
+  if (!run.data.eras && erasOnlyFields.includes(o.field)) o.field = "thickness";
+  input("vectors").disabled = !fixed || !run.data.surface;
+  input("roads").disabled = !fixed || !run.data.eras;
+  $("seasonBar").hidden = !fixed || !run.data.eras;
   if (!fixed) {
     stopSeason();
     o.seasonMonth = -1;
@@ -1156,14 +1183,26 @@ function at(i: number, reuse = false) {
     input("roads").checked = map.showRoads = false;
     map.roads = undefined;
     map.cities = undefined;
-  } else if (run.data.mesh) {
-    const eras = run.eras();
-    map.roads = eras.roads;
-    map.cities = eras.settlements.map((s) => ({ site: s.site, tier: s.tier }));
+  } else if (run.data.surface) {
+    if (run.data.eras) {
+      const eras = run.eras();
+      map.roads = eras.roads;
+      map.cities = eras.settlements.map((s) => ({
+        site: s.site,
+        tier: s.tier,
+      }));
+    } else {
+      map.roads = undefined;
+      map.cities = undefined;
+      input("roads").checked = map.showRoads = false;
+    }
     updateVectorsForSeason();
   }
   if (fixed && tab === "events") tab = "strata";
-  if (!fixed && (tab === "local" || tab === "terrain" || tab === "eras"))
+  if (
+    (!fixed && (tab === "local" || tab === "terrain" || tab === "eras")) ||
+    (tab === "eras" && !run.data.eras)
+  )
     tab = "strata";
   frame = fixed ? run.fixedFrame() : run.frame(step);
   if (!reuse) map.setFrame(frame);
@@ -1195,10 +1234,11 @@ function stopSeason() {
   set("seasonPlay", "Play Year");
 }
 function updateVectorsForSeason() {
-  if (!fixed || !run?.data.mesh) return;
+  if (!fixed || !run?.data.surface) return;
   const surf = run.surface();
-  const eras = run.eras();
+  const eras = run.data.eras ? run.eras() : undefined;
   const sm =
+    eras &&
     o.seasonMonth != null &&
     o.seasonMonth >= 0 &&
     o.seasonMonth < eras.finalYear.length
@@ -1581,10 +1621,10 @@ $("details").onclick = () => {
       (e) => Math.abs(e.initial_kg - e.final_kg) / Math.max(e.initial_kg, 1),
     ),
   );
-  const surfStats = run.data.mesh?.overlaps
+  const surfStats = run.data.surface
     ? (() => {
         const s = run.surface();
-        const e = run.eras();
+        const e = run.data.eras ? run.eras() : undefined;
         return (
           "<h3>Planetary surface</h3>" +
           stats({
@@ -1595,32 +1635,34 @@ $("details").onclick = () => {
             "Ocean volume": pretty(s.oceanVolumeM3) + " m³",
             "Land ice volume": pretty(s.iceVolumeM3) + " m³",
           }) +
-          "<h3>Multi-Era &amp; Equilibrium</h3>" +
-          stats({
-            "Data source": e.source === "cpp" ? "C++ Engine" : "Client Preview",
-            "Biomes active": String(e.distinctBiomes),
-            Polities: String(e.factions.length),
-            Settlements:
-              String(e.settlements.length) +
-              " (" +
-              pretty(e.settledLandFraction * 100) +
-              "% land)",
-            "Roads & links": String(e.roads.length),
-            "10-yr equilibrium": e.isBoundedStable
-              ? "Bounded stable"
-              : "Drifting",
-            "Year 9–10 drift": pretty(e.maxYearDriftC) + " °C",
-            "Econ supply/demand": pretty(e.meanEconBalance),
-            ...(e.chunkStore
-              ? {
-                  "Chunk database":
-                    e.chunkStore.chunkCount +
-                    " chunks · " +
-                    number(e.chunkStore.totalBytes) +
-                    " B",
-                }
-              : {}),
-          })
+          (e
+            ? "<h3>Multi-Era &amp; Equilibrium</h3>" +
+              stats({
+                "Data source": "C++ Engine",
+                "Biomes active": String(e.distinctBiomes),
+                Polities: String(e.factions.length),
+                Settlements:
+                  String(e.settlements.length) +
+                  " (" +
+                  pretty(e.settledLandFraction * 100) +
+                  "% land)",
+                "Roads & links": String(e.roads.length),
+                "10-yr equilibrium": e.isBoundedStable
+                  ? "Bounded stable"
+                  : "Drifting",
+                "Year 9–10 drift": pretty(e.maxYearDriftC) + " °C",
+                "Econ supply/demand": pretty(e.meanEconBalance),
+                ...(e.chunkStore
+                  ? {
+                      "Chunk database":
+                        e.chunkStore.chunkCount +
+                        " chunks · " +
+                        number(e.chunkStore.totalBytes) +
+                        " B",
+                    }
+                  : {}),
+              })
+            : "")
         );
       })()
     : "";

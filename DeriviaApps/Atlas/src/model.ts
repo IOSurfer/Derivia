@@ -57,6 +57,43 @@ export interface Snapshot {
   >;
   parcels: Parcel[];
   events: Movement[];
+  surface?: {
+    sea_level_m: number;
+    ocean_volume_m3: number;
+    ice_volume_m3: number;
+    land_fraction: number;
+    mean_land_elevation_m: number;
+    mean_ocean_depth_m: number;
+    mean_precip_m_yr: number;
+    continental_mode_m: number;
+    oceanic_mode_m: number;
+    bimodal_separation_m: number;
+    air_elev_m: number[];
+    elevation_m: number[];
+    water_depth_m: number[];
+    thermal_subsidence_m: number[];
+    crustal_age_myr: number[];
+    ocean_fraction: number[];
+    rad_temp_c: number[];
+    temp_c: number[];
+    temp_anomaly_c: number[];
+    precip_m_yr: number[];
+    ice_m: number[];
+    filled_elevation_m: number[];
+    lake_depth_m: number[];
+    downstream_cell: number[];
+    drainage_area_m2: number[];
+    discharge_m3_s: number[];
+    vertical_wind_m_s: number[];
+    ocean_psi_sv: number[];
+    surface_pressure_hpa: number[];
+    wind_east_m_s: number[];
+    wind_north_m_s: number[];
+    upper_wind_east_m_s: number[];
+    upper_wind_north_m_s: number[];
+    ocean_east_m_s: number[];
+    ocean_north_m_s: number[];
+  };
   eras?: {
     planet: {
       obliquity_deg: number;
@@ -93,34 +130,6 @@ export interface Snapshot {
         faction_id: number;
         summary: string;
       }[];
-      final_year?: {
-        month_of_year: number;
-        solar_declination_deg: number;
-        orbital_radius_au: number;
-        orbital_angle_rad: number;
-        moon_phase_rad: number;
-        tidal_factor: number;
-        itcz_shift_deg: number;
-        mean_temp_c: number;
-        mean_precip_m_yr: number;
-        mean_soil_moisture: number;
-        mean_land_soil_moisture?: number;
-        global_runoff_m3_s: number;
-        global_npp: number;
-        economic_balance: number;
-        temp_c: number[];
-        precip_m_yr: number[];
-        soil_moisture: number[];
-        runoff_m3_s: number[];
-        vertical_wind_m_s: number[];
-        wind_scale: number[];
-        ocean_current_scale: number[];
-        wind_east_m_s?: number[];
-        wind_north_m_s?: number[];
-        ocean_east_m_s?: number[];
-        ocean_north_m_s?: number[];
-        harvest: number[];
-      }[];
     };
     civilization: {
       elapsed_years: number;
@@ -136,10 +145,14 @@ export interface Snapshot {
         treasury: number;
         culture: number;
         explored_count?: number;
+        detailed_count?: number;
+        surveyed_count?: number;
+        rumored_count?: number;
         discovered_techs?: string[];
       }[];
       diplomacy: string[][];
       owner_faction: number[];
+      max_exploration_tier?: number[];
       wildness_index?: number[];
       civilization_index?: number[];
       settlements: {
@@ -190,34 +203,6 @@ export interface Snapshot {
         cell: number;
         faction_id: number;
         summary: string;
-      }[];
-      final_year?: {
-        month_of_year: number;
-        solar_declination_deg: number;
-        orbital_radius_au: number;
-        orbital_angle_rad: number;
-        moon_phase_rad: number;
-        tidal_factor: number;
-        itcz_shift_deg: number;
-        mean_temp_c: number;
-        mean_precip_m_yr: number;
-        mean_soil_moisture: number;
-        mean_land_soil_moisture?: number;
-        global_runoff_m3_s: number;
-        global_npp: number;
-        economic_balance: number;
-        temp_c: number[];
-        precip_m_yr: number[];
-        soil_moisture: number[];
-        runoff_m3_s: number[];
-        vertical_wind_m_s: number[];
-        wind_scale: number[];
-        ocean_current_scale: number[];
-        wind_east_m_s?: number[];
-        wind_north_m_s?: number[];
-        ocean_east_m_s?: number[];
-        ocean_north_m_s?: number[];
-        harvest: number[];
       }[];
     };
     equilibrium: {
@@ -368,6 +353,7 @@ export type CellSurfaceView = {
   downstreamCell: number;
   drainageAreaM2: number;
   dischargeM3S: number;
+  surfacePressureHPa: number;
 };
 export type DrillCoreInterval = {
   topDepthMeters: number;
@@ -478,7 +464,7 @@ export type SeasonalMonthView = {
   lakeDepthM?: Float64Array;
 };
 export type PlanetaryErasView = {
-  source: "cpp" | "preview";
+  source: "cpp";
   biomeIds: Int32Array;
   biomeKeys: string[];
   biomeNames: string[];
@@ -486,6 +472,7 @@ export type PlanetaryErasView = {
   biomassKgCM2: Float64Array;
   soilDepthMeters: Float64Array;
   ownerFaction: Int32Array;
+  maxExplorationTier: Uint8Array;
   wildnessIndex: Float64Array;
   civilizationIndex: Float64Array;
   factionNames: string[];
@@ -506,6 +493,9 @@ export type PlanetaryErasView = {
     treasury: number;
     culture: number;
     exploredCount?: number;
+    detailedCount?: number;
+    surveyedCount?: number;
+    rumoredCount?: number;
     discoveredTechs?: string[];
   }[];
   diplomacy: string[][];
@@ -1257,735 +1247,71 @@ export class Run {
   surface(): PlanetarySurfaceView {
     if (this.cachedSurface) return this.cachedSurface;
     const mesh = this.data.mesh;
-    if (!mesh?.overlaps) throw Error("Missing final remap.");
-    const n = this.data.parcels.length;
-    const radiusMeters = this.data.configuration.radius_km * 1000;
-    const areaScale = radiusMeters * radiusMeters;
-    const mantleDensity = 3330,
-      waterDensity = 1030,
-      iceDensity = 917;
-    const loadFactor = mantleDensity / (mantleDensity - waterDensity);
-    const zRef =
-      (7000 * (mantleDensity - 3000)) / mantleDensity + 2500 / loadFactor;
-    const tauMyr = (95000 * 95000) / (Math.PI * Math.PI * 1e-6 * 3.15576e13);
-    const gdh1 = (age: number) => {
-      if (age <= 0) return 0;
-      let sumSeries = 0;
-      for (let k = 0; k < 16; k++) {
-        const m = 2 * k + 1;
-        sumSeries += Math.exp((-m * m * age) / tauMyr) / (m * m);
-      }
-      return (
-        3151 *
-        Math.min(1, Math.max(0, 1 - (8 / (Math.PI * Math.PI)) * sumSeries))
+    if (!mesh?.centers?.length) throw Error("Missing fixed mesh.");
+    const src = this.data.surface;
+    if (!src)
+      throw Error(
+        "Missing C++ surface payload; regenerate snapshot with DeriviaSim.",
       );
-    };
-    const area = new Float64Array(n),
-      airElev = new Float64Array(n),
-      oceanFrac = new Float64Array(n),
-      crustalAge = new Float64Array(n),
-      thermalSub = new Float64Array(n);
-    let totalArea = 0;
+    const n = mesh.centers.length;
+    const cells: CellSurfaceView[] = new Array(n);
     for (let i = 0; i < n; i++) {
-      area[i] = mesh.solid_angles[i] * areaScale;
-      totalArea += area[i];
-      let k0 = 0,
-        k1 = 0,
-        k2 = 0,
-        ageSum = 0;
-      for (const [j, , w] of mesh.overlaps[i]) {
-        for (const layer of this.data.parcels[j].crust) {
-          k0 += layer.kg[0] * w;
-          k1 += layer.kg[1] * w;
-          k2 += layer.kg[2] * w;
-          const m = (layer.kg[0] + layer.kg[1] + layer.kg[2]) * w;
-          const age =
-            Math.max(0, this.data.elapsed_myr - layer.time_myr) +
-            (layer.time_myr === 0 ? 45 : 0);
-          ageSum += m * age;
-        }
-      }
-      const totalMass = k0 + k1 + k2;
-      const H = (k0 / 2700 + k1 / 2900 + k2 / 3000) / area[i];
-      const rhoC = H > 0 ? totalMass / (H * area[i]) : 3000;
-      oceanFrac[i] = totalMass > 0 ? k2 / totalMass : 1;
-      crustalAge[i] = totalMass > 0 ? ageSum / totalMass : 0;
-      thermalSub[i] = oceanFrac[i] * gdh1(crustalAge[i]);
-      airElev[i] =
-        (H * (mantleDensity - rhoC)) / mantleDensity -
-        zRef -
-        thermalSub[i] / loadFactor;
-    }
-
-    const solveSeaLevel = (targetVol: number) => {
-      if (!(targetVol > 0)) return Math.min(...airElev) - 1;
-      const order = Array.from({ length: n }, (_, i) => i).sort(
-        (a, b) => airElev[a] - airElev[b],
-      );
-      let submerged = 0,
-        cumVol = 0;
-      for (let k = 0; k < n; k++) {
-        const i = order[k];
-        submerged += area[i];
-        if (k + 1 < n) {
-          const dz = airElev[order[k + 1]] - airElev[i];
-          const nextVol = cumVol + loadFactor * submerged * dz;
-          if (nextVol >= targetVol)
-            return airElev[i] + (targetVol - cumVol) / (loadFactor * submerged);
-          cumVol = nextVol;
-        }
-      }
-      return (
-        airElev[order[n - 1]] + (targetVol - cumVol) / (loadFactor * submerged)
-      );
-    };
-
-    const kOmegaRadS = 7.292115e-5;
-    const kOmegaScaleMS = 0.02;
-    const kGyreDepthMeters = 400;
-    const kAirDragFactor = 1.225 * 1.5e-3;
-    const sampleAtmosphere = (c: Vec) => {
-      const f = localFrame(c);
-      const latVal = Math.asin(Math.max(-1, Math.min(1, c[2])));
-      const absLat = Math.abs(latVal),
-        signLat = latVal >= 0 ? 1 : -1;
-      const d30 = Math.PI / 6,
-        d60 = Math.PI / 3;
-      const jetW = (12 * Math.PI) / 180;
-      const polarLat = (56 * Math.PI) / 180;
-      let uE = 0,
-        uN = 0;
-      if (absLat < d30) {
-        uE = -10 * Math.cos(3 * absLat);
-        uN = -3 * signLat * Math.sin(6 * absLat);
-      } else if (absLat < d60) {
-        const u = (absLat - d30) / d30;
-        uE = 11 * Math.sin(Math.PI * u);
-        uN = 2.6 * signLat * Math.sin(Math.PI * u);
-      } else {
-        const u = (absLat - d60) / d30;
-        uE = -6.5 * Math.sin(Math.PI * u);
-        uN = -2 * signLat * Math.sin(Math.PI * u);
-      }
-      const subJet = 34 * Math.exp(-(((absLat - d30) / jetW) ** 2));
-      const polarJet = 24 * Math.exp(-(((absLat - polarLat) / jetW) ** 2));
-      const uUpperE = subJet + polarJet - 3.5 * Math.cos(3 * absLat);
-      const uUpperN = -uN;
-      return {
+      const f = localFrame(mesh.centers[i]);
+      const we = src.wind_east_m_s[i] ?? 0;
+      const wn = src.wind_north_m_s[i] ?? 0;
+      const uwe = src.upper_wind_east_m_s[i] ?? 0;
+      const uwn = src.upper_wind_north_m_s[i] ?? 0;
+      const oe = src.ocean_east_m_s[i] ?? 0;
+      const on = src.ocean_north_m_s[i] ?? 0;
+      cells[i] = {
+        airLoadedElevationMeters: src.air_elev_m[i],
+        elevationMeters: src.elevation_m[i],
+        waterDepthMeters: src.water_depth_m[i],
+        thermalSubsidenceMeters: src.thermal_subsidence_m[i],
+        crustalAgeMyr: src.crustal_age_myr[i],
+        oceanFraction: src.ocean_fraction[i],
+        radiativeTempC: src.rad_temp_c[i],
+        temperatureC: src.temp_c[i],
+        temperatureAnomalyC: src.temp_anomaly_c[i],
         surfaceWindMS: [
-          uE * f.east[0] + uN * f.north[0],
-          uE * f.east[1] + uN * f.north[1],
-          uE * f.east[2] + uN * f.north[2],
-        ] as Vec,
+          we * f.east[0] + wn * f.north[0],
+          we * f.east[1] + wn * f.north[1],
+          we * f.east[2] + wn * f.north[2],
+        ],
         upperWindMS: [
-          uUpperE * f.east[0] + uUpperN * f.north[0],
-          uUpperE * f.east[1] + uUpperN * f.north[1],
-          uUpperE * f.east[2] + uUpperN * f.north[2],
-        ] as Vec,
-        verticalRawMS: kOmegaScaleMS * Math.cos(6 * absLat),
+          uwe * f.east[0] + uwn * f.north[0],
+          uwe * f.east[1] + uwn * f.north[1],
+          uwe * f.east[2] + uwn * f.north[2],
+        ],
+        verticalWindMS: src.vertical_wind_m_s[i],
+        oceanStreamfunction: src.ocean_psi_sv[i],
+        oceanCurrentMS: [
+          oe * f.east[0] + on * f.north[0],
+          oe * f.east[1] + on * f.north[1],
+          oe * f.east[2] + on * f.north[2],
+        ],
+        precipitationMetersYr: src.precip_m_yr[i],
+        iceThicknessMeters: src.ice_m[i],
+        filledElevationMeters: src.filled_elevation_m[i],
+        lakeDepthMeters: src.lake_depth_m[i],
+        downstreamCell: src.downstream_cell[i],
+        drainageAreaM2: src.drainage_area_m2[i],
+        dischargeM3S: src.discharge_m3_s[i],
+        surfacePressureHPa: src.surface_pressure_hpa[i] ?? 1013.25,
       };
-    };
-    const windStressAt = (c: Vec): Vec => {
-      const w = sampleAtmosphere(c).surfaceWindMS;
-      const coeff = kAirDragFactor * Math.hypot(...w);
-      return [coeff * w[0], coeff * w[1], coeff * w[2]];
-    };
-
-    const surfaceWind: Vec[] = new Array(n);
-    const upperWind: Vec[] = new Array(n);
-    const verticalWind = new Float64Array(n);
-    const windCurl = new Float64Array(n);
-    let verticalMean = 0;
-    for (let i = 0; i < n; i++) {
-      const atm = sampleAtmosphere(mesh.centers[i]);
-      surfaceWind[i] = atm.surfaceWindMS;
-      upperWind[i] = atm.upperWindMS;
-      verticalWind[i] = atm.verticalRawMS;
-      verticalMean += area[i] * atm.verticalRawMS;
     }
-    if (totalArea > 0) {
-      verticalMean /= totalArea;
-      for (let i = 0; i < n; i++) verticalWind[i] -= verticalMean;
-    }
-
-    const adj: { cell: number; width: number; distance: number }[][] =
-      Array.from({ length: n }, () => []);
-    const neighbors: number[][] = Array.from({ length: n }, () => []);
-    const upwind: { from: number; weight: number }[][] = Array.from(
-      { length: n },
-      () => [],
-    );
-    const upwindSum = new Float64Array(n);
-    for (const [a, b, u, v] of mesh.edges) {
-      const cA = mesh.centers[a],
-        cB = mesh.centers[b];
-      const arc = Math.atan2(Math.hypot(...cross(u, v)), dot(u, v));
-      const edgeDist = Math.atan2(Math.hypot(...cross(cA, cB)), dot(cA, cB));
-      neighbors[a].push(b);
-      neighbors[b].push(a);
-      if (edgeDist > 0) {
-        adj[a].push({ cell: b, width: arc, distance: edgeDist });
-        adj[b].push({ cell: a, width: arc, distance: edgeDist });
-      }
-      const mid = normalize(add(cA, cB));
-      const tau = windStressAt(mid);
-      const dVec: Vec = [v[0] - u[0], v[1] - u[1], v[2] - u[2]];
-      const orient =
-        dot(
-          cross(
-            [u[0] - cA[0], u[1] - cA[1], u[2] - cA[2]],
-            [v[0] - cA[0], v[1] - cA[1], v[2] - cA[2]],
-          ),
-          cA,
-        ) >= 0
-          ? 1
-          : -1;
-      const circ = orient * dot(tau, dVec) * radiusMeters;
-      windCurl[a] += circ;
-      windCurl[b] -= circ;
-
-      const d = dot(cB, mid);
-      const tang = normalize([
-        cB[0] - d * mid[0],
-        cB[1] - d * mid[1],
-        cB[2] - d * mid[2],
-      ]);
-      const flux =
-        dot(sampleAtmosphere(mid).surfaceWindMS, tang) * arc * radiusMeters;
-      if (flux > 0) {
-        upwind[b].push({ from: a, weight: flux });
-        upwindSum[b] += flux;
-      } else if (flux < 0) {
-        upwind[a].push({ from: b, weight: -flux });
-        upwindSum[a] += -flux;
-      }
-    }
-    for (let i = 0; i < n; i++)
-      windCurl[i] = area[i] > 0 ? windCurl[i] / area[i] : 0;
-
-    const satQ = (tC: number) => {
-      const t = Math.max(-60, Math.min(60, tC));
-      return (
-        Math.exp((17.67 * t) / (t + 243.5)) / Math.exp((17.67 * 15) / 258.5)
-      );
-    };
-    const lat = mesh.centers.map((c) =>
-      Math.asin(Math.max(-1, Math.min(1, c[2]))),
-    );
-    const elevRelSL = new Float64Array(n),
-      waterDepth = new Float64Array(n),
-      radTemp = new Float64Array(n),
-      tempC = new Float64Array(n),
-      tempAnomaly = new Float64Array(n),
-      oceanPsi = new Float64Array(n),
-      precip = new Float64Array(n),
-      ice = new Float64Array(n);
-    const oceanCurrent: Vec[] = Array.from({ length: n }, () => [0, 0, 0]);
-
-    const solveOceanGyres = () => {
-      oceanPsi.fill(0);
-      for (let i = 0; i < n; i++) oceanCurrent[i] = [0, 0, 0];
-      let oceanCount = 0;
-      for (let i = 0; i < n; i++) if (waterDepth[i] > 0) oceanCount++;
-      if (oceanCount === 0) return;
-
-      const deltaS = 0.08;
-      const rhsScale =
-        -(1e-6 * radiusMeters * radiusMeters) / (2 * kOmegaRadS * waterDensity);
-      const rows: { diag: number; rhs: number; off: [number, number][] }[] =
-        new Array(n);
-      for (let i = 0; i < n; i++) {
-        if (waterDepth[i] <= 0) {
-          rows[i] = { diag: 1, rhs: 0, off: [] };
-          continue;
-        }
-        const cI = mesh.centers[i];
-        const f = localFrame(cI);
-        const solidAngle = mesh.solid_angles[i];
-        const cosLat = Math.max(0.05, Math.hypot(cI[0], cI[1]));
-        let diag = oceanCount === n ? 0.05 : 1e-4;
-        let denomX = 0;
-        const eastTerms: [number, number][] = [];
-        const off = new Map<number, number>();
-        for (const nb of adj[i]) {
-          const cJ = mesh.centers[nb.cell];
-          const dc: Vec = [cJ[0] - cI[0], cJ[1] - cI[1], cJ[2] - cI[2]];
-          const dx = dot(dc, f.east);
-          const proj = dot(dc, cI);
-          const dir: Vec = [
-            dc[0] - proj * cI[0],
-            dc[1] - proj * cI[1],
-            dc[2] - proj * cI[2],
-          ];
-          const dNorm = Math.hypot(...dir);
-          const eComp = dNorm > 0 ? dot(dir, f.east) / dNorm : 0;
-          if (eComp > 0 && dx > 0) {
-            const w = eComp * nb.width;
-            eastTerms.push([nb.cell, w]);
-            denomX += w * dx;
-          }
-          const diffCoeff = (deltaS * nb.width) / (solidAngle * nb.distance);
-          diag += diffCoeff;
-          if (waterDepth[nb.cell] > 0)
-            off.set(nb.cell, (off.get(nb.cell) ?? 0) + diffCoeff);
-        }
-        if (denomX > 0) {
-          for (const [cell, w] of eastTerms) {
-            const betaCoeff = cosLat * (w / denomX);
-            diag += betaCoeff;
-            if (waterDepth[cell] > 0)
-              off.set(cell, (off.get(cell) ?? 0) + betaCoeff);
-          }
-        }
-        rows[i] = {
-          diag,
-          rhs: rhsScale * windCurl[i],
-          off: Array.from(off.entries()),
-        };
-      }
-
-      const omega = 1.3;
-      for (let sweep = 0; sweep < 90; sweep++) {
-        for (let i = 0; i < n; i++) {
-          if (waterDepth[i] <= 0) continue;
-          const row = rows[i];
-          let acc = row.rhs;
-          for (const [j, w] of row.off) acc += w * oceanPsi[j];
-          oceanPsi[i] = (1 - omega) * oceanPsi[i] + omega * (acc / row.diag);
-        }
-      }
-
-      for (let i = 0; i < n; i++) {
-        if (waterDepth[i] <= 0) continue;
-        const cI = mesh.centers[i];
-        const f = localFrame(cI);
-        let xx = 0,
-          xy = 0,
-          yy = 0,
-          bx = 0,
-          by = 0;
-        for (const nb of adj[i]) {
-          const cJ = mesh.centers[nb.cell];
-          const dc: Vec = [
-            (cJ[0] - cI[0]) * radiusMeters,
-            (cJ[1] - cI[1]) * radiusMeters,
-            (cJ[2] - cI[2]) * radiusMeters,
-          ];
-          const dx = dot(dc, f.east),
-            dy = dot(dc, f.north);
-          const dist2 = dx * dx + dy * dy;
-          if (!(dist2 > 0)) continue;
-          const w = 1 / dist2;
-          const dPsi = (oceanPsi[nb.cell] - oceanPsi[i]) * 1e6;
-          xx += w * dx * dx;
-          xy += w * dx * dy;
-          yy += w * dy * dy;
-          bx += w * dx * dPsi;
-          by += w * dy * dPsi;
-        }
-        const det = xx * yy - xy * xy;
-        if (det > 1e-24 * (xx + yy + 1)) {
-          const gx = (yy * bx - xy * by) / det;
-          const gy = (xx * by - xy * bx) / det;
-          let ux = (-gy * f.east[0] + gx * f.north[0]) / kGyreDepthMeters;
-          let uy = (-gy * f.east[1] + gx * f.north[1]) / kGyreDepthMeters;
-          let uz = (-gy * f.east[2] + gx * f.north[2]) / kGyreDepthMeters;
-          const spd = Math.hypot(ux, uy, uz);
-          if (spd > 2.5) {
-            ux *= 2.5 / spd;
-            uy *= 2.5 / spd;
-            uz *= 2.5 / spd;
-          }
-          oceanCurrent[i] = [ux, uy, uz];
-        }
-      }
-    };
-
-    const updateThermalField = (sl: number) => {
-      for (let i = 0; i < n; i++) {
-        if (airElev[i] >= sl) {
-          waterDepth[i] = 0;
-          elevRelSL[i] = airElev[i] - sl;
-        } else {
-          waterDepth[i] = loadFactor * (sl - airElev[i]);
-          elevRelSL[i] = -waterDepth[i];
-        }
-        const sLat = Math.sin(lat[i]);
-        radTemp[i] = 28 - 46 * sLat * sLat - 0.0065 * Math.max(0, elevRelSL[i]);
-      }
-
-      solveOceanGyres();
-
-      const kOceanHeat = 0.55;
-      const kAtmHeat = 0.45;
-      const oceanUpwind: { from: number; weight: number }[][] = Array.from(
-        { length: n },
-        () => [],
-      );
-      for (const [a, b, u, v] of mesh.edges) {
-        if (waterDepth[a] <= 0 || waterDepth[b] <= 0) continue;
-        const cA = mesh.centers[a],
-          cB = mesh.centers[b];
-        const arc = Math.atan2(Math.hypot(...cross(u, v)), dot(u, v));
-        const mid = normalize(add(cA, cB));
-        const d = dot(cB, mid);
-        const tang = normalize([
-          cB[0] - d * mid[0],
-          cB[1] - d * mid[1],
-          cB[2] - d * mid[2],
-        ]);
-        const uMid: Vec = [
-          0.5 * (oceanCurrent[a][0] + oceanCurrent[b][0]),
-          0.5 * (oceanCurrent[a][1] + oceanCurrent[b][1]),
-          0.5 * (oceanCurrent[a][2] + oceanCurrent[b][2]),
-        ];
-        const flux = dot(uMid, tang) * arc * radiusMeters;
-        if (flux > 0) oceanUpwind[b].push({ from: a, weight: flux });
-        else if (flux < 0) oceanUpwind[a].push({ from: b, weight: -flux });
-      }
-
-      let sst = Float64Array.from(radTemp),
-        sstNext = new Float64Array(n);
-      const kRelaxOcean = 5e-8;
-      const diffOcean =
-        0.04 * radiusMeters * radiusMeters * kRelaxOcean * kOceanHeat;
-      for (let iter = 0; iter < 28; iter++) {
-        for (let i = 0; i < n; i++) {
-          if (waterDepth[i] <= 0) {
-            sstNext[i] = radTemp[i];
-            continue;
-          }
-          const relaxW = kRelaxOcean * area[i];
-          let num = relaxW * radTemp[i],
-            den = relaxW;
-          for (const lk of oceanUpwind[i]) {
-            const w = kOceanHeat * lk.weight;
-            num += w * sst[lk.from];
-            den += w;
-          }
-          for (const nb of adj[i]) {
-            if (waterDepth[nb.cell] <= 0) continue;
-            const w = diffOcean * (nb.width / nb.distance);
-            num += w * sst[nb.cell];
-            den += w;
-          }
-          sstNext[i] = num / den;
-        }
-        const tmp = sst;
-        sst = sstNext;
-        sstNext = tmp;
-      }
-
-      let tAir = Float64Array.from(radTemp),
-        tNext = new Float64Array(n);
-      const kRelaxAtm = 1.5e-6;
-      const diffAtm = 0.03 * radiusMeters * radiusMeters * kRelaxAtm * kAtmHeat;
-      for (let iter = 0; iter < 28; iter++) {
-        for (let i = 0; i < n; i++) {
-          const subNorm = Math.max(
-            0,
-            Math.min(1, -verticalWind[i] / kOmegaScaleMS),
-          );
-          const adiabatic = 4.0 * subNorm;
-          const target =
-            (waterDepth[i] > 0
-              ? 0.25 * radTemp[i] + 0.75 * sst[i]
-              : radTemp[i]) + adiabatic;
-          const relaxW = kRelaxAtm * area[i];
-          let num = relaxW * target,
-            den = relaxW;
-          for (const lk of upwind[i]) {
-            const w = kAtmHeat * lk.weight;
-            num += w * tAir[lk.from];
-            den += w;
-          }
-          for (const nb of adj[i]) {
-            const w = diffAtm * (nb.width / nb.distance);
-            num += w * tAir[nb.cell];
-            den += w;
-          }
-          tNext[i] = num / den;
-        }
-        const tmp = tAir;
-        tAir = tNext;
-        tNext = tmp;
-      }
-      for (let i = 0; i < n; i++) {
-        tempC[i] = tAir[i];
-        tempAnomaly[i] = tempC[i] - radTemp[i];
-      }
-    };
-
-    const evaluateClimate = (sl: number) => {
-      updateThermalField(sl);
-      let q = new Float64Array(n),
-        qNext = new Float64Array(n);
-      for (let i = 0; i < n; i++)
-        q[i] = satQ(tempC[i]) * (waterDepth[i] > 0 ? 0.85 : 0.45);
-      for (let iter = 0; iter < 28; iter++) {
-        for (let i = 0; i < n; i++) {
-          let qIn = q[i],
-            hUp = Math.max(0, elevRelSL[i]);
-          if (upwindSum[i] > 0) {
-            let wQ = 0,
-              wH = 0;
-            for (const link of upwind[i]) {
-              wQ += link.weight * q[link.from];
-              wH += link.weight * Math.max(0, elevRelSL[link.from]);
-            }
-            qIn = wQ / upwindSum[i];
-            hUp = wH / upwindSum[i];
-          }
-          const qs = satQ(tempC[i]);
-          const sub = Math.max(
-            0,
-            Math.min(1, -verticalWind[i] / kOmegaScaleMS),
-          );
-          const asc = Math.max(0, Math.min(1, verticalWind[i] / kOmegaScaleMS));
-          const vertFactor = Math.max(0.05, 1 - 0.45 * sub + 0.35 * 0.45 * asc);
-          if (waterDepth[i] > 0) {
-            const recharged = 0.65 * qIn + 0.35 * (0.9 * qs);
-            precip[i] =
-              1.1 *
-              (0.45 * recharged + 0.55 * Math.max(0, recharged - qs)) *
-              vertFactor;
-            qNext[i] = Math.min(recharged, qs);
-          } else {
-            const liftKm = Math.max(0, elevRelSL[i] - hUp) / 1000;
-            const cond = Math.max(0, qIn - qs) + 1.8 * 0.22 * liftKm * qIn;
-            const loss = Math.min(0.85 * qIn, cond + 0.12 * qIn);
-            precip[i] = 1.1 * (loss / 0.25) * vertFactor;
-            qNext[i] = Math.max(0, qIn - loss);
-          }
-        }
-        const tmp = q;
-        q = qNext;
-        qNext = tmp;
-      }
-      let rawIce = 0;
-      for (let i = 0; i < n; i++) {
-        if (waterDepth[i] === 0 && tempC[i] < -2 && precip[i] > 0) {
-          ice[i] = Math.min(
-            3000,
-            900 * Math.sqrt(Math.max(0, (precip[i] * (-2 - tempC[i])) / 10)),
-          );
-        } else ice[i] = 0;
-        rawIce += area[i] * ice[i];
-      }
-      return rawIce;
-    };
-
-    const targetWater = 2686 * totalArea;
-    let seaLevel = solveSeaLevel(targetWater);
-    let rawIce = evaluateClimate(seaLevel);
-    let iceVolume = 0;
-    if (targetWater > 0 && rawIce > 0) {
-      let equiv = (rawIce * iceDensity) / waterDensity;
-      const maxIce = 0.85 * targetWater;
-      let scale = equiv > maxIce ? maxIce / equiv : 1;
-      seaLevel = solveSeaLevel(targetWater - equiv * scale);
-      rawIce = evaluateClimate(seaLevel);
-      equiv = (rawIce * iceDensity) / waterDensity;
-      scale = equiv > maxIce ? maxIce / equiv : 1;
-      for (let i = 0; i < n; i++) {
-        ice[i] *= scale;
-        iceVolume += area[i] * ice[i];
-      }
-      seaLevel = solveSeaLevel(
-        Math.max(0, targetWater - (iceVolume * iceDensity) / waterDensity),
-      );
-      updateThermalField(seaLevel);
-    } else ice.fill(0);
-
-    // Barnes (2014) Priority-Flood binary min-heap.
-    type Node = { f: number; h: number; id: number };
-    const heap: Node[] = [];
-    const less = (a: Node, b: Node) =>
-      a.f !== b.f ? a.f < b.f : a.h !== b.h ? a.h < b.h : a.id < b.id;
-    const push = (node: Node) => {
-      let i = heap.length;
-      heap.push(node);
-      while (i > 0) {
-        const p = (i - 1) >> 1;
-        if (!less(heap[i], heap[p])) break;
-        const tmp = heap[p];
-        heap[p] = heap[i];
-        heap[i] = tmp;
-        i = p;
-      }
-    };
-    const pop = () => {
-      const top = heap[0],
-        last = heap.pop()!;
-      if (heap.length) {
-        heap[0] = last;
-        let i = 0;
-        for (;;) {
-          const l = 2 * i + 1,
-            r = l + 1;
-          let best = i;
-          if (l < heap.length && less(heap[l], heap[best])) best = l;
-          if (r < heap.length && less(heap[r], heap[best])) best = r;
-          if (best === i) break;
-          const tmp = heap[i];
-          heap[i] = heap[best];
-          heap[best] = tmp;
-          i = best;
-        }
-      }
-      return top;
-    };
-
-    const visited = new Uint8Array(n);
-    const filled = new Float64Array(n),
-      lakeDepth = new Float64Array(n),
-      drainage = new Float64Array(n),
-      discharge = new Float64Array(n);
-    const downstream = new Int32Array(n).fill(-1),
-      hops = new Int32Array(n);
-    let oceanCells = 0;
-    for (let i = 0; i < n; i++) {
-      if (waterDepth[i] > 0) {
-        visited[i] = 1;
-        filled[i] = elevRelSL[i];
-        push({ f: filled[i], h: 0, id: i });
-        oceanCells++;
-      }
-    }
-    if (oceanCells === 0) {
-      let minCell = 0;
-      for (let i = 1; i < n; i++)
-        if (elevRelSL[i] < elevRelSL[minCell]) minCell = i;
-      visited[minCell] = 1;
-      filled[minCell] = elevRelSL[minCell];
-      push({ f: filled[minCell], h: 0, id: minCell });
-    }
-    while (heap.length) {
-      const top = pop();
-      for (const nb of neighbors[top.id]) {
-        if (visited[nb]) continue;
-        visited[nb] = 1;
-        downstream[nb] = top.id;
-        filled[nb] = Math.max(elevRelSL[nb], top.f);
-        lakeDepth[nb] = filled[nb] - elevRelSL[nb];
-        hops[nb] = top.h + 1;
-        push({ f: filled[nb], h: hops[nb], id: nb });
-      }
-    }
-    for (let i = 0; i < n; i++) {
-      if (waterDepth[i] > 0 || lakeDepth[i] > 0) continue;
-      let bestSlope = 0;
-      for (const nb of neighbors[i]) {
-        if (!(filled[nb] < filled[i])) continue;
-        const arc = Math.atan2(
-          Math.hypot(...cross(mesh.centers[i], mesh.centers[nb])),
-          dot(mesh.centers[i], mesh.centers[nb]),
-        );
-        if (arc > 0 && (filled[i] - filled[nb]) / arc > bestSlope) {
-          bestSlope = (filled[i] - filled[nb]) / arc;
-          downstream[i] = nb;
-        }
-      }
-    }
-    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) =>
-      filled[a] !== filled[b]
-        ? filled[b] - filled[a]
-        : hops[a] !== hops[b]
-          ? hops[b] - hops[a]
-          : b - a,
-    );
-    for (let i = 0; i < n; i++) {
-      if (waterDepth[i] === 0) {
-        drainage[i] = area[i];
-        discharge[i] = (area[i] * precip[i]) / 31557600;
-      }
-    }
-    for (const i of order) {
-      if (waterDepth[i] > 0) continue;
-      const sink = downstream[i];
-      if (sink >= 0) {
-        drainage[sink] += drainage[i];
-        discharge[sink] += discharge[i];
-      }
-    }
-
-    const landBins = new Float64Array(48),
-      oceanBins = new Float64Array(48);
-    let landArea = 0,
-      oceanArea = 0,
-      landElevSum = 0,
-      oceanDepthSum = 0,
-      precipSum = 0;
-    const cells: CellSurfaceView[] = [];
-    for (let i = 0; i < n; i++) {
-      precipSum += area[i] * precip[i];
-      const bin = Math.max(
-        0,
-        Math.min(47, Math.floor((elevRelSL[i] + 12000) / 500)),
-      );
-      if (waterDepth[i] > 0) {
-        oceanArea += area[i];
-        oceanDepthSum += area[i] * waterDepth[i];
-        oceanBins[bin] += area[i];
-      } else {
-        landArea += area[i];
-        landElevSum += area[i] * elevRelSL[i];
-        landBins[bin] += area[i];
-      }
-      cells.push({
-        airLoadedElevationMeters: airElev[i],
-        elevationMeters: elevRelSL[i],
-        waterDepthMeters: waterDepth[i],
-        thermalSubsidenceMeters: thermalSub[i],
-        crustalAgeMyr: crustalAge[i],
-        oceanFraction: oceanFrac[i],
-        radiativeTempC: radTemp[i],
-        temperatureC: tempC[i],
-        temperatureAnomalyC: tempAnomaly[i],
-        surfaceWindMS: surfaceWind[i],
-        upperWindMS: upperWind[i],
-        verticalWindMS: verticalWind[i],
-        oceanStreamfunction: oceanPsi[i],
-        oceanCurrentMS: oceanCurrent[i],
-        precipitationMetersYr: precip[i],
-        iceThicknessMeters: ice[i],
-        filledElevationMeters: filled[i],
-        lakeDepthMeters: lakeDepth[i],
-        downstreamCell: downstream[i],
-        drainageAreaM2: drainage[i],
-        dischargeM3S: discharge[i],
-      });
-    }
-    let bestLand = -1,
-      bestOcean = -1;
-    for (let b = 0; b < 48; b++) {
-      if (landBins[b] > 0 && (bestLand < 0 || landBins[b] > landBins[bestLand]))
-        bestLand = b;
-      if (
-        oceanBins[b] > 0 &&
-        (bestOcean < 0 || oceanBins[b] > oceanBins[bestOcean])
-      )
-        bestOcean = b;
-    }
-    const continentalModeMeters =
-      bestLand >= 0 ? -12000 + (bestLand + 0.5) * 500 : 0;
-    const oceanicModeMeters =
-      bestOcean >= 0 ? -12000 + (bestOcean + 0.5) * 500 : 0;
     this.cachedSurface = {
       timeMyr: this.data.elapsed_myr,
-      seaLevelMeters: seaLevel,
-      oceanVolumeM3: oceanDepthSum,
-      iceVolumeM3: iceVolume,
-      landFraction: landArea / totalArea,
-      meanLandElevationMeters: landArea > 0 ? landElevSum / landArea : 0,
-      meanOceanDepthMeters: oceanArea > 0 ? oceanDepthSum / oceanArea : 0,
-      meanPrecipitationMetersYr: precipSum / totalArea,
-      continentalModeMeters,
-      oceanicModeMeters,
-      bimodalSeparationMeters:
-        bestLand >= 0 && bestOcean >= 0
-          ? continentalModeMeters - oceanicModeMeters
-          : 0,
+      seaLevelMeters: src.sea_level_m,
+      oceanVolumeM3: src.ocean_volume_m3,
+      iceVolumeM3: src.ice_volume_m3,
+      landFraction: src.land_fraction,
+      meanLandElevationMeters: src.mean_land_elevation_m,
+      meanOceanDepthMeters: src.mean_ocean_depth_m,
+      meanPrecipitationMetersYr: src.mean_precip_m_yr,
+      continentalModeMeters: src.continental_mode_m,
+      oceanicModeMeters: src.oceanic_mode_m,
+      bimodalSeparationMeters: src.bimodal_separation_m,
       cells,
     };
     return this.cachedSurface;
@@ -2005,597 +1331,139 @@ export class Run {
         }
       : undefined;
 
-    if (this.data.eras) {
-      const ce = this.data.eras;
-      const n = mesh.centers.length;
-      const biomeIds = new Int32Array(n);
-      const biomeKeys: string[] = new Array(n);
-      const biomeNames: string[] = new Array(n);
-      const nppKgCM2Yr = new Float64Array(n);
-      const biomassKgCM2 = new Float64Array(n);
-      const soilDepthMeters = new Float64Array(n);
-      const ownerFaction = new Int32Array(n).fill(-1);
-      const wildnessIndex = new Float64Array(n);
-      const civilizationIndex = new Float64Array(n);
-      const artifactDensity = new Float64Array(n);
-      const distinct = new Set<string>();
-      for (let i = 0; i < n; i++) {
-        const bc = ce.biosphere.cells[i];
-        const keyIdx = BIOME_KEYS.indexOf(bc.biome_id);
-        biomeIds[i] = keyIdx >= 0 ? keyIdx : 4;
-        biomeKeys[i] = bc.biome_id;
-        biomeNames[i] = bc.biome_name || bc.biome_id;
-        distinct.add(bc.biome_id);
-        nppKgCM2Yr[i] = bc.npp;
-        biomassKgCM2[i] = bc.biomass;
-        soilDepthMeters[i] = bc.soil_depth_m;
-        ownerFaction[i] = ce.civilization.owner_faction[i] ?? -1;
-        const w =
-          ce.civilization.wildness_index?.[i] ??
-          (ownerFaction[i] >= 0 ? 0.25 : 0.85);
-        wildnessIndex[i] = w;
-        civilizationIndex[i] = ce.civilization.civilization_index?.[i] ?? 1 - w;
-        artifactDensity[i] = ce.civilization.artifact_field[i]?.density ?? 0;
-      }
-      const factions = ce.civilization.factions.map((f) => ({
-        id: f.id,
-        name: f.name,
-        archetypeId: f.archetype_id,
-        eraId: f.era_id,
-        scaleId: f.scale_id,
-        capitalCell: f.capital_cell,
-        population: f.population,
-        treasury: f.treasury,
-        culture: f.culture,
-        exploredCount: f.explored_count,
-        discoveredTechs: f.discovered_techs ?? [],
-      }));
-      const discoveries = (ce.civilization.discoveries ?? []).map((d) => ({
-        year: d.year,
-        factionId: d.faction_id,
-        cell: d.cell,
-        category: d.category,
-        summary: d.summary,
-      }));
-      const civHistory = (ce.civilization.history ?? []).map((h) => ({
-        year: h.year,
-        stepIndex: h.step_index,
-        settledLandFraction: h.settled_land_fraction,
-        ownerFaction: Int32Array.from(h.owner_faction),
-        factionScales: h.faction_scales ?? [],
-        factionEras: h.faction_eras ?? [],
-        factionPopulations: h.faction_populations ?? [],
-        settlementCount: h.settlement_count,
-        roadCount: h.road_count,
-      }));
-      const settlements = ce.civilization.settlements.map((s) => ({
-        id: s.id,
-        cell: s.cell,
-        factionId: s.faction_id,
-        tier: s.tier,
-        site: coordinates(mesh.centers[s.cell]),
-      }));
-      const roads = ce.civilization.roads.map((r) => ({
-        a: coordinates(mesh.centers[r.from_cell]),
-        b: coordinates(mesh.centers[r.to_cell]),
-      }));
-      const eraEvents: PlanetaryErasView["eraEvents"] = [
-        ...ce.biosphere.events.map((e) => ({
-          era: "biosphere",
-          category: e.type,
-          timeLabel: `${e.time_kyr.toFixed(1)} kyr`,
-          cell: e.cell,
-          summary: e.summary,
-        })),
-        ...ce.biosphere.custom_events.map((e) => ({
-          era: "custom",
-          category: `${e.era}: ${e.category}`,
-          timeLabel: `${e.time.toFixed(1)} kyr`,
-          cell: e.cell,
-          summary: `[${e.rule_id}] ${e.summary}`,
-        })),
-        ...ce.civilization.events.map((e) => ({
-          era: "civilization",
-          category: e.type,
-          timeLabel: `${Math.round(e.year)} yr`,
-          cell: e.cell,
-          summary: e.summary,
-        })),
-        ...discoveries.map((d) => ({
-          era: "discovery",
-          category: d.category,
-          timeLabel: `${Math.round(d.year)} yr`,
-          cell: d.cell,
-          summary: d.summary,
-        })),
-        ...ce.civilization.custom_events.map((e) => ({
-          era: "custom",
-          category: `${e.era}: ${e.category}`,
-          timeLabel: `${Math.round(e.time)} yr`,
-          cell: e.cell,
-          summary: `[${e.rule_id}] ${e.summary}`,
-        })),
-        ...ce.equilibrium.events.map((e) => ({
-          era: "equilibrium",
-          category: e.type,
-          timeLabel: `M${e.month}`,
-          cell: e.cell,
-          summary: e.summary,
-        })),
-        ...ce.equilibrium.custom_events.map((e) => ({
-          era: "custom",
-          category: `${e.era}: ${e.category}`,
-          timeLabel: `M${Math.round(e.time)}`,
-          cell: e.cell,
-          summary: `[${e.rule_id}] ${e.summary}`,
-        })),
-      ];
-      this.cachedEras = {
-        source: "cpp",
-        biomeIds,
-        biomeKeys,
-        biomeNames,
-        nppKgCM2Yr,
-        biomassKgCM2,
-        soilDepthMeters,
-        ownerFaction,
-        wildnessIndex,
-        civilizationIndex,
-        factionNames: factions.map((f) => f.name),
-        planet: {
-          obliquityDeg: ce.planet.obliquity_deg,
-          solarConstantWM2: ce.planet.solar_constant_w_m2,
-          tidalFactor: ce.planet.tidal_factor,
-          regimeState: ce.planet.regime_state,
-        },
-        factions,
-        diplomacy: ce.civilization.diplomacy,
-        discoveries,
-        civHistory,
-        equilibriumMonthly: ce.equilibrium.monthly.map((m) => ({
-          month: m.month,
-          meanTempC: m.mean_temp_c,
-          meanPrecipMYr: m.mean_precip_m_yr,
-          meanSoilMoisture: m.mean_soil_moisture,
-          meanLandSoilMoisture: m.mean_land_soil_moisture,
-          globalNpp: m.global_npp,
-          economicBalance: m.economic_balance,
-        })),
-        finalYear: (ce.equilibrium.final_year ?? []).map((fy) => ({
-          monthOfYear: fy.month_of_year,
-          solarDeclinationDeg: fy.solar_declination_deg,
-          orbitalRadiusAU: fy.orbital_radius_au,
-          orbitalAngleRad: fy.orbital_angle_rad,
-          moonPhaseRad: fy.moon_phase_rad,
-          tidalFactor: fy.tidal_factor,
-          itczShiftDeg: fy.itcz_shift_deg,
-          meanTempC: fy.mean_temp_c,
-          meanPrecipMYr: fy.mean_precip_m_yr,
-          meanSoilMoisture: fy.mean_soil_moisture,
-          meanLandSoilMoisture: fy.mean_land_soil_moisture,
-          globalRunoffM3S: fy.global_runoff_m3_s,
-          globalNpp: fy.global_npp,
-          economicBalance: fy.economic_balance,
-          tempC: Float64Array.from(fy.temp_c),
-          precipMYr: Float64Array.from(fy.precip_m_yr),
-          soilMoisture: Float64Array.from(fy.soil_moisture),
-          runoffM3S: Float64Array.from(fy.runoff_m3_s),
-          verticalWindMS: Float64Array.from(fy.vertical_wind_m_s),
-          windScale: Float64Array.from(fy.wind_scale),
-          oceanCurrentScale: Float64Array.from(fy.ocean_current_scale),
-          windEastMS: fy.wind_east_m_s
-            ? Float64Array.from(fy.wind_east_m_s)
-            : undefined,
-          windNorthMS: fy.wind_north_m_s
-            ? Float64Array.from(fy.wind_north_m_s)
-            : undefined,
-          oceanEastMS: fy.ocean_east_m_s
-            ? Float64Array.from(fy.ocean_east_m_s)
-            : undefined,
-          oceanNorthMS: fy.ocean_north_m_s
-            ? Float64Array.from(fy.ocean_north_m_s)
-            : undefined,
-          harvest: Float64Array.from(fy.harvest),
-          surfacePressureHPa: fy.surface_pressure_hpa
-            ? Float64Array.from(fy.surface_pressure_hpa)
-            : undefined,
-          snowDepthM: fy.snow_depth_m
-            ? Float64Array.from(fy.snow_depth_m)
-            : undefined,
-          snowlineElevM: fy.snowline_elev_m
-            ? Float64Array.from(fy.snowline_elev_m)
-            : undefined,
-          groundwaterM: fy.groundwater_m
-            ? Float64Array.from(fy.groundwater_m)
-            : undefined,
-          baseflowM3S: fy.baseflow_m3_s
-            ? Float64Array.from(fy.baseflow_m3_s)
-            : undefined,
-          lakeDepthM: fy.lake_depth_m
-            ? Float64Array.from(fy.lake_depth_m)
-            : undefined,
-        })),
-        eraEvents,
-        chunkStore,
-        settlements,
-        roads,
-        artifactDensity,
-        settledLandFraction: ce.civilization.settled_land_fraction,
-        distinctBiomes: distinct.size,
-        monthsSimulated: ce.equilibrium.months_simulated,
-        isBoundedStable: ce.equilibrium.is_bounded_stable,
-        maxYearDriftC: ce.equilibrium.max_year_to_year_temp_drift_c,
-        meanEconBalance: ce.equilibrium.mean_economic_balance,
-      };
-      return this.cachedEras;
-    }
-
-    const surf = this.surface();
-    const n = surf.cells.length;
-    const radiusM = this.data.configuration.radius_km * 1000;
-    const adj: number[][] = Array.from({ length: n }, () => []);
-    for (const [a, b] of mesh.edges) {
-      adj[a].push(b);
-      adj[b].push(a);
-    }
-
+    const ce = this.data.eras;
+    if (!ce)
+      throw Error("Missing C++ eras payload; run DeriviaSim with --eras.");
+    const n = mesh.centers.length;
     const biomeIds = new Int32Array(n);
     const biomeKeys: string[] = new Array(n);
     const biomeNames: string[] = new Array(n);
     const nppKgCM2Yr = new Float64Array(n);
     const biomassKgCM2 = new Float64Array(n);
     const soilDepthMeters = new Float64Array(n);
-    const hab = new Float64Array(n);
-    const mineral = new Float64Array(n);
-    const distinct = new Set<number>();
-    const fixedParcels = this.fixedFrame();
-
-    for (let i = 0; i < n; i++) {
-      const c = surf.cells[i];
-      const bId = classifyBiomeId(
-        c.temperatureC,
-        c.precipitationMetersYr,
-        c.elevationMeters,
-      );
-      biomeIds[i] = bId;
-      biomeKeys[i] = BIOME_KEYS[bId];
-      biomeNames[i] = BIOME_NAMES[bId];
-      distinct.add(bId);
-      if (c.waterDepthMeters > 0) {
-        nppKgCM2Yr[i] =
-          c.waterDepthMeters < 200 && c.temperatureC > 18 ? 0.35 : 0.12;
-        biomassKgCM2[i] = 0.02;
-        soilDepthMeters[i] = c.waterDepthMeters < 200 ? 0.45 : 0.2;
-      } else {
-        const nppT = 1.5 / (1 + Math.exp(1.315 - 0.119 * c.temperatureC));
-        const nppP = 1.5 * (1 - Math.exp(-0.664 * c.precipitationMetersYr));
-        nppKgCM2Yr[i] = bId === 0 ? 0 : Math.min(nppT, nppP);
-        biomassKgCM2[i] = nppKgCM2Yr[i] * 14;
-        soilDepthMeters[i] = Math.max(
-          0.02,
-          Math.min(
-            3.0,
-            0.15 +
-              1.35 * (biomassKgCM2[i] / 14) +
-              0.15 * c.precipitationMetersYr,
-          ),
-        );
-      }
-
-      if (
-        c.waterDepthMeters === 0 &&
-        c.iceThicknessMeters <= 5 &&
-        c.elevationMeters <= 3600 &&
-        bId !== 0
-      ) {
-        const tOpt = Math.exp(-0.5 * ((c.temperatureC - 15) / 11) ** 2);
-        const pOpt = Math.max(
-          0.08,
-          Math.min(1.3, c.precipitationMetersYr / 0.85),
-        );
-        const pScore = pOpt > 1 ? Math.max(0.55, 1.35 - 0.25 * pOpt) : pOpt;
-        const elevPen = Math.max(
-          0.05,
-          Math.min(1, 1 - Math.max(0, c.elevationMeters - 400) / 3400),
-        );
-        const riv = Math.min(0.35, 0.06 * Math.log10(1 + c.dischargeM3S));
-        hab[i] = Math.min(1, 0.75 * tOpt * pScore * elevPen + riv);
-      }
-      const diffCount = fixedParcels[i].crust.filter(
-        (l) => l.elements_kg,
-      ).length;
-      mineral[i] = Math.min(
-        1,
-        0.25 + 0.12 * diffCount + 0.1 * (1 - c.oceanFraction),
-      );
-    }
-
     const ownerFaction = new Int32Array(n).fill(-1);
-    const ranked = Array.from({ length: n }, (_, i) => i)
-      .filter((i) => hab[i] > 0.25)
-      .sort((a, b) => hab[b] - hab[a]);
-    const capitals: number[] = [];
-    const factionNames: string[] = [];
-    const settlements: PlanetaryErasView["settlements"] = [];
-    const roads: PlanetaryErasView["roads"] = [];
-    for (const c of ranked) {
-      if (capitals.length >= 5) break;
-      if (
-        capitals.some((cap) => dot(mesh.centers[c], mesh.centers[cap]) > 0.65)
-      )
-        continue;
-      const fId = capitals.length;
-      capitals.push(c);
-      factionNames.push(`Polity ${fId + 1}`);
-      ownerFaction[c] = fId;
-      settlements.push({
-        id: settlements.length,
-        cell: c,
-        factionId: fId,
-        tier: 2,
-        site: coordinates(mesh.centers[c]),
-      });
-    }
-    if (capitals.length === 0 && ranked.length > 0) {
-      ownerFaction[ranked[0]] = 0;
-      factionNames.push("Polity 1");
-      settlements.push({
-        id: 0,
-        cell: ranked[0],
-        factionId: 0,
-        tier: 2,
-        site: coordinates(mesh.centers[ranked[0]]),
-      });
-    }
-
-    let totalLand = 0,
-      settledArea = 0;
-    for (let i = 0; i < n; i++) {
-      if (surf.cells[i].waterDepthMeters === 0) {
-        totalLand += this.areas[i];
-        if (ownerFaction[i] >= 0) settledArea += this.areas[i];
-      }
-    }
-    const maxSettled = 0.72;
-    const artifactDensity = new Float64Array(n);
-    const seed = this.data.configuration.seed;
-    for (let stepIdx = 0; stepIdx < 24; stepIdx++) {
-      const curCount = settlements.length;
-      for (let sIdx = 0; sIdx < curCount; sIdx++) {
-        const src = settlements[sIdx];
-        if (totalLand > 0 && settledArea / totalLand >= maxSettled) break;
-        let bestNb = -1,
-          bestH = 0.28;
-        for (const nb of adj[src.cell]) {
-          if (ownerFaction[nb] < 0 && hab[nb] > bestH) {
-            bestH = hab[nb];
-            bestNb = nb;
-          }
-        }
-        if (
-          bestNb >= 0 &&
-          terrainHash01(seed, src.factionId, bestNb, stepIdx, 9) < 0.45 * bestH
-        ) {
-          ownerFaction[bestNb] = src.factionId;
-          settledArea += this.areas[bestNb];
-          const tier = stepIdx > 18 ? 4 : stepIdx > 10 ? 3 : 2;
-          settlements.push({
-            id: settlements.length,
-            cell: bestNb,
-            factionId: src.factionId,
-            tier,
-            site: coordinates(mesh.centers[bestNb]),
-          });
-          roads.push({
-            a: coordinates(mesh.centers[src.cell]),
-            b: coordinates(mesh.centers[bestNb]),
-          });
-        }
-      }
-      for (const s of settlements) {
-        const c = surf.cells[s.cell];
-        const pres = Math.max(
-          0.1,
-          Math.min(1, 0.75 * Math.min(1, 1.2 - 0.35 * c.precipitationMetersYr)),
-        );
-        artifactDensity[s.cell] += 0.08 * s.tier * pres;
-      }
-    }
-
-    const tempArr = new Float64Array(n);
-    const moistArr = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      tempArr[i] = surf.cells[i].temperatureC;
-      moistArr[i] =
-        surf.cells[i].waterDepthMeters > 0
-          ? 1.0
-          : Math.max(
-              0.05,
-              Math.min(0.95, 0.45 * surf.cells[i].precipitationMetersYr),
-            );
-    }
-    let y9Sum = 0,
-      y10Sum = 0,
-      econSum = 0;
-    const lat = mesh.centers.map((c) =>
-      Math.asin(Math.max(-1, Math.min(1, c[2]))),
-    );
-    const totalArea = 4 * Math.PI * radiusM * radiusM;
-    const equilibriumMonthly: PlanetaryErasView["equilibriumMonthly"] = [];
-    const finalYear: SeasonalMonthView[] = [];
-    for (let m = 0; m < 120; m++) {
-      const monthOfYear = m % 12;
-      const phase = (2 * Math.PI * monthOfYear) / 12;
-      const decl = 0.4091 * Math.sin(phase);
-      const declDeg = (decl * 180) / Math.PI;
-      const itczDeg = 0.55 * declDeg;
-      const itczRad = (itczDeg * Math.PI) / 180;
-      const moonPhaseRad = ((m * 365.25) / 12 / 27.321661) * 2 * Math.PI;
-      const tidalFactor = Math.max(
-        0.7,
-        Math.min(1.4, 0.95 + 0.4 * Math.abs(Math.cos(moonPhaseRad))),
-      );
-
-      let meanT = 0,
-        meanP = 0,
-        meanM = 0,
-        supply = 0,
-        demand = 0,
-        nppGlobal = 0,
-        globalRunoffM3S = 0;
-      const recordFinal = m >= 108;
-      const fTemp = recordFinal ? new Float64Array(n) : undefined;
-      const fPrecip = recordFinal ? new Float64Array(n) : undefined;
-      const fMoist = recordFinal ? new Float64Array(n) : undefined;
-      const fRunoff = recordFinal ? new Float64Array(n) : undefined;
-      const fOmega = recordFinal ? new Float64Array(n) : undefined;
-      const fWind = recordFinal ? new Float64Array(n) : undefined;
-      const fOcean = recordFinal ? new Float64Array(n) : undefined;
-      const fHarvest = recordFinal ? new Float64Array(n) : undefined;
-      let wArea = 0;
-
-      for (let i = 0; i < n; i++) {
-        const c = surf.cells[i];
-        const isOcean = c.waterDepthMeters > 0;
-        const shift =
-          14 * Math.sin(lat[i]) * Math.sin(decl) * (isOcean ? 0.35 : 0.9);
-        tempArr[i] +=
-          (isOcean ? 0.14 : 0.42) * (c.temperatureC + shift - tempArr[i]);
-        const seasonMonsoon =
-          1 + 0.25 * Math.sin(phase + (lat[i] >= 0 ? -1.2 : 1.9));
-        const pRate =
-          c.precipitationMetersYr *
-          Math.max(0.55, Math.min(1.45, seasonMonsoon));
-        if (!isOcean) {
-          const evap =
-            0.35 *
-            Math.max(
-              0.1,
-              Math.exp(0.04 * Math.max(-20, Math.min(40, tempArr[i]))) * 0.5,
-            );
-          moistArr[i] = Math.max(
-            0.02,
-            Math.min(1.0, moistArr[i] + (pRate - evap * moistArr[i]) / 12),
-          );
-        }
-        const harv = isOcean
-          ? 0
-          : nppKgCM2Yr[i] * moistArr[i] * (tempArr[i] > 2 ? 1 : 0.05);
-        meanT += this.areas[i] * tempArr[i];
-        meanP += this.areas[i] * pRate;
-        meanM += this.areas[i] * moistArr[i];
-        nppGlobal += this.areas[i] * harv;
-        if (!isOcean && ownerFaction[i] >= 0) {
-          supply += harv * 1.4 + 0.15 * mineral[i];
-          demand += 0.38;
-        }
-        if (recordFinal) {
-          fTemp![i] = tempArr[i];
-          fPrecip![i] = pRate;
-          fMoist![i] = moistArr[i];
-          const ro = isOcean ? 0 : c.dischargeM3S * seasonMonsoon;
-          fRunoff![i] = ro;
-          globalRunoffM3S += ro;
-          fHarvest![i] = harv;
-          const latEff = Math.max(
-            -0.5 * Math.PI,
-            Math.min(0.5 * Math.PI, lat[i] - itczRad),
-          );
-          const omega = 0.014 * Math.cos(3 * latEff) * Math.cos(latEff);
-          fOmega![i] = omega;
-          wArea += this.areas[i] * omega;
-          const hemi = lat[i] >= 0 ? 1 : -1;
-          const monsoonLand = !isOcean && Math.abs(lat[i]) < 0.45;
-          fWind![i] = monsoonLand
-            ? (1 + 0.55 * Math.sin(phase) * hemi) *
-              (Math.sin(phase) * hemi < -0.5 ? -1 : 1)
-            : Math.max(0.65, Math.min(1.45, 1 + 0.25 * Math.sin(phase) * hemi));
-          fOcean![i] = Math.max(
-            0.65,
-            Math.min(
-              1.5,
-              tidalFactor *
-                (1 + 0.18 * Math.cos(phase - (hemi > 0 ? 0 : Math.PI))),
-            ),
-          );
-        }
-      }
-      meanT /= totalArea;
-      meanP /= totalArea;
-      meanM /= totalArea;
-      const econBal = supply / Math.max(1, demand);
-      econSum += econBal;
-      equilibriumMonthly.push({
-        month: m,
-        meanTempC: meanT,
-        meanPrecipMYr: meanP,
-        meanSoilMoisture: meanM,
-        globalNpp: nppGlobal,
-        economicBalance: econBal,
-      });
-      if (recordFinal) {
-        const wBias = wArea / totalArea;
-        for (let i = 0; i < n; i++) fOmega![i] -= wBias;
-        finalYear.push({
-          monthOfYear,
-          solarDeclinationDeg: declDeg,
-          orbitalRadiusAU: 1.0,
-          orbitalAngleRad: phase,
-          moonPhaseRad: moonPhaseRad % (2 * Math.PI),
-          tidalFactor,
-          itczShiftDeg: itczDeg,
-          meanTempC: meanT,
-          meanPrecipMYr: meanP,
-          meanSoilMoisture: meanM,
-          globalRunoffM3S,
-          globalNpp: nppGlobal,
-          economicBalance: econBal,
-          tempC: fTemp!,
-          precipMYr: fPrecip!,
-          soilMoisture: fMoist!,
-          runoffM3S: fRunoff!,
-          verticalWindMS: fOmega!,
-          windScale: fWind!,
-          oceanCurrentScale: fOcean!,
-          harvest: fHarvest!,
-        });
-      }
-      if (m >= 96 && m < 108) y9Sum += meanT;
-      else if (m >= 108) y10Sum += meanT;
-    }
-    const maxYearDriftC = Math.abs(y10Sum / 12 - y9Sum / 12);
+    const maxExplorationTier = new Uint8Array(n);
     const wildnessIndex = new Float64Array(n);
     const civilizationIndex = new Float64Array(n);
+    const artifactDensity = new Float64Array(n);
+    const distinct = new Set<string>();
     for (let i = 0; i < n; i++) {
+      const bc = ce.biosphere.cells[i];
+      const keyIdx = BIOME_KEYS.indexOf(bc.biome_id);
+      biomeIds[i] = keyIdx >= 0 ? keyIdx : 4;
+      biomeKeys[i] = bc.biome_id;
+      biomeNames[i] = bc.biome_name || bc.biome_id;
+      distinct.add(bc.biome_id);
+      nppKgCM2Yr[i] = bc.npp;
+      biomassKgCM2[i] = bc.biomass;
+      soilDepthMeters[i] = bc.soil_depth_m;
+      ownerFaction[i] = ce.civilization.owner_faction[i] ?? -1;
+      maxExplorationTier[i] = ce.civilization.max_exploration_tier?.[i] ?? 0;
       const w =
-        surf.cells[i].waterDepthMeters > 0
-          ? 0.9
-          : ownerFaction[i] >= 0
-            ? 0.25
-            : 0.88;
+        ce.civilization.wildness_index?.[i] ??
+        (ownerFaction[i] >= 0 ? 0.25 : 0.85);
       wildnessIndex[i] = w;
-      civilizationIndex[i] = 1 - w;
+      civilizationIndex[i] = ce.civilization.civilization_index?.[i] ?? 1 - w;
+      artifactDensity[i] = ce.civilization.artifact_field[i]?.density ?? 0;
     }
-    const factions: PlanetaryErasView["factions"] = factionNames.map(
-      (name, idx) => ({
-        id: idx,
-        name,
-        archetypeId: "preview",
-        eraId: "EarlyModern1930s",
-        scaleId: "Kingdom",
-        capitalCell: settlements[idx]?.cell ?? 0,
-        population: 45000,
-        treasury: 1200,
-        culture: 80,
-        exploredCount: Math.round(n * 0.25),
-        discoveredTechs: ["agriculture", "pottery_trade", "iron_working"],
-      }),
-    );
-    const diplomacy = factionNames.map((_, a) =>
-      factionNames.map((__, b) => (a === b ? "Neutral" : "Neutral")),
-    );
+    const factions = ce.civilization.factions.map((f) => ({
+      id: f.id,
+      name: f.name,
+      archetypeId: f.archetype_id,
+      eraId: f.era_id,
+      scaleId: f.scale_id,
+      capitalCell: f.capital_cell,
+      population: f.population,
+      treasury: f.treasury,
+      culture: f.culture,
+      exploredCount: f.explored_count,
+      detailedCount: f.detailed_count,
+      surveyedCount: f.surveyed_count,
+      rumoredCount: f.rumored_count,
+      discoveredTechs: f.discovered_techs ?? [],
+    }));
+    const discoveries = (ce.civilization.discoveries ?? []).map((d) => ({
+      year: d.year,
+      factionId: d.faction_id,
+      cell: d.cell,
+      category: d.category,
+      summary: d.summary,
+    }));
+    const civHistory = (ce.civilization.history ?? []).map((h) => ({
+      year: h.year,
+      stepIndex: h.step_index,
+      settledLandFraction: h.settled_land_fraction,
+      ownerFaction: Int32Array.from(h.owner_faction),
+      factionScales: h.faction_scales ?? [],
+      factionEras: h.faction_eras ?? [],
+      factionPopulations: h.faction_populations ?? [],
+      settlementCount: h.settlement_count,
+      roadCount: h.road_count,
+    }));
+    const settlements = ce.civilization.settlements.map((s) => ({
+      id: s.id,
+      cell: s.cell,
+      factionId: s.faction_id,
+      tier: s.tier,
+      site: coordinates(mesh.centers[s.cell]),
+    }));
+    const roads = ce.civilization.roads.map((r) => ({
+      a: coordinates(mesh.centers[r.from_cell]),
+      b: coordinates(mesh.centers[r.to_cell]),
+    }));
+    const eraEvents: PlanetaryErasView["eraEvents"] = [
+      ...ce.biosphere.events.map((e) => ({
+        era: "biosphere",
+        category: e.type,
+        timeLabel: `${e.time_kyr.toFixed(1)} kyr`,
+        cell: e.cell,
+        summary: e.summary,
+      })),
+      ...ce.biosphere.custom_events.map((e) => ({
+        era: "custom",
+        category: `${e.era}: ${e.category}`,
+        timeLabel: `${e.time.toFixed(1)} kyr`,
+        cell: e.cell,
+        summary: `[${e.rule_id}] ${e.summary}`,
+      })),
+      ...ce.civilization.events.map((e) => ({
+        era: "civilization",
+        category: e.type,
+        timeLabel: `${Math.round(e.year)} yr`,
+        cell: e.cell,
+        summary: e.summary,
+      })),
+      ...discoveries.map((d) => ({
+        era: "discovery",
+        category: d.category,
+        timeLabel: `${Math.round(d.year)} yr`,
+        cell: d.cell,
+        summary: d.summary,
+      })),
+      ...ce.civilization.custom_events.map((e) => ({
+        era: "custom",
+        category: `${e.era}: ${e.category}`,
+        timeLabel: `${Math.round(e.time)} yr`,
+        cell: e.cell,
+        summary: `[${e.rule_id}] ${e.summary}`,
+      })),
+      ...ce.equilibrium.events.map((e) => ({
+        era: "equilibrium",
+        category: e.type,
+        timeLabel: `M${e.month}`,
+        cell: e.cell,
+        summary: e.summary,
+      })),
+      ...ce.equilibrium.custom_events.map((e) => ({
+        era: "custom",
+        category: `${e.era}: ${e.category}`,
+        timeLabel: `M${Math.round(e.time)}`,
+        cell: e.cell,
+        summary: `[${e.rule_id}] ${e.summary}`,
+      })),
+    ];
     this.cachedEras = {
-      source: "preview",
+      source: "cpp",
       biomeIds,
       biomeKeys,
       biomeNames,
@@ -2603,38 +1471,94 @@ export class Run {
       biomassKgCM2,
       soilDepthMeters,
       ownerFaction,
+      maxExplorationTier,
       wildnessIndex,
       civilizationIndex,
-      factionNames,
+      factionNames: factions.map((f) => f.name),
       planet: {
-        obliquityDeg: 23.44,
-        solarConstantWM2: 1361,
-        tidalFactor: 1.0,
-        regimeState: "Interglacial",
+        obliquityDeg: ce.planet.obliquity_deg,
+        solarConstantWM2: ce.planet.solar_constant_w_m2,
+        tidalFactor: ce.planet.tidal_factor,
+        regimeState: ce.planet.regime_state,
       },
       factions,
-      diplomacy,
-      discoveries: [],
-      civHistory: [],
-      equilibriumMonthly,
-      finalYear,
-      eraEvents: settlements.slice(0, 6).map((s) => ({
-        era: "civilization",
-        category: "Founding",
-        timeLabel: "0 yr",
-        cell: s.cell,
-        summary: `${factionNames[s.factionId]} regional center`,
+      diplomacy: ce.civilization.diplomacy,
+      discoveries,
+      civHistory,
+      equilibriumMonthly: ce.equilibrium.monthly.map((m) => ({
+        month: m.month,
+        meanTempC: m.mean_temp_c,
+        meanPrecipMYr: m.mean_precip_m_yr,
+        meanSoilMoisture: m.mean_soil_moisture,
+        meanLandSoilMoisture: m.mean_land_soil_moisture,
+        globalNpp: m.global_npp,
+        economicBalance: m.economic_balance,
       })),
+      finalYear: (ce.equilibrium.final_year ?? []).map((fy) => ({
+        monthOfYear: fy.month_of_year,
+        solarDeclinationDeg: fy.solar_declination_deg,
+        orbitalRadiusAU: fy.orbital_radius_au,
+        orbitalAngleRad: fy.orbital_angle_rad,
+        moonPhaseRad: fy.moon_phase_rad,
+        tidalFactor: fy.tidal_factor,
+        itczShiftDeg: fy.itcz_shift_deg,
+        meanTempC: fy.mean_temp_c,
+        meanPrecipMYr: fy.mean_precip_m_yr,
+        meanSoilMoisture: fy.mean_soil_moisture,
+        meanLandSoilMoisture: fy.mean_land_soil_moisture,
+        globalRunoffM3S: fy.global_runoff_m3_s,
+        globalNpp: fy.global_npp,
+        economicBalance: fy.economic_balance,
+        tempC: Float64Array.from(fy.temp_c),
+        precipMYr: Float64Array.from(fy.precip_m_yr),
+        soilMoisture: Float64Array.from(fy.soil_moisture),
+        runoffM3S: Float64Array.from(fy.runoff_m3_s),
+        verticalWindMS: Float64Array.from(fy.vertical_wind_m_s),
+        windScale: Float64Array.from(fy.wind_scale),
+        oceanCurrentScale: Float64Array.from(fy.ocean_current_scale),
+        windEastMS: fy.wind_east_m_s
+          ? Float64Array.from(fy.wind_east_m_s)
+          : undefined,
+        windNorthMS: fy.wind_north_m_s
+          ? Float64Array.from(fy.wind_north_m_s)
+          : undefined,
+        oceanEastMS: fy.ocean_east_m_s
+          ? Float64Array.from(fy.ocean_east_m_s)
+          : undefined,
+        oceanNorthMS: fy.ocean_north_m_s
+          ? Float64Array.from(fy.ocean_north_m_s)
+          : undefined,
+        harvest: Float64Array.from(fy.harvest),
+        surfacePressureHPa: fy.surface_pressure_hpa
+          ? Float64Array.from(fy.surface_pressure_hpa)
+          : undefined,
+        snowDepthM: fy.snow_depth_m
+          ? Float64Array.from(fy.snow_depth_m)
+          : undefined,
+        snowlineElevM: fy.snowline_elev_m
+          ? Float64Array.from(fy.snowline_elev_m)
+          : undefined,
+        groundwaterM: fy.groundwater_m
+          ? Float64Array.from(fy.groundwater_m)
+          : undefined,
+        baseflowM3S: fy.baseflow_m3_s
+          ? Float64Array.from(fy.baseflow_m3_s)
+          : undefined,
+        lakeDepthM: fy.lake_depth_m
+          ? Float64Array.from(fy.lake_depth_m)
+          : undefined,
+      })),
+      eraEvents,
       chunkStore,
       settlements,
       roads,
       artifactDensity,
-      settledLandFraction: totalLand > 0 ? settledArea / totalLand : 0,
+      settledLandFraction: ce.civilization.settled_land_fraction,
       distinctBiomes: distinct.size,
-      monthsSimulated: 120,
-      isBoundedStable: Number.isFinite(maxYearDriftC) && maxYearDriftC < 0.75,
-      maxYearDriftC,
-      meanEconBalance: econSum / 120,
+      monthsSimulated: ce.equilibrium.months_simulated,
+      isBoundedStable: ce.equilibrium.is_bounded_stable,
+      maxYearDriftC: ce.equilibrium.max_year_to_year_temp_drift_c,
+      meanEconBalance: ce.equilibrium.mean_economic_balance,
     };
     return this.cachedEras;
   }

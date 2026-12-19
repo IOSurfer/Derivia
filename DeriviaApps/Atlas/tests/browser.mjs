@@ -43,24 +43,29 @@ try {
     await page.click('[data-field="temp_anomaly"]');
     await page.click('[data-field="ocean_current"]');
     await page.click('[data-field="vertical_wind"]');
-    await page.click('[data-field="biome"]');
-    await page.click('[data-field="npp"]');
-    await page.click('[data-field="biomass"]');
-    await page.click('[data-field="soil"]');
-    await page.click('[data-field="moisture"]');
-    await page.click('[data-field="pressure"]');
-    await page.click('[data-field="snow"]');
-    await page.click('[data-field="groundwater"]');
-    await page.click('[data-field="lakes"]');
-    await page.check("#seasonToggle");
-    await page.locator("#seasonMonth").fill("6");
-    await page.locator("#seasonMonth").dispatchEvent("input");
-    assert.match(await page.innerText("#seasonClock"), /Jul/);
-    await page.click('[data-field="civ"]');
-    await page.click('[data-field="wildness"]');
-    await page.click('[data-field="artifacts"]');
+    if (!(await page.locator('[data-field="biome"]').isDisabled())) {
+      await page.click('[data-field="biome"]');
+      await page.click('[data-field="npp"]');
+      await page.click('[data-field="biomass"]');
+      await page.click('[data-field="soil"]');
+      await page.click('[data-field="moisture"]');
+      await page.click('[data-field="pressure"]');
+      await page.click('[data-field="snow"]');
+      await page.click('[data-field="groundwater"]');
+      await page.click('[data-field="lakes"]');
+      await page.check("#seasonToggle");
+      await page.locator("#seasonMonth").fill("6");
+      await page.locator("#seasonMonth").dispatchEvent("input");
+      assert.match(await page.innerText("#seasonClock"), /Jul/);
+      await page.click('[data-field="civ"]');
+      await page.click('[data-field="exploration"]');
+      await page.click('[data-field="wildness"]');
+      await page.click('[data-field="artifacts"]');
+      await page.check("#roads");
+    } else {
+      await page.click('[data-field="pressure"]');
+    }
     await page.check("#vectors");
-    await page.check("#roads");
     await page.click('[data-field="thickness"]');
     assert.match(await page.innerText("#panel"), /Parcel #/);
     await page.screenshot({ path: resolve(dir, "Atlas-remap.png") });
@@ -82,19 +87,24 @@ try {
     await page.locator("#exportObj").waitFor();
     await page.locator("#exportSubsurfaceObj").waitFor();
     await page.screenshot({ path: resolve(dir, "Atlas-terrain.png") });
-    await page.click('[data-tab="eras"]');
-    await page.locator("svg.eq-chart").waitFor();
-    await page.locator("svg.orbit-diagram").waitFor();
-    assert.match(await page.innerText("#panel"), /10-Year Equilibrium Series/);
-    assert.match(await page.innerText("#panel"), /Scale/);
-    if ((await page.locator("#civHistorySlider").count()) > 0) {
-      await page.locator("#civHistorySlider").fill("0");
-      await page.locator("#civHistorySlider").dispatchEvent("input");
+    if (!(await page.locator('[data-tab="eras"]').isDisabled())) {
+      await page.click('[data-tab="eras"]');
+      await page.locator("svg.eq-chart").waitFor();
+      await page.locator("svg.orbit-diagram").waitFor();
+      assert.match(
+        await page.innerText("#panel"),
+        /10-Year Equilibrium Series/,
+      );
+      assert.match(await page.innerText("#panel"), /Det \/ Surv \/ Rum/);
+      if ((await page.locator("#civHistorySlider").count()) > 0) {
+        await page.locator("#civHistorySlider").fill("0");
+        await page.locator("#civHistorySlider").dispatchEvent("input");
+      }
+      await page.selectOption("#eraEventFilter", "discovery");
+      await page.selectOption("#eraEventFilter", "all");
+      await page.screenshot({ path: resolve(dir, "Atlas-eras.png") });
+      await page.uncheck("#seasonToggle");
     }
-    await page.selectOption("#eraEventFilter", "discovery");
-    await page.selectOption("#eraEventFilter", "all");
-    await page.screenshot({ path: resolve(dir, "Atlas-eras.png") });
-    await page.uncheck("#seasonToggle");
     await page.click('[data-tab="local"]');
     await page.locator("[data-origin]").first().click();
     assert.match(await page.innerText("#panel"), /Initial layer/);
