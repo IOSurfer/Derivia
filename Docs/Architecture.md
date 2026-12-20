@@ -5,7 +5,7 @@
 | DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`) | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes, multi-era drivers (`Orbital`, `Biosphere`, `Civilization`, `Equilibrium`), regional generation (`Terrain`, `SubsurfaceMesh`, `Specimen`) | DeriviaMath |
 | DeriviaRuntime | JSON validation, unified `DataRegistry`, hybrid binary `ChunkStore` &amp; delta log (`Persistence`), sparse-set `WorldECS`, session lifetime | DeriviaGeo, nlohmann/json |
-| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, global topology fields &amp; 2-pass Potts/MRF Softmax landform competition (`LandformCompetition`) | DeriviaGeo, nlohmann/json |
+| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, global topology fields &amp; 2-pass Potts/MRF Softmax landform competition (`LandformCompetition`), tangent/Mercator projection &amp; deterministic hashes (`WorldProjection`), 4-layer JSON worldgen catalogs (`WorldCatalog`), planetary hydrology/geochemistry/wonder/settlement post-processing (`PlanetPostProcess`), and server-authoritative continuous surface &amp; chunk spawn sampling (`ChunkSampler`) | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
@@ -181,19 +181,37 @@ rendering. No Godot binary or stable C ABI is shipped yet.
 
 ### Engine-agnostic procedural worldgen boundary
 
-`DeriviaWorldGen` (`DeriviaCore/WorldGen/`) isolates procedural rule graphs,
-custom math expressions, macro subgraphs, spherical neighborhood/BFS distance
-fields, global topology indices (`tpi_1ring`, `tpi_3ring`, `relief_1ring`,
-`basin_enclosure`, `rain_shadow`, `river_order`), and multi-pass Potts/MRF
-landform competition from any rendering engine or network transport so CLI tools,
-dedicated servers, and game client adapters share identical deterministic
-generation logic.
+`DeriviaWorldGen` (`DeriviaCore/WorldGen/`) isolates the complete deterministic,
+server-authoritative world generation pipeline from any rendering engine or
+network transport:
+
+- `WorldProjection`: tangent-plane charts (`TangentFrame`), Mercator UV round-trip
+  mapping, and cross-platform 64-bit hashes (`HashU64`, `Hash01`, FNV-1a `HashString64`).
+- `WorldCatalog`: data-driven 4-layer catalogs (`lithologies`, `landforms`, `biomes`,
+  `flora`, `props`, `wonders`) and environmental binding rules loaded from JSON.
+- `PlanetPostProcess`: Barnes (2014) Priority-Flood hydrology with Strahler orders,
+  1-ring road index, weathering/geochemistry/alteration fields, wonder placement, and
+  settlement plateau pads (`PlanetDerivedData`).
+- `RuleGraph` and `LandformCompetition`: procedural DAGs, `CustomExpr` bytecode VM,
+  `*.macro.json` subgraphs, spherical topology indices, and Potts/MRF Softmax
+  landform competition.
+- `ChunkSampler`: continuous `SampleWorldSurface` queries and pure POD `ChunkData`
+  heightfields, seamless border normals, and deterministic `ChunkSpawnInstance` lists.
+
+Clients convert `ChunkData` to engine meshes and MultiMesh instances, while CLI
+audits and dedicated servers consume the exact same coordinates, heights, and
+interactable spawn identifiers directly.
 
 ```mermaid
 flowchart LR
-  WG["DeriviaWorldGen (pure C++20)"] --> CLI["DeriviaSim / Offline Audits"]
-  WG --> SRV["Dedicated Server World Generator"]
-  WG --> GDE["Godot GDExtension Adapter (ArrayMesh & UI)"]
+  CAT["WorldCatalog (JSON)"] --> PP["PlanetPostProcess"]
+  PRJ["WorldProjection"] --> PP
+  PP --> CS["ChunkSampler (ChunkData & Spawns)"]
+  RG["RuleGraph & LandformCompetition"] --> PP
+  RG --> CS
+  CS --> CLI["DeriviaSim / Offline Audits"]
+  CS --> SRV["Dedicated Server Authoritative State"]
+  CS --> GDE["Godot GDExtension Adapter (ArrayMesh & UI)"]
 ```
 
 ## Numerical choices

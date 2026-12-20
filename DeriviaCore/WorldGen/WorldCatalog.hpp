@@ -1,0 +1,282 @@
+#pragma once
+
+#include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace Derivia::WorldGen
+{
+/// Legacy terrain strategy rule loaded from terrain_rules.json (fallback when worldgen catalogs are absent).
+struct TerrainRule
+{
+  std::string id = "temperate_granite_highlands";
+  std::string name = "Temperate Granite Highlands";
+  int priority = 0;
+  bool hasMinTemp = false, hasMaxTemp = false;
+  double minTempC = -999.0, maxTempC = 999.0;
+  bool hasMinPrecip = false, hasMaxPrecip = false;
+  double minPrecipM = 0.0, maxPrecipM = 999.0;
+  bool hasMinElev = false, hasMaxElev = false;
+  double minElevM = -99999.0, maxElevM = 99999.0;
+  std::vector<std::string> biomeIds;
+  std::vector<std::string> lithologies;
+
+  double ridgeWeight = 0.72;
+  double ridgePower = 1.50;
+  double terraceStrength = 0.20;
+  double terraceStepM = 14.0; ///< Terrace step height (m).
+  double mesaPower = 1.0;
+  double canyonDepthM = 20.0; ///< Canyon carve depth (m).
+  double karstWeight = 0.15;
+  double glacierCarve = 0.10;
+  double valleyFlatness = 0.52;
+  double reliefAmpM = 108.0; ///< Relief amplitude (m).
+  double snowlineM = 96.0;   ///< Fallback snowline height (m).
+
+  float surfaceR = 0.29f, surfaceG = 0.59f, surfaceB = 0.31f;
+  float rockR = 0.44f, rockG = 0.43f, rockB = 0.42f;
+  float cliffR = 0.31f, cliffG = 0.31f, cliffB = 0.33f;
+  float snowR = 0.92f, snowG = 0.95f, snowB = 0.99f;
+  float shoreR = 0.72f, shoreG = 0.65f, shoreB = 0.50f;
+
+  double pineDensity = 0.60;
+  double broadleafDensity = 0.85;
+  double boulderDensity = 0.55;
+  double crystalDensity = 0.42;
+  std::string crystalKind = "crystal_cluster_gold";
+};
+
+/// Bedrock lithology catalog entry with procedural rock texture operator parameters.
+struct LithologyDef
+{
+  std::string id;
+  std::string name;
+  std::string sourceLithology = "Granitic";
+  int shaderPattern = 3;
+  float baseR = 0.52f, baseG = 0.50f, baseB = 0.48f;
+  float cliffR = 0.36f, cliffG = 0.35f, cliffB = 0.35f;
+  double weatheringSens = 0.50;
+  float feR = 0.62f, feG = 0.30f, feB = 0.16f;
+  float cuR = 0.20f, cuG = 0.64f, cuB = 0.52f;
+  float sR = 0.88f, sG = 0.80f, sB = 0.24f;
+  float mnR = 0.24f, mnG = 0.20f, mnB = 0.26f;
+  float auR = 0.96f, auG = 0.78f, auB = 0.24f;
+  float grainScale = 0.50f;
+  float foldSusceptibility = 0.45f;
+  float faultSusceptibility = 0.55f;
+  float porosityDiffusivity = 0.45f;
+  float bumpStrength = 0.48f;
+  float dipDeg = 12.0f; ///< Bedding dip angle (deg).
+  std::string outcropArchetype = "blocky_granite_tor";
+  std::vector<std::string> tags;
+  std::vector<std::string> roles;
+  std::string tool = "rock_hammer";
+  double hardness = 5.0;
+  std::vector<std::string> specimenPool;
+};
+
+/// Landform morphology definition with optional bound terrain rule graph JSON.
+struct LandformDef
+{
+  std::string id;
+  std::string name;
+  double ridgeWeight = 0.65;
+  double ridgePower = 1.38;
+  double terraceStrength = 0.18;
+  double terraceStepM = 14.0; ///< Terrace step height (m).
+  double mesaPower = 1.0;
+  double canyonDepthM = 18.0; ///< Canyon carve depth (m).
+  double karstWeight = 0.12;
+  double glacierCarve = 0.08;
+  double duneWeight = 0.0;
+  double calderaWeight = 0.0;
+  double flatness = 0.50;
+  double reliefAmpM = 96.0; ///< Relief amplitude (m).
+  std::string terrainGraphFile;
+  std::string terrainGraphJson;
+  std::vector<std::string> tags;
+};
+
+/// Biome climate envelope and surface palette definition.
+struct BiomeDef
+{
+  std::string id;
+  std::string name;
+  std::string koppenCode;
+  int priority = 0;
+  bool hasMinTemp = false, hasMaxTemp = false;
+  double minTempC = -999.0, maxTempC = 999.0; ///< Temperature envelope (deg C).
+  bool hasMinPrecip = false, hasMaxPrecip = false;
+  double minPrecipM = 0.0, maxPrecipM = 999.0; ///< Precipitation envelope (m / yr).
+  bool hasMinElev = false, hasMaxElev = false;
+  double minElevM = -99999.0, maxElevM = 99999.0; ///< Elevation envelope (m).
+  double soilDepthM = 0.8;                        ///< Mean soil depth (m).
+  float surfaceR = 0.30f, surfaceG = 0.60f, surfaceB = 0.32f;
+  float shoreR = 0.82f, shoreG = 0.74f, shoreB = 0.52f;
+  float snowR = 0.94f, snowG = 0.97f, snowB = 1.0f;
+  std::vector<std::string> tags;
+};
+
+/// Flora species catalog entry.
+struct FloraDef
+{
+  std::string id;
+  std::string name;
+  std::string grammar;
+  double heightM = 4.0; ///< Nominal mature height (m).
+  std::vector<std::string> tags;
+  std::vector<std::string> roles;
+  double minMaturity = 0.50;
+  double maxMaturity = 1.50;
+  std::string tool = "axe";
+  std::vector<std::string> yieldPool;
+};
+
+/// Ambient vibe prop catalog entry.
+struct PropDef
+{
+  std::string id;
+  std::string name;
+  std::string archetype;
+  double minScale = 0.85;
+  double maxScale = 1.35;
+  std::vector<std::string> tags;
+  std::string tool = "inspect";
+  std::vector<std::string> cluePool;
+};
+
+/// Holistic 7-pillar geographic wonder catalog entry.
+struct WonderDef
+{
+  std::string id;
+  std::string name;
+  std::string sdfStamp;
+  std::string scaleTier = "landmark";
+  double radiusM = 640.0; ///< Footprint radius (m).
+  double reliefM = 120.0; ///< Vertical relief target (m).
+  int maxInstances = 2;
+  double minSpacingKm = 900.0; ///< Minimum spacing between wonders (km).
+  bool requireLand = true;
+  std::vector<std::string> requiredLithologies;
+  bool hasMinElev = false, hasMaxElev = false;
+  double minElevM = -99999.0, maxElevM = 99999.0; ///< Elevation envelope (m).
+  bool hasMinTemp = false, hasMaxTemp = false;
+  double minTempC = -999.0, maxTempC = 999.0; ///< Temperature envelope (deg C).
+  bool hasMinPrecip = false, hasMaxPrecip = false;
+  double minPrecipM = 0.0, maxPrecipM = 999.0; ///< Precipitation envelope (m / yr).
+  double minDischargeM3S = 0.0;                ///< Minimum river discharge (m^3 / s).
+  bool hasMaxCrustAge = false;
+  double maxCrustAgeMyr = 1e9; ///< Maximum crustal age (Myr).
+  std::string biomeOverride;
+  bool hasSurfaceRgb = false;
+  float surfaceR = 0.5f, surfaceG = 0.5f, surfaceB = 0.5f;
+  bool hasCliffRgb = false;
+  float cliffR = 0.4f, cliffG = 0.4f, cliffB = 0.4f;
+  std::string poiLabel;
+  std::vector<std::string> tags;
+  double microTempOffsetC = 0.0; ///< Local microclimate temperature offset (deg C).
+  double microPrecipMult = 1.0;
+  int wonderShaderId = 0;
+  std::string strataSummary;
+  double oreDensity = 0.40;
+  std::vector<std::string> orePropKinds;
+  std::vector<std::string> structureKinds;
+  std::vector<std::string> floraBoostTags;
+  double floraDensityMult = 1.0;
+  double innerClearRadiusNorm = 0.35;
+  std::vector<std::string> propKinds;
+};
+
+/// Flora ecological distribution binding rule.
+struct FloraBindingRule
+{
+  std::string id;
+  std::vector<std::string> targetTagsAll;
+  std::vector<std::string> targetTagsAny;
+  std::vector<std::string> excludeTags;
+  EnvPredicate pred;
+  double densityPerChunk = 8.0;
+  std::string distributionMode = "clustered_stand";
+  double minSpacingM = 4.0;  ///< Minimum self-thinning spacing (m).
+  double patchScaleM = 58.0; ///< Stand/grove noise patch scale (m).
+};
+
+/// Per-biome flora suppression and species multiplier override.
+struct BiomeFloraOverride
+{
+  std::string biomeId;
+  std::vector<std::string> suppressTags;
+  std::vector<std::pair<std::string, double>> speciesMultipliers;
+};
+
+/// Ambient vibe prop binding rule.
+struct PropVibeRule
+{
+  std::string id;
+  std::vector<std::string> targetTagsAll;
+  std::vector<std::string> targetTagsAny;
+  EnvPredicate pred;
+  double densityPerChunk = 2.0;
+};
+
+/// Interactable rock outcrop binding rule.
+struct OutcropRule
+{
+  std::string id;
+  std::string lithologyId;
+  EnvPredicate pred;
+  double densityPerChunk = 2.0;
+  double minWeathering = 0.0;
+  double maxWeathering = 1.0;
+};
+
+/// Complete engine-agnostic 4-layer world generation catalog set.
+struct WorldGenCatalogs
+{
+  std::vector<LithologyDef> lithologies;
+  std::vector<LandformDef> landforms;
+  std::vector<BiomeDef> biomes;
+  std::vector<FloraDef> flora;
+  std::vector<PropDef> props;
+  std::vector<WonderDef> wonders;
+  LandformCompetitionConfig competition;
+  std::vector<FloraBindingRule> floraRules;
+  std::vector<BiomeFloraOverride> biomeFloraOverrides;
+  std::vector<PropVibeRule> propRules;
+  std::vector<OutcropRule> outcropRules;
+  std::string sourceDir;
+};
+
+/// Parse legacy terrain_rules.json sorted descending by priority.
+std::vector<TerrainRule> LoadTerrainRulesFile(const std::string& rulesPath);
+
+/// Load all worldgen catalogs, macros, terrain DAGs, distribution DAGs, and binding rules.
+WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir);
+
+/// Return true if tag appears in tags.
+bool HasTag(const std::vector<std::string>& tags, const std::string& tag);
+
+/// Test environmental envelope predicate against local conditions.
+bool MatchesEnv(const EnvPredicate& p, double tempC, double precipM, double elevM, double slopeDeg, double soilM, const std::string& lith);
+
+/// Infer a coarse host lithology class name from planetary cell surface state.
+std::string CellLithologyGuess(const Geo::CellSurface& cs);
+
+/// Deterministically select a lithology catalog entry matching srcLith for cellId.
+const LithologyDef* FindLithologyForCell(const WorldGenCatalogs& wg, const std::string& srcLith, int cellId);
+
+/// Select the default lithology catalog entry matching srcLith.
+const LithologyDef* FindLithologyForSource(const WorldGenCatalogs& wg, const std::string& srcLith);
+
+/// Find a landform catalog entry by ID (falling back to the first entry if present).
+const LandformDef* FindLandformById(const WorldGenCatalogs& wg, const std::string& id);
+
+/// Match the highest-priority biome envelope for a planetary cell surface.
+const BiomeDef* MatchWorldgenBiome(const WorldGenCatalogs& wg, const Geo::CellSurface& cs);
+
+/// Match the highest-priority legacy terrain rule for a planetary cell surface.
+const TerrainRule& MatchTerrainRule(const std::vector<TerrainRule>& rules, const Geo::CellSurface& cs, const std::string& biomeId, const std::string& lith);
+} // namespace Derivia::WorldGen

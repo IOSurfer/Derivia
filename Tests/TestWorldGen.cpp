@@ -1,10 +1,16 @@
+#include "DeriviaCore/WorldGen/ChunkSampler.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
+#include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+#include "DeriviaCore/WorldGen/WorldProjection.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <numbers>
 
 using namespace Derivia;
@@ -234,4 +240,191 @@ TEST_CASE("ComputePlanetTopology and MRF Softmax landform competition operate cl
   CHECK(rep.ok);
   CHECK(rep.rankings.size() == 2);
   CHECK(rep.summary.find("Softmax ranking") != std::string::npos);
+}
+
+TEST_CASE("WorldProjection tangent frame and Mercator round-trip")
+{
+  Math::Icosphere grid(1);
+  const int originCell = 0;
+  const TangentFrame frame = BuildTangentFrame(grid, originCell, 6371200.0, 50.0);
+  CHECK(frame.playableRadiusM == Catch::Approx(127424.0).margin(1e-3));
+
+  double lx = 999.0;
+  double lz = 999.0;
+  ProjectSphereToLocal(frame, frame.originDir, lx, lz);
+  CHECK(lx == Catch::Approx(0.0).margin(1e-6));
+  CHECK(lz == Catch::Approx(0.0).margin(1e-6));
+
+  const Math::Vec d = LocalToSphereDir(frame, 1250.0, -750.0);
+  double rx = 0.0;
+  double rz = 0.0;
+  ProjectSphereToLocal(frame, d, rx, rz);
+  CHECK(rx == Catch::Approx(1250.0).margin(1e-2));
+  CHECK(rz == Catch::Approx(-750.0).margin(1e-2));
+
+  const auto [u, v] = SphereDirToMercatorUv(Math::Vec(0.5, -0.4, 0.25).normalized());
+  const Math::Vec dBack = MercatorUvToSphereDir(u, v);
+  CHECK(dBack.dot(Math::Vec(0.5, -0.4, 0.25).normalized()) == Catch::Approx(1.0).margin(1e-6));
+
+  CHECK(HashString64("danxia_stepped_mesa") == HashString64("danxia_stepped_mesa"));
+  CHECK(HashString64("danxia_stepped_mesa") != HashString64("piedmont_fan"));
+  CHECK(Hash01(42ULL, 7, 13) >= 0.0);
+  CHECK(Hash01(42ULL, 7, 13) < 1.0);
+}
+
+TEST_CASE("WorldCatalog loads JSON catalogs and evaluates env predicates")
+{
+  const auto tmpDir = std::filesystem::temp_directory_path() / "derivia_worldgen_catalog_test";
+  std::filesystem::remove_all(tmpDir);
+  std::filesystem::create_directories(tmpDir / "catalogs");
+  std::filesystem::create_directories(tmpDir / "bindings");
+
+  {
+    std::ofstream(tmpDir / "catalogs" / "lithologies.json") << R"json({
+      "lithologies": [
+        {"id":"test_granite","name":"Test Granite","source_lithology":"Granitic","shader_pattern":3,"tags":["rock","felsic"]}
+      ]
+    })json";
+    std::ofstream(tmpDir / "catalogs" / "landforms.json") << R"json({
+      "landforms": [
+        {"id":"test_mesa","name":"Test Mesa","geometry":{"relief_amp_m":120.0,"terrace_strength":0.6}}
+      ]
+    })json";
+    std::ofstream(tmpDir / "catalogs" / "biomes.json") << R"json({
+      "biomes": [
+        {"id":"test_forest","name":"Test Forest","priority":10,"min_temp_c":5.0,"max_temp_c":25.0,"min_precip_m":0.5}
+      ]
+    })json";
+    std::ofstream(tmpDir / "catalogs" / "wonders.json") << R"json({
+      "wonders": [
+        {"id":"test_arch","name":"Test Arch","sdf_stamp":"monolith_arch_plateau","radius_m":600.0,"relief_m":140.0,"max_instances_per_planet":1}
+      ]
+    })json";
+    std::ofstream(tmpDir / "bindings" / "landform_selection.json") << R"json({
+      "competition_temp": 0.30,
+      "mrf_iterations": 1,
+      "rules": [
+        {"id":"r_mesa","landform_id":"test_mesa","weight":1.2,"env_predicate":{"min_elev_m":100.0}}
+      ]
+    })json";
+  }
+
+  const WorldGenCatalogs wg = LoadWorldGenDir(tmpDir.string());
+  CHECK(wg.lithologies.size() == 1);
+  CHECK(wg.landforms.size() == 1);
+  CHECK(wg.biomes.size() == 1);
+  CHECK(wg.wonders.size() == 1);
+  CHECK(wg.competition.rules.size() == 1);
+  CHECK(wg.competition.competitionTemp == Catch::Approx(0.30).margin(1e-6));
+  CHECK(HasTag(wg.lithologies[0].tags, "felsic"));
+  CHECK(MatchesEnv(wg.competition.rules[0].pred, 15.0, 1.0, 500.0, 10.0, 0.5, "Granitic"));
+  CHECK_FALSE(MatchesEnv(wg.competition.rules[0].pred, 15.0, 1.0, 20.0, 10.0, 0.5, "Granitic"));
+
+  std::filesystem::remove_all(tmpDir);
+}
+
+TEST_CASE("PlanetPostProcess builds Strahler hydrology and derives wonders and settlements")
+{
+  Math::Icosphere grid(2);
+  const int n = grid.Size();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(n);
+  for (int i = 0; i < n; ++i)
+  {
+    const Math::Vec c = grid.Center(i).normalized();
+    auto& cs = surf.cells[i];
+    if (c.z() > -0.15)
+    {
+      cs.elevationMeters = 100.0 + 1800.0 * std::max(0.0, c.z() + 0.15);
+      cs.waterDepthMeters = 0.0;
+      cs.oceanFraction = 0.0;
+    }
+    else
+    {
+      cs.elevationMeters = -1200.0;
+      cs.waterDepthMeters = 1200.0;
+      cs.oceanFraction = 1.0;
+    }
+    cs.temperatureC = 14.0;
+    cs.precipitationMetersYr = 1.4;
+    cs.crustalAgeMyr = 250.0;
+  }
+
+  WorldGenCatalogs wg{};
+  WonderDef wd{};
+  wd.id = "grand_test_peak";
+  wd.name = "Grand Test Peak";
+  wd.sdfStamp = "monolith_arch_plateau";
+  wd.maxInstances = 1;
+  wg.wonders.push_back(wd);
+  BiomeDef bm{};
+  bm.id = "temperate_forest";
+  bm.name = "Temperate Forest";
+  wg.biomes.push_back(bm);
+
+  PlanetDerivedData derived{};
+  derived.hydro = BuildHydrologyNetwork(grid, surf);
+  CHECK(!derived.hydro.terrainRivers.empty());
+  CHECK(derived.hydro.cellRivers.size() == static_cast<size_t>(n));
+  CHECK(derived.hydro.maxStrahler >= 1);
+
+  PopulatePlanetDerivedData(grid, surf, nullptr, false, 0, 6371200.0, 5.0, 777ULL, &wg, derived);
+  CHECK(derived.topology.coastalDistNorm.size() == static_cast<size_t>(n));
+  CHECK(derived.cellWeathering.size() == static_cast<size_t>(n));
+  CHECK(derived.placedWonders.size() == 1);
+  CHECK(!derived.placedSettlements.empty());
+}
+
+TEST_CASE("ChunkSampler builds deterministic seamless chunks and spawns")
+{
+  Math::Icosphere grid(2);
+  const int n = grid.Size();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(n);
+  int landCell = 0;
+  for (int i = 0; i < n; ++i)
+  {
+    const Math::Vec c = grid.Center(i).normalized();
+    auto& cs = surf.cells[i];
+    cs.elevationMeters = (c.z() > -0.1) ? (320.0 + 900.0 * std::max(0.0, c.z())) : -900.0;
+    cs.waterDepthMeters = cs.elevationMeters > 0.0 ? 0.0 : 900.0;
+    cs.oceanFraction = cs.elevationMeters > 0.0 ? 0.0 : 1.0;
+    cs.temperatureC = 14.0;
+    cs.precipitationMetersYr = 1.2;
+    if (cs.elevationMeters > 400.0 && landCell == 0)
+      landCell = i;
+  }
+
+  PlanetDerivedData derived{};
+  derived.hydro = BuildHydrologyNetwork(grid, surf);
+  PopulatePlanetDerivedData(grid, surf, nullptr, false, landCell, 6371200.0, 5.0, 2026ULL, nullptr, derived);
+
+  std::vector<TerrainRule> rules;
+  rules.push_back(TerrainRule{});
+  WorldTerrainContext ctx{};
+  ctx.grid = &grid;
+  ctx.surface = &surf;
+  ctx.rules = &rules;
+  ctx.derived = &derived;
+  ctx.horizontalScale = 50.0;
+  ctx.verticalScale = 5.0;
+
+  const TangentFrame frame = BuildTangentFrame(grid, landCell, 6371200.0, 50.0);
+  const ChunkData c0a = BuildChunkData(ctx, frame, 0, 0, 128.0, 16, 1.0, 2026ULL, true);
+  const ChunkData c0b = BuildChunkData(ctx, frame, 0, 0, 128.0, 16, 1.0, 2026ULL, true);
+  const ChunkData c1 = BuildChunkData(ctx, frame, 1, 0, 128.0, 16, 1.0, 2026ULL, false);
+
+  REQUIRE(c0a.heights.size() == static_cast<size_t>(17 * 17));
+  REQUIRE(c0a.spawns.size() == c0b.spawns.size());
+  REQUIRE(!c0a.spawns.empty());
+  CHECK(c0a.spawns[0].kind == "expedition_beacon");
+  CHECK(c0a.spawns[0].y == Catch::Approx(c0b.spawns[0].y).margin(1e-9));
+
+  // Verify exact shared border heights between chunk (0,0) east edge and chunk (1,0) west edge.
+  for (int iz = 0; iz <= 16; ++iz)
+  {
+    const double hEast = c0a.heights[iz * 17 + 16];
+    const double hWest = c1.heights[iz * 17 + 0];
+    CHECK(hEast == Catch::Approx(hWest).margin(1e-9));
+  }
 }

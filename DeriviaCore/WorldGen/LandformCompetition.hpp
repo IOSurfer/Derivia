@@ -38,6 +38,7 @@ struct LandformRuleSpec
   bool hasMaxCoastal = false;
   double maxCoastal = 1.0;
   double coherenceMult = 1.0;
+  std::string distGraphFile; ///< Optional filename relative to distributions/.
   std::string distGraphJson; ///< Optional spherical distribution rule graph JSON.
   EnvPredicate pred;
 };

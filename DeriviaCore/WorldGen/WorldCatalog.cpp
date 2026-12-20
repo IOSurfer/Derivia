@@ -1,0 +1,697 @@
+#include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+#include "DeriviaCore/WorldGen/RuleGraph.hpp"
+#include "DeriviaCore/WorldGen/WorldProjection.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+namespace Derivia::WorldGen
+{
+namespace
+{
+std::string ReadFileText(const fs::path& p)
+{
+  std::ifstream ifs(p, std::ios::binary);
+  if (!ifs)
+    throw std::runtime_error("Cannot open file: " + p.string());
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  return oss.str();
+}
+
+void ParseEnvPred(const Json& j, EnvPredicate& p)
+{
+  if (!j.is_object())
+    return;
+  if (j.contains("min_temp_c"))
+  {
+    p.hasMinTemp = true;
+    p.minTempC = j["min_temp_c"].get<double>();
+  }
+  if (j.contains("max_temp_c"))
+  {
+    p.hasMaxTemp = true;
+    p.maxTempC = j["max_temp_c"].get<double>();
+  }
+  if (j.contains("min_precip_m"))
+  {
+    p.hasMinPrecip = true;
+    p.minPrecipM = j["min_precip_m"].get<double>();
+  }
+  if (j.contains("max_precip_m"))
+  {
+    p.hasMaxPrecip = true;
+    p.maxPrecipM = j["max_precip_m"].get<double>();
+  }
+  if (j.contains("min_elev_m"))
+  {
+    p.hasMinElev = true;
+    p.minElevM = j["min_elev_m"].get<double>();
+  }
+  if (j.contains("max_elev_m"))
+  {
+    p.hasMaxElev = true;
+    p.maxElevM = j["max_elev_m"].get<double>();
+  }
+  p.maxSlopeDeg = j.value("max_slope_deg", 90.0);
+  p.minSoilM = j.value("min_soil_m", 0.0);
+  if (j.contains("lithologies") && j["lithologies"].is_array())
+    for (const auto& l : j["lithologies"])
+      p.lithologies.push_back(l.get<std::string>());
+}
+
+void ReadRgb3(const Json& obj, const char* key, float& r, float& g, float& b, bool* hasFlag = nullptr)
+{
+  if (obj.contains(key) && obj[key].is_array() && obj[key].size() >= 3)
+  {
+    r = obj[key][0].get<float>();
+    g = obj[key][1].get<float>();
+    b = obj[key][2].get<float>();
+    if (hasFlag)
+      *hasFlag = true;
+  }
+}
+} // namespace
+
+std::vector<TerrainRule> LoadTerrainRulesFile(const std::string& rulesPath)
+{
+  const auto text = ReadFileText(fs::path(rulesPath));
+  const auto doc = Json::parse(text);
+  if (!doc.contains("rules") || !doc["rules"].is_array())
+    throw std::runtime_error("terrain_rules.json missing 'rules' array");
+
+  std::vector<TerrainRule> parsed;
+  for (const auto& j : doc["rules"])
+  {
+    TerrainRule r{};
+    r.id = j.value("id", r.id);
+    r.name = j.value("name", r.id);
+    r.priority = j.value("priority", 0);
+
+    if (j.contains("conditions") && j["conditions"].is_object())
+    {
+      const auto& c = j["conditions"];
+      if (c.contains("min_temp_c"))
+      {
+        r.hasMinTemp = true;
+        r.minTempC = c["min_temp_c"].get<double>();
+      }
+      if (c.contains("max_temp_c"))
+      {
+        r.hasMaxTemp = true;
+        r.maxTempC = c["max_temp_c"].get<double>();
+      }
+      if (c.contains("min_precip_m"))
+      {
+        r.hasMinPrecip = true;
+        r.minPrecipM = c["min_precip_m"].get<double>();
+      }
+      if (c.contains("max_precip_m"))
+      {
+        r.hasMaxPrecip = true;
+        r.maxPrecipM = c["max_precip_m"].get<double>();
+      }
+      if (c.contains("min_elev_m"))
+      {
+        r.hasMinElev = true;
+        r.minElevM = c["min_elev_m"].get<double>();
+      }
+      if (c.contains("max_elev_m"))
+      {
+        r.hasMaxElev = true;
+        r.maxElevM = c["max_elev_m"].get<double>();
+      }
+      if (c.contains("biome_ids") && c["biome_ids"].is_array())
+        for (const auto& b : c["biome_ids"])
+          r.biomeIds.push_back(b.get<std::string>());
+      if (c.contains("lithologies") && c["lithologies"].is_array())
+        for (const auto& l : c["lithologies"])
+          r.lithologies.push_back(l.get<std::string>());
+    }
+
+    if (j.contains("geometry") && j["geometry"].is_object())
+    {
+      const auto& g = j["geometry"];
+      r.ridgeWeight = g.value("ridge_weight", r.ridgeWeight);
+      r.ridgePower = g.value("ridge_power", r.ridgePower);
+      r.terraceStrength = g.value("terrace_strength", r.terraceStrength);
+      r.terraceStepM = g.value("terrace_step_m", r.terraceStepM);
+      r.mesaPower = g.value("mesa_power", r.mesaPower);
+      r.canyonDepthM = g.value("canyon_depth_m", r.canyonDepthM);
+      r.karstWeight = g.value("karst_weight", r.karstWeight);
+      r.glacierCarve = g.value("glacier_carve", r.glacierCarve);
+      r.valleyFlatness = g.value("valley_flatness", r.valleyFlatness);
+      r.reliefAmpM = g.value("relief_amp_m", r.reliefAmpM);
+      r.snowlineM = g.value("snowline_m", r.snowlineM);
+    }
+
+    if (j.contains("palette") && j["palette"].is_object())
+    {
+      const auto& p = j["palette"];
+      ReadRgb3(p, "surface_color", r.surfaceR, r.surfaceG, r.surfaceB);
+      ReadRgb3(p, "rock_color", r.rockR, r.rockG, r.rockB);
+      ReadRgb3(p, "cliff_color", r.cliffR, r.cliffG, r.cliffB);
+      ReadRgb3(p, "snow_color", r.snowR, r.snowG, r.snowB);
+      ReadRgb3(p, "shore_color", r.shoreR, r.shoreG, r.shoreB);
+    }
+
+    if (j.contains("spawns") && j["spawns"].is_object())
+    {
+      const auto& s = j["spawns"];
+      r.pineDensity = s.value("pine_density", r.pineDensity);
+      r.broadleafDensity = s.value("broadleaf_density", r.broadleafDensity);
+      r.boulderDensity = s.value("boulder_density", r.boulderDensity);
+      r.crystalDensity = s.value("crystal_density", r.crystalDensity);
+      r.crystalKind = s.value("crystal_kind", r.crystalKind);
+    }
+    parsed.push_back(std::move(r));
+  }
+
+  std::sort(parsed.begin(), parsed.end(), [](const TerrainRule& a, const TerrainRule& b) { return a.priority > b.priority; });
+  return parsed;
+}
+
+WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
+{
+  const fs::path root(worldgenDir);
+  RuleGraphEngine::LoadMacroDir((root / "macros").string());
+  const fs::path catDir = root / "catalogs";
+  const fs::path bindDir = root / "bindings";
+  WorldGenCatalogs wg{};
+  wg.sourceDir = root.string();
+
+  if (fs::exists(catDir / "lithologies.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "lithologies.json"));
+    for (const auto& j : doc.value("lithologies", Json::array()))
+    {
+      LithologyDef l{};
+      l.id = j.value("id", "");
+      l.name = j.value("name", l.id);
+      l.sourceLithology = j.value("source_lithology", "Granitic");
+      l.shaderPattern = std::clamp(j.value("shader_pattern", 3), 0, 7);
+      ReadRgb3(j, "base_rgb", l.baseR, l.baseG, l.baseB);
+      ReadRgb3(j, "cliff_rgb", l.cliffR, l.cliffG, l.cliffB);
+      l.weatheringSens = std::clamp(j.value("weathering_sensitivity", 0.5), 0.0, 1.0);
+      if (j.contains("element_tint") && j["element_tint"].is_object())
+      {
+        const auto& et = j["element_tint"];
+        ReadRgb3(et, "Fe", l.feR, l.feG, l.feB);
+        ReadRgb3(et, "Cu", l.cuR, l.cuG, l.cuB);
+        ReadRgb3(et, "S", l.sR, l.sG, l.sB);
+        ReadRgb3(et, "Mn", l.mnR, l.mnG, l.mnB);
+        ReadRgb3(et, "Au", l.auR, l.auG, l.auB);
+      }
+      if (j.contains("pattern_params") && j["pattern_params"].is_object())
+        l.dipDeg = j["pattern_params"].value("dip_deg", l.dipDeg);
+      if (j.contains("texture_operator") && j["texture_operator"].is_object())
+      {
+        const auto& tx = j["texture_operator"];
+        l.grainScale = std::clamp(tx.value("grain_scale", l.grainScale), 0.1f, 2.0f);
+        l.foldSusceptibility = std::clamp(tx.value("fold_susceptibility", l.foldSusceptibility), 0.0f, 1.0f);
+        l.faultSusceptibility = std::clamp(tx.value("fault_susceptibility", l.faultSusceptibility), 0.0f, 1.0f);
+        l.porosityDiffusivity = std::clamp(tx.value("porosity_diffusivity", l.porosityDiffusivity), 0.0f, 1.0f);
+        l.bumpStrength = std::clamp(tx.value("bump_strength", l.bumpStrength), 0.0f, 1.0f);
+      }
+      l.outcropArchetype = j.value("outcrop_archetype", l.outcropArchetype);
+      if (j.contains("tags") && j["tags"].is_array())
+        for (const auto& t : j["tags"])
+          l.tags.push_back(t.get<std::string>());
+      if (j.contains("gameplay_roles") && j["gameplay_roles"].is_array())
+        for (const auto& r : j["gameplay_roles"])
+          l.roles.push_back(r.get<std::string>());
+      wg.lithologies.push_back(std::move(l));
+    }
+  }
+  if (fs::exists(catDir / "landforms.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "landforms.json"));
+    for (const auto& j : doc.value("landforms", Json::array()))
+    {
+      LandformDef lf{};
+      lf.id = j.value("id", "");
+      lf.name = j.value("name", lf.id);
+      const auto g = j.value("geometry", Json::object());
+      lf.ridgeWeight = g.value("ridge_weight", lf.ridgeWeight);
+      lf.ridgePower = g.value("ridge_power", lf.ridgePower);
+      lf.terraceStrength = g.value("terrace_strength", lf.terraceStrength);
+      lf.terraceStepM = g.value("terrace_step_m", lf.terraceStepM);
+      lf.mesaPower = g.value("mesa_power", lf.mesaPower);
+      lf.canyonDepthM = g.value("canyon_depth_m", lf.canyonDepthM);
+      lf.karstWeight = g.value("karst_weight", lf.karstWeight);
+      lf.glacierCarve = g.value("glacier_carve", lf.glacierCarve);
+      lf.flatness = g.value("valley_flatness", lf.flatness);
+      lf.reliefAmpM = g.value("relief_amp_m", lf.reliefAmpM);
+      lf.terrainGraphFile = j.value("terrain_graph", "");
+      if (!lf.terrainGraphFile.empty())
+      {
+        const fs::path gPath = root / "terrains" / lf.terrainGraphFile;
+        if (fs::exists(gPath))
+          lf.terrainGraphJson = ReadFileText(gPath);
+      }
+      wg.landforms.push_back(std::move(lf));
+    }
+  }
+  if (fs::exists(catDir / "biomes.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "biomes.json"));
+    for (const auto& j : doc.value("biomes", Json::array()))
+    {
+      BiomeDef b{};
+      b.id = j.value("id", "");
+      b.name = j.value("name", b.id);
+      b.koppenCode = j.value("koppen_code", "");
+      b.priority = j.value("priority", 0);
+      if (j.contains("min_temp_c"))
+      {
+        b.hasMinTemp = true;
+        b.minTempC = j["min_temp_c"].get<double>();
+      }
+      if (j.contains("max_temp_c"))
+      {
+        b.hasMaxTemp = true;
+        b.maxTempC = j["max_temp_c"].get<double>();
+      }
+      if (j.contains("min_precip_m"))
+      {
+        b.hasMinPrecip = true;
+        b.minPrecipM = j["min_precip_m"].get<double>();
+      }
+      if (j.contains("max_precip_m"))
+      {
+        b.hasMaxPrecip = true;
+        b.maxPrecipM = j["max_precip_m"].get<double>();
+      }
+      if (j.contains("min_elev_m"))
+      {
+        b.hasMinElev = true;
+        b.minElevM = j["min_elev_m"].get<double>();
+      }
+      if (j.contains("max_elev_m"))
+      {
+        b.hasMaxElev = true;
+        b.maxElevM = j["max_elev_m"].get<double>();
+      }
+      b.soilDepthM = j.value("soil_depth_m", 0.8);
+      ReadRgb3(j, "surface_rgb", b.surfaceR, b.surfaceG, b.surfaceB);
+      ReadRgb3(j, "shore_rgb", b.shoreR, b.shoreG, b.shoreB);
+      ReadRgb3(j, "snow_rgb", b.snowR, b.snowG, b.snowB);
+      wg.biomes.push_back(std::move(b));
+    }
+  }
+  if (fs::exists(catDir / "flora.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "flora.json"));
+    for (const auto& j : doc.value("flora", Json::array()))
+    {
+      FloraDef f{};
+      f.id = j.value("id", "");
+      f.name = j.value("name", f.id);
+      f.grammar = j.value("grammar", "");
+      f.heightM = j.value("height_m", 4.0);
+      if (j.contains("tags") && j["tags"].is_array())
+        for (const auto& t : j["tags"])
+          f.tags.push_back(t.get<std::string>());
+      if (j.contains("gameplay_roles") && j["gameplay_roles"].is_array())
+        for (const auto& r : j["gameplay_roles"])
+          f.roles.push_back(r.get<std::string>());
+      if (j.contains("maturity_range") && j["maturity_range"].is_array() && j["maturity_range"].size() >= 2)
+      {
+        f.minMaturity = j["maturity_range"][0].get<double>();
+        f.maxMaturity = j["maturity_range"][1].get<double>();
+      }
+      if (j.contains("interactable") && j["interactable"].is_object())
+        f.tool = j["interactable"].value("tool", "axe");
+      wg.flora.push_back(std::move(f));
+    }
+  }
+  if (fs::exists(catDir / "props.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "props.json"));
+    for (const auto& j : doc.value("props", Json::array()))
+    {
+      PropDef p{};
+      p.id = j.value("id", "");
+      p.name = j.value("name", p.id);
+      p.archetype = j.value("archetype", "");
+      if (j.contains("scale_range") && j["scale_range"].is_array() && j["scale_range"].size() >= 2)
+      {
+        p.minScale = j["scale_range"][0].get<double>();
+        p.maxScale = j["scale_range"][1].get<double>();
+      }
+      if (j.contains("tags") && j["tags"].is_array())
+        for (const auto& t : j["tags"])
+          p.tags.push_back(t.get<std::string>());
+      if (j.contains("interactable") && j["interactable"].is_object())
+        p.tool = j["interactable"].value("tool", "inspect");
+      wg.props.push_back(std::move(p));
+    }
+  }
+  if (fs::exists(catDir / "wonders.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(catDir / "wonders.json"));
+    for (const auto& j : doc.value("wonders", Json::array()))
+    {
+      WonderDef w{};
+      w.id = j.value("id", "");
+      w.name = j.value("name", w.id);
+      w.sdfStamp = j.value("sdf_stamp", "");
+      w.scaleTier = j.value("scale_tier", "landmark");
+      w.radiusM = j.value("radius_m", 640.0);
+      w.reliefM = j.value("relief_m", 120.0);
+      w.maxInstances = std::clamp(j.value("max_instances_per_planet", 2), 1, 8);
+      w.minSpacingKm = j.value("min_spacing_km", 800.0);
+      const auto c = j.value("constraints", Json::object());
+      w.requireLand = c.value("require_land", true);
+      if (c.contains("required_lithologies") && c["required_lithologies"].is_array())
+        for (const auto& l : c["required_lithologies"])
+          w.requiredLithologies.push_back(l.get<std::string>());
+      if (c.contains("min_elev_m"))
+      {
+        w.hasMinElev = true;
+        w.minElevM = c["min_elev_m"].get<double>();
+      }
+      if (c.contains("max_elev_m"))
+      {
+        w.hasMaxElev = true;
+        w.maxElevM = c["max_elev_m"].get<double>();
+      }
+      if (c.contains("min_temp_c"))
+      {
+        w.hasMinTemp = true;
+        w.minTempC = c["min_temp_c"].get<double>();
+      }
+      if (c.contains("max_temp_c"))
+      {
+        w.hasMaxTemp = true;
+        w.maxTempC = c["max_temp_c"].get<double>();
+      }
+      if (c.contains("min_precip_m"))
+      {
+        w.hasMinPrecip = true;
+        w.minPrecipM = c["min_precip_m"].get<double>();
+      }
+      if (c.contains("max_precip_m"))
+      {
+        w.hasMaxPrecip = true;
+        w.maxPrecipM = c["max_precip_m"].get<double>();
+      }
+      w.minDischargeM3S = c.value("min_discharge_m3s", 0.0);
+      if (c.contains("max_crust_age_myr"))
+      {
+        w.hasMaxCrustAge = true;
+        w.maxCrustAgeMyr = c["max_crust_age_myr"].get<double>();
+      }
+      const auto ov = j.value("overrides", Json::object());
+      w.biomeOverride = ov.value("biome_override", "");
+      ReadRgb3(ov, "surface_rgb", w.surfaceR, w.surfaceG, w.surfaceB, &w.hasSurfaceRgb);
+      ReadRgb3(ov, "cliff_rgb", w.cliffR, w.cliffG, w.cliffB, &w.hasCliffRgb);
+      w.poiLabel = ov.value("poi_label", w.name);
+      if (j.contains("micro_climate") && j["micro_climate"].is_object())
+      {
+        w.microTempOffsetC = j["micro_climate"].value("temp_offset_c", 0.0);
+        w.microPrecipMult = j["micro_climate"].value("precip_mult", 1.0);
+      }
+      if (j.contains("stratigraphy") && j["stratigraphy"].is_object())
+      {
+        w.wonderShaderId = std::clamp(j["stratigraphy"].value("wonder_shader_id", 0), 0, 5);
+        w.strataSummary = j["stratigraphy"].value("summary", "");
+      }
+      if (j.contains("mineral_veins") && j["mineral_veins"].is_object())
+      {
+        w.oreDensity = j["mineral_veins"].value("ore_density", 0.40);
+        for (const auto& op : j["mineral_veins"].value("ore_prop_kinds", Json::array()))
+          w.orePropKinds.push_back(op.get<std::string>());
+      }
+      for (const auto& sk : j.value("structures", Json::array()))
+        w.structureKinds.push_back(sk.get<std::string>());
+      if (j.contains("flora_ecology") && j["flora_ecology"].is_object())
+      {
+        w.floraDensityMult = j["flora_ecology"].value("density_mult", 1.0);
+        w.innerClearRadiusNorm = j["flora_ecology"].value("inner_clear_radius_norm", 0.35);
+        for (const auto& bt : j["flora_ecology"].value("boost_tags", Json::array()))
+          w.floraBoostTags.push_back(bt.get<std::string>());
+      }
+      for (const auto& vp : j.value("vibe_props", Json::array()))
+        w.propKinds.push_back(vp.get<std::string>());
+      wg.wonders.push_back(std::move(w));
+    }
+  }
+  if (fs::exists(bindDir / "landform_selection.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(bindDir / "landform_selection.json"));
+    wg.competition.competitionTemp = std::clamp(doc.value("competition_temp", 0.28), 0.08, 1.5);
+    wg.competition.coherenceFreq = std::clamp(doc.value("coherence_freq", 2.6), 0.5, 10.0);
+    wg.competition.mrfIterations = std::clamp(doc.value("mrf_iterations", 2), 0, 5);
+    wg.competition.mrfCoherence = std::clamp(doc.value("mrf_coherence", 1.35), 0.0, 5.0);
+    wg.competition.mrfAdjacencyStrength = std::clamp(doc.value("mrf_adjacency_strength", 0.65), 0.0, 4.0);
+    wg.competition.adjacencies.clear();
+    for (const auto& ja : doc.value("adjacency_affinities", Json::array()))
+    {
+      if (!ja.is_object())
+        continue;
+      LandformAdjacency adj{};
+      adj.fromId = ja.value("from", "");
+      adj.toId = ja.value("to", "");
+      adj.bonus = std::clamp(ja.value("bonus", 0.0), -3.0, 3.0);
+      if (!adj.fromId.empty() && !adj.toId.empty())
+        wg.competition.adjacencies.push_back(std::move(adj));
+    }
+    const fs::path distDir = root / "distributions";
+    for (const auto& j : doc.value("rules", Json::array()))
+    {
+      LandformRuleSpec r{};
+      r.id = j.value("id", "");
+      r.landformId = j.value("landform_id", "");
+      r.priority = j.value("priority", 0);
+      r.weight = j.contains("weight") ? std::max(0.0, j["weight"].get<double>()) : (0.35 + static_cast<double>(r.priority) / 100.0);
+      r.coherenceMult = std::clamp(j.value("coherence_mult", 1.0), 0.0, 3.0);
+      r.tempMarginC = std::max(0.5, j.value("temp_margin_c", 5.0));
+      r.precipMarginM = std::max(0.04, j.value("precip_margin_m", 0.25));
+      r.elevMarginM = std::max(20.0, j.value("elev_margin_m", 220.0));
+      r.lithologyFloor = std::clamp(j.value("lithology_floor", 0.12), 0.0, 1.0);
+      if (j.contains("min_weathering"))
+      {
+        r.hasMinWeathering = true;
+        r.minWeathering = j["min_weathering"].get<double>();
+      }
+      if (j.contains("max_weathering"))
+      {
+        r.hasMaxWeathering = true;
+        r.maxWeathering = j["max_weathering"].get<double>();
+      }
+      if (j.contains("max_coastal_dist"))
+      {
+        r.hasMaxCoastal = true;
+        r.maxCoastal = j["max_coastal_dist"].get<double>();
+      }
+      if (j.contains("dist_graph_file") && j["dist_graph_file"].is_string())
+      {
+        r.distGraphFile = j["dist_graph_file"].get<std::string>();
+        const fs::path gp = distDir / r.distGraphFile;
+        if (fs::exists(gp))
+          r.distGraphJson = ReadFileText(gp);
+      }
+      else
+      {
+        const fs::path autoGp = distDir / (r.landformId + ".dist.json");
+        if (fs::exists(autoGp))
+        {
+          r.distGraphFile = r.landformId + ".dist.json";
+          r.distGraphJson = ReadFileText(autoGp);
+        }
+      }
+      ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+      wg.competition.rules.push_back(std::move(r));
+    }
+  }
+  if (fs::exists(bindDir / "flora_distribution.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(bindDir / "flora_distribution.json"));
+    for (const auto& j : doc.value("rules", Json::array()))
+    {
+      FloraBindingRule r{};
+      r.id = j.value("id", "");
+      for (const auto& t : j.value("target_tags_all", Json::array()))
+        r.targetTagsAll.push_back(t.get<std::string>());
+      for (const auto& t : j.value("target_tags_any", Json::array()))
+        r.targetTagsAny.push_back(t.get<std::string>());
+      for (const auto& t : j.value("exclude_tags", Json::array()))
+        r.excludeTags.push_back(t.get<std::string>());
+      ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+      r.densityPerChunk = j.value("density_per_chunk", 6.0);
+      r.distributionMode = j.value("distribution_mode", "clustered_stand");
+      r.minSpacingM = j.value("min_spacing_m", 4.0);
+      r.patchScaleM = j.value("patch_scale_m", 58.0);
+      wg.floraRules.push_back(std::move(r));
+    }
+    for (const auto& j : doc.value("biome_overrides", Json::array()))
+    {
+      BiomeFloraOverride ov{};
+      ov.biomeId = j.value("biome_id", "");
+      for (const auto& t : j.value("suppress_tags", Json::array()))
+        ov.suppressTags.push_back(t.get<std::string>());
+      if (j.contains("species_multipliers") && j["species_multipliers"].is_object())
+        for (auto& [k, v] : j["species_multipliers"].items())
+          ov.speciesMultipliers.push_back({ k, v.get<double>() });
+      wg.biomeFloraOverrides.push_back(std::move(ov));
+    }
+  }
+  if (fs::exists(bindDir / "prop_vibe_rules.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(bindDir / "prop_vibe_rules.json"));
+    for (const auto& j : doc.value("rules", Json::array()))
+    {
+      PropVibeRule r{};
+      r.id = j.value("id", "");
+      for (const auto& t : j.value("target_tags_all", Json::array()))
+        r.targetTagsAll.push_back(t.get<std::string>());
+      for (const auto& t : j.value("target_tags_any", Json::array()))
+        r.targetTagsAny.push_back(t.get<std::string>());
+      ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+      r.densityPerChunk = j.value("density_per_chunk", 2.0);
+      wg.propRules.push_back(std::move(r));
+    }
+  }
+  if (fs::exists(bindDir / "outcrop_rules.json"))
+  {
+    const auto doc = Json::parse(ReadFileText(bindDir / "outcrop_rules.json"));
+    for (const auto& j : doc.value("rules", Json::array()))
+    {
+      OutcropRule r{};
+      r.id = j.value("id", "");
+      r.lithologyId = j.value("lithology_id", "");
+      ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+      r.densityPerChunk = j.value("density_per_chunk", 2.0);
+      r.minWeathering = j.value("min_weathering", 0.0);
+      r.maxWeathering = j.value("max_weathering", 1.0);
+      wg.outcropRules.push_back(std::move(r));
+    }
+  }
+  return wg;
+}
+
+bool HasTag(const std::vector<std::string>& tags, const std::string& tag)
+{
+  return std::find(tags.begin(), tags.end(), tag) != tags.end();
+}
+
+bool MatchesEnv(const EnvPredicate& p, double tempC, double precipM, double elevM, double slopeDeg, double soilM, const std::string& lith)
+{
+  if (p.hasMinTemp && tempC < p.minTempC)
+    return false;
+  if (p.hasMaxTemp && tempC > p.maxTempC)
+    return false;
+  if (p.hasMinPrecip && precipM < p.minPrecipM)
+    return false;
+  if (p.hasMaxPrecip && precipM > p.maxPrecipM)
+    return false;
+  if (p.hasMinElev && elevM < p.minElevM)
+    return false;
+  if (p.hasMaxElev && elevM > p.maxElevM)
+    return false;
+  if (slopeDeg > p.maxSlopeDeg)
+    return false;
+  if (soilM < p.minSoilM)
+    return false;
+  if (!p.lithologies.empty() && std::find(p.lithologies.begin(), p.lithologies.end(), lith) == p.lithologies.end())
+    return false;
+  return true;
+}
+
+std::string CellLithologyGuess(const Geo::CellSurface& cs)
+{
+  if (cs.elevationMeters > 2200.0)
+    return "Gneiss";
+  if (cs.oceanFraction > 0.55)
+    return "Basaltic";
+  if (cs.elevationMeters > 900.0 && cs.oceanFraction > 0.25)
+    return "Gabbroic";
+  if (cs.elevationMeters > 0.0 && cs.elevationMeters < 950.0 && cs.precipitationMetersYr > 0.72 && cs.oceanFraction < 0.30)
+    return "Limestone";
+  if (cs.precipitationMetersYr < 0.45)
+    return "Sedimentary";
+  return "Granitic";
+}
+
+const LithologyDef* FindLithologyForCell(const WorldGenCatalogs& wg, const std::string& srcLith, int cellId)
+{
+  std::vector<const LithologyDef*> matches;
+  for (const auto& l : wg.lithologies)
+    if (l.sourceLithology == srcLith)
+      matches.push_back(&l);
+  if (!matches.empty())
+    return matches[static_cast<size_t>(HashU64(static_cast<std::uint64_t>(cellId) * 2654435761ULL)) % matches.size()];
+  return wg.lithologies.empty() ? nullptr : &wg.lithologies.front();
+}
+
+const LithologyDef* FindLithologyForSource(const WorldGenCatalogs& wg, const std::string& srcLith)
+{
+  return FindLithologyForCell(wg, srcLith, 0);
+}
+
+const LandformDef* FindLandformById(const WorldGenCatalogs& wg, const std::string& id)
+{
+  for (const auto& lf : wg.landforms)
+    if (lf.id == id)
+      return &lf;
+  return wg.landforms.empty() ? nullptr : &wg.landforms.front();
+}
+
+const BiomeDef* MatchWorldgenBiome(const WorldGenCatalogs& wg, const Geo::CellSurface& cs)
+{
+  const BiomeDef* best = nullptr;
+  for (const auto& b : wg.biomes)
+  {
+    if (b.hasMinTemp && cs.temperatureC < b.minTempC)
+      continue;
+    if (b.hasMaxTemp && cs.temperatureC > b.maxTempC)
+      continue;
+    if (b.hasMinPrecip && cs.precipitationMetersYr < b.minPrecipM)
+      continue;
+    if (b.hasMaxPrecip && cs.precipitationMetersYr > b.maxPrecipM)
+      continue;
+    if (b.hasMinElev && cs.elevationMeters < b.minElevM)
+      continue;
+    if (b.hasMaxElev && cs.elevationMeters > b.maxElevM)
+      continue;
+    if (!best || b.priority > best->priority)
+      best = &b;
+  }
+  return best ? best : (wg.biomes.empty() ? nullptr : &wg.biomes.back());
+}
+
+const TerrainRule& MatchTerrainRule(const std::vector<TerrainRule>& rules, const Geo::CellSurface& cs, const std::string& biomeId, const std::string& lith)
+{
+  static const TerrainRule kFallback{};
+  for (const auto& r : rules)
+  {
+    if (r.hasMinTemp && cs.temperatureC < r.minTempC)
+      continue;
+    if (r.hasMaxTemp && cs.temperatureC > r.maxTempC)
+      continue;
+    if (r.hasMinPrecip && cs.precipitationMetersYr < r.minPrecipM)
+      continue;
+    if (r.hasMaxPrecip && cs.precipitationMetersYr > r.maxPrecipM)
+      continue;
+    if (r.hasMinElev && cs.elevationMeters < r.minElevM)
+      continue;
+    if (r.hasMaxElev && cs.elevationMeters > r.maxElevM)
+      continue;
+    if (!r.biomeIds.empty() && std::find(r.biomeIds.begin(), r.biomeIds.end(), biomeId) == r.biomeIds.end())
+      continue;
+    if (!r.lithologies.empty() && std::find(r.lithologies.begin(), r.lithologies.end(), lith) == r.lithologies.end())
+      continue;
+    return r;
+  }
+  return rules.empty() ? kFallback : rules.back();
+}
+} // namespace Derivia::WorldGen

@@ -28,7 +28,14 @@ target_link_libraries(DeriviaGeo PUBLIC DeriviaMath)
 add_library(DeriviaRuntime STATIC ../Runtime/Session.cpp ../Runtime/Configuration.cpp ../Runtime/Registry.cpp ../Runtime/Persistence.cpp ../Runtime/WorldECS.cpp)
 target_link_libraries(DeriviaRuntime PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 
-add_library(DeriviaWorldGen STATIC ../WorldGen/RuleGraph.cpp ../WorldGen/LandformCompetition.cpp)
+add_library(DeriviaWorldGen STATIC
+  ../WorldGen/RuleGraph.cpp
+  ../WorldGen/LandformCompetition.cpp
+  ../WorldGen/WorldProjection.cpp
+  ../WorldGen/WorldCatalog.cpp
+  ../WorldGen/PlanetPostProcess.cpp
+  ../WorldGen/ChunkSampler.cpp
+)
 target_link_libraries(DeriviaWorldGen PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 
 add_executable(DeriviaSim ../../DeriviaApps/Sim.cpp)

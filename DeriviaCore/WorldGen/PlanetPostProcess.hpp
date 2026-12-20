@@ -1,0 +1,144 @@
+#pragma once
+
+#include "DeriviaCore/Geoscience/Civilization.hpp"
+#include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/Math/Sphere/Grid.hpp"
+#include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace Derivia::WorldGen
+{
+/// Directed river segment linking dual cells with Strahler order and C1 spline neighbors.
+struct RiverLink
+{
+  int fromCell = 0;
+  int toCell = 0;
+  double discharge = 0.0; ///< Accumulated runoff discharge (m^3 / s).
+  int strahlerOrder = 1;
+  int prevCell = -1;
+  int nextCell = -1;
+  bool isDeltaMouth = false;
+  bool isHeadwater = false;
+  double elevFromM = 0.0; ///< Upstream cell elevation (m).
+  double elevToM = 0.0;   ///< Downstream cell elevation (m).
+};
+
+/// Planetary river network and 2-ring incident cell index derived from Priority-Flood drainage.
+struct HydrologyNetwork
+{
+  std::vector<RiverLink> rivers;        ///< Display subset (at most 550 major segments).
+  std::vector<RiverLink> terrainRivers; ///< Terrain carving subset (at most 2400 sorted segments).
+  std::vector<std::vector<int>> cellRivers;
+  int maxStrahler = 1;
+  int continentalTrunks = 0;
+  int maxChainCells = 0;
+  int deltaMouths = 0;
+  int deltaSampleCell = -1;
+  int trunkSampleCell = -1;
+  std::map<int, int> orderCounts;
+};
+
+/// Deterministically placed planetary wonder instance with unit sphere anchor.
+struct PlacedWonder
+{
+  std::string wonderId;
+  std::string name;
+  std::string sdfStamp;
+  std::string scaleTier = "landmark";
+  int cellId = 0;
+  double elevM = 0.0;     ///< Macro cell elevation (m).
+  double radiusM = 640.0; ///< Footprint radius (m).
+  double reliefM = 120.0; ///< Target relief (m).
+  std::string biomeOverride;
+  bool hasSurfaceRgb = false;
+  float surfaceR = 0.5f, surfaceG = 0.5f, surfaceB = 0.5f;
+  bool hasCliffRgb = false;
+  float cliffR = 0.4f, cliffG = 0.4f, cliffB = 0.4f;
+  std::string poiLabel;
+  std::string reason;
+  Math::Vec sphereDir{ 0.0, 0.0, 1.0 };
+  double microTempOffsetC = 0.0; ///< Local microclimate temperature offset (deg C).
+  double microPrecipMult = 1.0;
+  int wonderShaderId = 0;
+  std::string strataSummary;
+  double oreDensity = 0.40;
+  std::vector<std::string> orePropKinds;
+  std::vector<std::string> structureKinds;
+  std::vector<std::string> floraBoostTags;
+  double floraDensityMult = 1.0;
+  double innerClearRadiusNorm = 0.35;
+  std::vector<std::string> propKinds;
+};
+
+/// Flattened settlement plateau anchor placed from civilization simulation or fallback sites.
+struct PlacedSettlementPad
+{
+  std::string settlementId;
+  std::string name;
+  std::string settlementType; ///< port_city, town, village, outpost, or tribe.
+  int cellId = 0;
+  int tier = 1;
+  bool isCapital = false;
+  bool isCoastal = false;
+  Math::Vec sphereDir{ 0.0, 0.0, 1.0 };
+  double padRadiusM = 110.0; ///< Inner flat plateau radius (m).
+  double blendSkirtM = 55.0; ///< Outer Hermite blend skirt width (m).
+  double targetPlayY = 12.0; ///< Scaled playable plateau height (m).
+  std::string biomeId;
+  std::string lithologyId;
+};
+
+/// Complete engine-agnostic derived planetary dataset shared by clients and headless servers.
+struct PlanetDerivedData
+{
+  HydrologyNetwork hydro;
+  std::vector<std::vector<int>> cellRoads;
+  PlanetTopologyFields topology;
+  std::vector<double> cellWeathering;
+  std::vector<double> cellFePpm;
+  std::vector<double> cellCuPpm;
+  std::vector<double> cellSPpm;
+  std::vector<double> cellMnPpm;
+  std::vector<double> cellAuPpm;
+  std::vector<int> cellAltId;
+  std::vector<float> cellAltStrength;
+  std::vector<int> cellVeinId;
+  std::vector<float> cellVeinStrength;
+  std::vector<std::string> cellSourceLith;
+  std::vector<int> cellLandformPrimary;
+  std::vector<int> cellLandformSecondary;
+  std::vector<double> cellLandformPrimaryWeight;
+  std::vector<PlacedWonder> placedWonders;
+  std::vector<PlacedSettlementPad> placedSettlements;
+  std::map<std::string, int> wonderCandidateCounts;
+};
+
+/// Extract Barnes (2014) Priority-Flood hydrology, Strahler orders (1..6), and 2-ring incident index.
+HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface);
+
+/// Build a deduplicated 1-ring incident cell index for non-maritime road links.
+std::vector<std::vector<int>> BuildRoadCellIndex(const Math::SurfaceGrid& grid, const std::vector<Geo::RoadLink>& roads);
+
+/// Assemble flat PlanetCellInputs arrays for spherical rule-graph and MRF Softmax evaluation.
+PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const PlanetDerivedData& derived);
+
+/// Run full-planet landform competition and update primary/secondary winner arrays in derived.
+void RecomputePlanetLandforms(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, std::uint64_t seed, const WorldGenCatalogs& wg, PlanetDerivedData& derived);
+
+/// Populate topology, weathering, geochemistry, alteration/vein signatures, landforms, wonders, and settlement pads.
+void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
+                               const Geo::PlanetarySurface& surface,
+                               const Geo::CivState* civ,
+                               bool hasEras,
+                               int capitalCell,
+                               double radiusMeters,
+                               double verticalScale,
+                               std::uint64_t seed,
+                               const WorldGenCatalogs* wg,
+                               PlanetDerivedData& derived);
+} // namespace Derivia::WorldGen

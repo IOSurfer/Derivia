@@ -1,0 +1,232 @@
+#pragma once
+
+#include "DeriviaCore/Geoscience/Biosphere.hpp"
+#include "DeriviaCore/Geoscience/Civilization.hpp"
+#include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/Math/Sphere/Grid.hpp"
+#include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
+#include "DeriviaCore/WorldGen/RuleGraph.hpp"
+#include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+#include "DeriviaCore/WorldGen/WorldProjection.hpp"
+
+#include <Eigen/Core>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Derivia::WorldGen
+{
+/// Blended local terrain synthesis parameters interpolated across neighboring dual cells.
+struct BlendedStrategy
+{
+  std::string id = "temperate_granite_highlands";
+  std::string name = "Temperate Granite Highlands";
+  double ridgeWeight = 0.72;
+  double ridgePower = 1.50;
+  double terraceStrength = 0.20;
+  double terraceStepM = 14.0; ///< Terrace step height (m).
+  double mesaPower = 1.0;
+  double canyonDepthM = 20.0; ///< Canyon carve depth (m).
+  double karstWeight = 0.15;
+  double glacierCarve = 0.10;
+  double valleyFlatness = 0.52;
+  double reliefAmpM = 108.0; ///< Relief amplitude (m).
+  double snowlineM = 96.0;   ///< Fallback snowline height (m).
+
+  float surfaceR = 0.29f, surfaceG = 0.59f, surfaceB = 0.31f;
+  float rockR = 0.44f, rockG = 0.43f, rockB = 0.42f;
+  float cliffR = 0.31f, cliffG = 0.31f, cliffB = 0.33f;
+  float snowR = 0.92f, snowG = 0.95f, snowB = 0.99f;
+  float shoreR = 0.72f, shoreG = 0.65f, shoreB = 0.50f;
+
+  double pineDensity = 0.60;
+  double broadleafDensity = 0.85;
+  double boulderDensity = 0.55;
+  double crystalDensity = 0.42;
+  std::string crystalKind = "crystal_cluster_gold";
+};
+
+/// Authoritative continuous surface sample at a local tangent coordinate (wx, wz).
+struct SampleDetail
+{
+  double height = 0.0;              ///< Playable surface elevation (m).
+  double macroElevM = 0.0;          ///< Unscaled planetary elevation (m).
+  double riverWaterY = 0.0;         ///< Playable river water surface elevation (m).
+  double snowlineSimM = 3200.0;     ///< Unscaled local equilibrium snowline (m).
+  double snowlinePlayableY = 640.0; ///< Scaled playable snowline height (m).
+  float riverMask = 0.0f;
+  float roadMask = 0.0f;
+  bool isOcean = false;
+  int cell = 0;
+  int shaderPattern = 3;
+  float weathering01 = 0.45f;
+  std::string lithologyId = "granite";
+  std::string landformId = "granite_highlands";
+  std::string biomeId = "temperate_forest";
+  std::string wonderId;
+  std::string wonderName;
+  std::string wonderScaleTier;
+  std::string wonderStrata;
+  double wonderRadiusM = 0.0; ///< Active wonder footprint radius (m).
+  float wonderBlend = 0.0f;
+  int wonderShaderId = 0;
+  float wonderFxStrength = 0.0f;
+  double microTempOffsetC = 0.0; ///< Local microclimate offset (deg C).
+  double microPrecipMult = 1.0;
+  bool hasWonderSurface = false;
+  float wonderSurfR = 0.5f, wonderSurfG = 0.5f, wonderSurfB = 0.5f;
+  bool hasWonderCliff = false;
+  float wonderCliffR = 0.4f, wonderCliffG = 0.4f, wonderCliffB = 0.4f;
+  float feFactor = 0.0f, cuFactor = 0.0f, sFactor = 0.0f, mnFactor = 0.0f, auFactor = 0.0f;
+  int altId = 0;
+  float altStrength = 0.0f;
+  int veinId = 0;
+  float veinStrength = 0.0f;
+  std::string settlementId;
+  float settlementPadBlend = 0.0f;
+  float grainScale = 0.50f;
+  float foldIntensity = 0.35f;
+  float faultIntensity = 0.35f;
+  float diffusivity = 0.45f;
+  float tectonicStrain = 0.45f;
+  float crustAgeNorm = 0.50f;
+  float coastalDistNorm = 0.50f;
+  double landformPrimaryWeight = 1.0;
+  BlendedStrategy strategy{};
+};
+
+/// Read-only planetary sampling context passed to authoritative surface and chunk builders.
+struct WorldTerrainContext
+{
+  const Math::SurfaceGrid* grid = nullptr;
+  const Geo::PlanetarySurface* surface = nullptr;
+  double radiusMeters = 6371200.0; ///< Planet radius (m).
+  const std::vector<Geo::BiosphereCellState>* bioCells = nullptr;
+  const std::vector<Geo::RoadLink>* roads = nullptr;
+  const std::vector<double>* eqSnowlineM = nullptr; ///< Optional equilibrium snowline elevation per cell (m).
+  const std::vector<TerrainRule>* rules = nullptr;
+  double horizontalScale = 50.0; ///< World meters per playable meter.
+  double verticalScale = 5.0;    ///< World meters per playable vertical meter.
+  const WorldGenCatalogs* worldgen = nullptr;
+  const PlanetDerivedData* derived = nullptr;
+};
+
+/// Deterministic spawn instance (flora, rock outcrop, vibe prop, wonder structure, or ore vein).
+struct ChunkSpawnInstance
+{
+  std::string kind;
+  double lx = 0.0; ///< Chunk-local X coordinate (m).
+  double y = 0.0;  ///< Playable world Y coordinate including sink offset (m).
+  double lz = 0.0; ///< Chunk-local Z coordinate (m).
+  double scale = 1.0;
+  bool hasScaleVec = false;
+  double scaleX = 1.0, scaleY = 1.0, scaleZ = 1.0;
+  double yaw = 0.0; ///< Heading angle around vertical axis (rad).
+  bool hasTilt = false;
+  double tiltX = 0.0, tiltZ = 0.0; ///< Slope/wind lean angles (rad).
+  bool hasRockMeta = false;
+  std::array<float, 4> rockMeta{ 0.0f, 0.0f, 0.0f, 0.0f };
+  std::array<float, 4> elemMeta{ 0.0f, 0.0f, 0.0f, 0.0f };
+  bool hasInteractable = false;
+  std::string category;
+  std::string interactId;
+  std::string lithology;
+  std::string tool;
+  std::string wonderId;
+  std::vector<std::string> roles;
+  double maturity = 1.0;
+  double yieldMult = 1.0;
+  double weathering = 0.45;
+};
+
+/// Engine-agnostic chunk heightfield, per-vertex attributes, and deterministic spawn list.
+struct ChunkData
+{
+  int cx = 0;
+  int cz = 0;
+  int resolution = 24;
+  int stride = 25;
+  double chunkSizeM = 128.0; ///< Chunk horizontal edge length (m).
+  double stepM = 0.0;        ///< Vertex grid spacing (m).
+  double x0 = 0.0;           ///< Chunk world-space origin X (m).
+  double z0 = 0.0;           ///< Chunk world-space origin Z (m).
+
+  std::vector<double> heights;
+  std::vector<Eigen::Vector3f> smoothNormals;
+  std::vector<int> cellIds;
+  std::vector<float> riverMasks;
+  std::vector<float> roadMasks;
+  std::vector<float> settlePadBlends;
+  std::vector<double> riverWaterYs;
+  std::vector<double> snowlineYs;
+  std::vector<int> shaderPats;
+  std::vector<float> weatherVals;
+  std::vector<std::uint8_t> wonderSurfFlags;
+  std::vector<std::array<float, 3>> wonderSurfRgb;
+  std::vector<std::uint8_t> wonderCliffFlags;
+  std::vector<std::array<float, 3>> wonderCliffRgb;
+  std::vector<int> wonderShaderIds;
+  std::vector<float> wonderFxStrengths;
+  std::vector<float> feVals;
+  std::vector<float> cuVals;
+  std::vector<float> sVals;
+  std::vector<float> mnVals;
+  std::vector<float> auVals;
+  std::vector<int> altIds;
+  std::vector<float> altStrs;
+  std::vector<int> veinIds;
+  std::vector<float> veinStrs;
+  std::vector<float> grainScales;
+  std::vector<float> foldVals;
+  std::vector<float> faultVals;
+  std::vector<float> diffVals;
+  std::vector<BlendedStrategy> strats;
+  std::vector<std::string> lfIds;
+  std::vector<double> lfPrimaryWeights;
+  std::vector<double> macroElevs;
+
+  int midCell = 0;
+  SampleDetail midDetail{};
+  std::vector<ChunkSpawnInstance> spawns;
+};
+
+/// Interpolate legacy terrain rule parameters around dirUnit using inverse-cube weights.
+BlendedStrategy EvaluateBlendedStrategy(const Math::SurfaceGrid& grid,
+                                        const Geo::PlanetarySurface& surface,
+                                        const std::vector<Geo::BiosphereCellState>* bioCells,
+                                        const std::vector<TerrainRule>& rules,
+                                        const Math::Vec& dirUnit,
+                                        int* outCell = nullptr);
+
+/// Interpolate local equilibrium snowline elevation (m) across centerCell and its 1-ring neighbors.
+double ComputeBlendedSnowlineM(const WorldTerrainContext& ctx, const Math::Vec& dirUnit, int centerCell);
+
+/// Sample full surface height, biome/lithology, hydrology, roads, wonders, and settlement pads at (wx, wz).
+SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
+
+/// Convenience wrapper returning only playable surface height (m) and optional cell/strategy outputs.
+double SampleWorldHeight(const WorldTerrainContext& ctx,
+                         const TangentFrame& frame,
+                         double wx,
+                         double wz,
+                         double reliefScale,
+                         std::uint64_t regionSeed,
+                         int* outCell = nullptr,
+                         BlendedStrategy* outStrategy = nullptr);
+
+/// Build a MacroSampleFn binding RuleGraphEngine evaluation to the authoritative planetary surface.
+MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const TangentFrame& frame, std::uint64_t regionSeed);
+
+/// Generate deterministic chunk heightfield, seamless border normals, attributes, and spawn instances.
+ChunkData BuildChunkData(const WorldTerrainContext& ctx,
+                         const TangentFrame& frame,
+                         int cx,
+                         int cz,
+                         double chunkSizeM,
+                         int resolution,
+                         double reliefScale,
+                         std::uint64_t regionSeed,
+                         bool includeSpawns);
+} // namespace Derivia::WorldGen
