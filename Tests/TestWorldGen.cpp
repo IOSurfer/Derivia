@@ -1021,6 +1021,65 @@ TEST_CASE("Orthogonal geomorphic operators (AeolianDune2D, KarstTower2D, Glacial
   }
 }
 
+TEST_CASE("Analytic landform operators (fold, braid, fan, volcano, gully, fault, ice, stamp, dune patterns) are bounded and seam-exact")
+{
+  auto node = [](const std::string& type, const std::string& params) { return std::string(R"({"id":"x","type":")") + type + R"(","params":)" + params + "}"; };
+  auto graph = [](const std::string& opNode, const std::string& outPin, bool needsBase, const std::string& basePin)
+  {
+    std::string g = R"json({"nodes":[{"id":"m","type":"CustomExpr","params":{"expr":"100.0 + a * 0.0"}},)json" + opNode
+                    + R"json(,{"id":"s","type":"CustomExpr","params":{"expr":"a + b"}},{"id":"o","type":"OutputTerrain"}],"edges":[)json";
+    if (needsBase)
+      g += R"({"from_node":"m","from_pin":"out","to_node":"x","to_pin":")" + basePin + R"("},{"from_node":"x","from_pin":")" + outPin + R"(","to_node":"o","to_pin":"height"}]})";
+    else
+      g += R"({"from_node":"m","from_pin":"out","to_node":"s","to_pin":"a"},{"from_node":"x","from_pin":")" + outPin
+           + R"(","to_node":"s","to_pin":"b"},{"from_node":"s","from_pin":"out","to_node":"o","to_pin":"height"}]})";
+    return g;
+  };
+  struct Case
+  {
+    std::string g;
+    double minRelief;
+    double maxRelief;
+  };
+  const std::vector<Case> cases = {
+    { graph(node("FoldRidges2D", R"({"wavelength_m":260,"relief_m":90})"), "height", true, "base_height"), 20.0, 220.0 },
+    { graph(node("BraidedChannels2D", R"({"lane_width_m":40,"depth_m":3})"), "depth", false, ""), 1.0, 8.0 },
+    { graph(node("DistributaryFan2D", R"({"spacing_m":500,"radius_m":420,"apex_height_m":30})"), "height", false, ""), 5.0, 80.0 },
+    { graph(node("VolcanoCone2D", R"({"cell_size_m":520,"presence":1.0,"height_m":120})"), "height", false, ""), 30.0, 260.0 },
+    { graph(node("GullyNetwork2D", R"({"spacing_m":160,"depth_m":24})"), "incision", false, ""), 5.0, 60.0 },
+    { graph(node("FaultBlocks2D", R"({"block_width_m":180,"throw_m":40})"), "height", false, ""), 10.0, 120.0 },
+    { graph(node("FaultBlocks2D", R"({"mode":"rift","rift_spacing_m":1000,"rift_width_m":300,"rift_depth_m":60})"), "height", false, ""), 20.0, 160.0 },
+    { graph(node("IceSheet2D", R"({"crevasse_field_fraction":1.0,"crevasse_depth_m":4,"undulation_m":8})"), "height", true, "bed_height"), 2.0, 160.0 },
+    { graph(node("FeatureStamp2D", R"({"shape":"cone","cell_size_m":120,"density":0.8,"height_m":20})"), "height", true, "base_height"), 5.0, 60.0 },
+    { graph(node("FeatureStamp2D", R"({"shape":"bowl","cell_size_m":90,"density":0.8,"height_m":-8,"water_fill":true})"), "height", true, "base_height"), 2.0, 30.0 },
+    { graph(node("AeolianDune2D", R"({"pattern":"linear","wavelength_m":90,"height_m":20})"), "dune_height", false, ""), 3.0, 40.0 },
+    { graph(node("AeolianDune2D", R"({"pattern":"star","wavelength_m":90,"height_m":30})"), "dune_height", false, ""), 3.0, 60.0 },
+  };
+  for (const auto& c : cases)
+  {
+    INFO(c.g);
+    const auto vr = RuleGraphEngine::ValidateGraph(c.g);
+    REQUIRE(vr.ok);
+    const auto ev = RuleGraphEngine::EvaluateGraph(c.g, 0, 0.0, 0.0, 512.0, 48, 20261219, "", nullptr, 5.0);
+    REQUIRE(ev.ok);
+    CHECK(ev.reliefM > c.minRelief);
+    CHECK(ev.reliefM < c.maxRelief);
+    std::vector<double> h0, h1, h2;
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(c.g, 0.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, h0, 3));
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(c.g, 128.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, h1, 3));
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(c.g, 0.0, 128.0, 128.0, 24, 20261219ULL, nullptr, 5.0, h2, 3));
+    double maxDiff = 0.0;
+    for (int i = 0; i <= 24; ++i)
+    {
+      maxDiff = std::max(maxDiff, std::abs(h0[i * 25 + 24] - h1[i * 25 + 0]));
+      maxDiff = std::max(maxDiff, std::abs(h0[24 * 25 + i] - h2[i]));
+    }
+    CHECK(maxDiff < 1.0e-9);
+    for (double h : h0)
+      CHECK(std::isfinite(h));
+  }
+}
+
 TEST_CASE("Multi-landform Voronoi transitions and cross-chunk boundaries are C1-smooth and seam-exact")
 {
   auto readAll = [](const std::string& p)

@@ -26,9 +26,9 @@ flowchart LR
     F -- "Yes" --> G["7. Bind in landforms.json & Commit"]
 ```
 
-## 2. Six Empirical Laws (Mandatory Guardrails for All Models)
+## 2. Eight Empirical Laws (Mandatory Guardrails for All Models)
 
-These six laws were uncovered and verified across 6 mutually orthogonal geomorphology benchmarks
+These laws were uncovered and verified across 6 mutually orthogonal geomorphology benchmarks
 (`alluvial_river_plain`, `barchan_dune_field`, `karst_tower_peaks`, `glacial_arete_uvalley`,
 `coastal_sea_cliffs`, `cuesta_ridge_valley`):
 
@@ -50,10 +50,17 @@ These six laws were uncovered and verified across 6 mutually orthogonal geomorph
    - `RuleGraphEngine::EvaluateHeightGrid` automatically sizes its chunk halo (up to `16` cells) to cover the exact domain of dependence of `DomainWarp2D(warp_amp <= 36 m)`, `ThermalTalus2D(iterations <= 3)`, `AlluvialSmooth2D(iterations <= 3)`, and `InputSlope`, guaranteeing `0.00000 m` seam on single-landform borders (`<= 0.03 m` on partial-blend borders).
    - **NEVER wire `StreamErosion2D.height` into `OutputTerrain.height`** (`StreamErosion2D` routes global D8 flow across the full grid width, causing `0.3–0.6 m` chunk steps; the static Linter emits a seam warning if detected). You MAY wire `height -> StreamErosion2D` and use `StreamErosion2D.flow_mask -> OutputTerrain.flow_mask` for rainwash gully shading.
 6. **Softmax Anti-Crush & Weight Calibration**:
-   - `CustomExpr` bytecode VM supports `clamp, min, max, abs, sqrt, pow, sin, cos, exp, log, floor, fract, step, smoothstep, mix` and variables `a, b, c, d, p1, p2, x, z, pi` — **never use ternary `?:`**.
+   - `CustomExpr` bytecode VM supports `clamp, min, max, abs, sqrt, pow, sin, cos, exp, log, floor, fract, step, smoothstep` and variables `a, b, c, d, p1, p2, x, z, pi` — **never use ternary `?:` or `mix`** (write `a + (b - a) * t`).
    - Keep hard physical zero-gates outside and take a fractional power of soft factors inside:
      $$s = \operatorname{clamp}\!\left(g_{\text{hard}} \cdot \bigl(\max(f_1 f_2 f_3, 0)\bigr)^{0.72} \cdot \eta_{\text{noise}},\, 0,\, 1\right)$$
    - Put `"weight"` (`1.3 .. 3.6`) and `"coherence"` (`1.1 .. 1.6`) inside `OutputSuitability.params` so `winner_pct` lands in its realistic abundance band (`2%–5%` specialized landforms; `5%–12%` major regional landforms).
+7. **Two-Scale Authoring (macro vs gameplay scale)**:
+   - The default world compresses distance $50\times$ and height $5\times$ (`world_gen.json`), so one planet landform cell is roughly `8–12 km` of playable ground and macro elevation arrives already divided by 5 through `InputMacroElev`.
+   - Author local morphology at **gameplay scale**: meso features keep `1:1 – 1:5` of their real size (karst towers, dunes, cirques, sinkholes, gullies) so they feel grand to a walking character, while landform-scale edifices are shrunk `1:5 – 1:15` to fit inside a cell (stratovolcano basal radius `1.2–2.6 km`, height `250–600 m`; rift graben width `1.5–3 km`; delta fan radius `2–4 km`).
+   - Never add a constant offset larger than the local relief to `macro.elev`; positive edifices (volcanoes, ice sheets) must taper to `0 m` at their footprint so the `~680 m` Soft-Voronoi ecotone stays a gentle foothill ramp.
+8. **Isolation Discipline for Parallel Authoring**:
+   - A batch author owns exactly `terrains/<id>.terrain.json` and `distributions/<id>.dist.json`. Shared files (`landforms.json`, `landform_selection.json`, `i18n_zh.json`, macros, C++) are changed only by the coordinator; report missing operators or catalog edits instead of making them.
+   - Because every new `.dist.json` shifts the softmax for all others, treat `winner_pct` as a coarse gate during authoring; the coordinator runs the final planet-wide abundance calibration.
 
 ## 3. Complete Operator Pin & Parameter Reference
 
@@ -88,6 +95,28 @@ These six laws were uncovered and verified across 6 mutually orthogonal geomorph
 | `NoiseFbm2D` / `NoiseRidged2D` / `VoronoiField2D` / `DomainWarp2D` | `amp_mod`, `freq_mod` / `field` | `value` / `field` | `freq`, `octaves`, `amp`, `warp_amp` (`<= 36 m`), `mode` (`"f1"`, `"edge"`, `"crater"`) |
 | `MathCombine` / `CustomExpr` / `ClampRemap` / `MaskBlend` | `a, b` / `a, b, c, d` / `field` / `a, b, mask` | `out` / `field` | `op` (`"add"`, `"sub"`, `"mul"`, `"min"`, `"max"`, `"lerp"`), `expr` |
 | `OutputTerrain` | `height`, `moisture`, `talus_mask`, `flow_mask`, `water_mask` | — | Terminal sink for `.terrain.json` |
+
+### 3.3 Analytic Genesis Operators (`GeomorphOperators.cpp`, pointwise, halo-free, seam-exact)
+| Node `type` | Input Pins | Output Pins | Key `params` & Physical Role |
+| :--- | :--- | :--- | :--- |
+| `FoldRidges2D` | `base_height`, `amp_mod` | `height`, `crest_mask`, `valley_mask` | `wavelength_m` (`260..1600`), `relief_m` (`40..400`), `asymmetry` (vergence), `plunge_wavelength_m`, `ridge_sharpness`, `crag_amp_m`, `align_to_strike` — strike-parallel anticline/syncline belts (Alps, Zagros, Appalachians) |
+| `BraidedChannels2D` | `width_mod` | `depth`, `channel_mask`, `bar_mask`, `belt_mask` | `belt_mode` (`full` braidplain / `river` corridor), `channel_count`, `lane_width_m`, `channel_width_m`, `depth_m` (`1..4`), `wander_m`, `wander_wavelength_m` — slope-aligned interweaving threads and gravel bars. Subtract `depth`; wire `channel_mask` into `water_mask` |
+| `DistributaryFan2D` | `amp_mod` | `height`, `channel_mask`, `lobe_mask`, `fan_mask` | `spacing_m`, `radius_m`, `apex_height_m` (fan `20..60`, delta `1..6`), `profile_exp`, `half_angle_deg`, `channel_count`, `bifurcation_radius_m`, `channel_width_m`, `channel_depth_m`, `meander_m` — downslope-opening bajada fans or bird's-foot/lobate deltas. `height` already includes channel incision |
+| `VolcanoCone2D` | `amp_mod` | `height`, `crater_mask`, `flank_mask`, `lava_mask` | `cell_size_m`, `presence`, `radius_ratio`, `height_m`, profile $h = H(1-\rho^a)^b$ via `profile_a`/`profile_b` (strato `a=1,b=2`; shield `a=2.2,b=1`; cinder `a=1,b=1.15`), `crater_radius_ratio`, `crater_depth_m`, `gully_count`, `gully_depth_m`, `lava_lobe_amp_m` |
+| `GullyNetwork2D` | `amp_mod` | `incision`, `gully_mask`, `interfluve_mask` | `spacing_m`, `depth_m`, `width_ratio`, `sharpness`, `orders` (`1..4`, dendritic hierarchy), `anisotropy` (downslope elongation), `plateau_fraction` (flat loess *yuan* tablelands), `warp_m` — subtract `incision` |
+| `FaultBlocks2D` | `amp_mod` | `height`, `scarp_mask`, `graben_mask` | `mode` (`basin_range` tilted horst/graben blocks; `rift` stepped central graben with shoulders), `block_width_m`, `throw_m`, `tilt_fraction`, `scarp_width_m`, `rift_spacing_m`, `rift_width_m`, `rift_depth_m`, `step_count`, `shoulder_m` — add `height` |
+| `IceSheet2D` | `bed_height` | `height`, `crevasse_mask`, `nunatak_mask`, `ice_mask` | `thickness_m`, `undulation_m`, `crevasse_spacing_m`, `crevasse_depth_m`, `crevasse_field_fraction`, `sastrugi_amp_m` — ice surface $\max(\text{bed}, \text{macro} + \text{thickness})$, nunataks where bedrock pierces |
+| `FeatureStamp2D` | `base_height`, `density_mod`, `amp_mod` | `height`, `delta`, `mask`, `water_mask` | `shape` (`cone`, `crater`, `bowl`, `dome`, `column`, `mesa`, `ridge`), `cell_size_m`, `density`, `radius_ratio`, `height_m` (bowls negative), `elongation`, `align` (`none`/`wind`/`slope`/`strike`), `warp_m`, `crater_ratio`, `rim_ratio`, `water_fill` — generic F-layer scatter stamp |
+| `AeolianDune2D.pattern` | — | — | `transverse` (default barchanoid), `linear` (seif ridges parallel to wind), `star` (pyramidal multi-arm peaks); all capped at the $33^\circ$ angle of repose |
+
+### 3.4 F-Layer Feature Macros (`catalogs/landform_features.json`)
+F-layer elements (10 m – 2 km) never compete in the planet softmax. Each is a `Macro:f_*` node
+(`macros/f_*.macro.json`) with input `height` and outputs `height`, `mask` (and `water_mask` for lakes).
+Embed them in the **host** `.terrain.json` listed in `host_landforms`, after the main morphology and
+before the final `ValleyCarve` / floor clamp; `max()` every `water_mask` into `OutputTerrain.water_mask`
+and `max()` scree/scarp masks into `talus_mask`. Gate them with host-internal conditions (river mask,
+snowline, slope, near-sea-level band) rather than new distribution rules. Natural arches and lava tubes
+need overhangs and stay out of the height-field F-layer (wonder/mesh structures only).
 
 ## 4. Verification Command & Quantitative Pass Gates
 

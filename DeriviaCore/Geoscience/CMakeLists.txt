@@ -41,6 +41,7 @@ target_link_libraries(DeriviaRuntime PUBLIC DeriviaGeo PRIVATE nlohmann_json::nl
 
 add_library(DeriviaWorldGen STATIC
   ../WorldGen/RuleGraph.cpp
+  ../WorldGen/GeomorphOperators.cpp
   ../WorldGen/LandformCompetition.cpp
   ../WorldGen/WorldProjection.cpp
   ../WorldGen/WorldGenTuning.cpp

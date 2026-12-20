@@ -1,4 +1,6 @@
-﻿#include "DeriviaCore/WorldGen/RuleGraph.hpp"
+#include "DeriviaCore/WorldGen/RuleGraph.hpp"
+
+#include "DeriviaCore/WorldGen/GeomorphOperators.hpp"
 
 #include "DeriviaCore/Math/Noise.hpp"
 #include "DeriviaCore/Math/Spatial/SpatialHashGrid.hpp"
@@ -286,6 +288,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "ripple_amp_m", "float", 0.35, 0.0, 3.0, {} },
         { "align_to_wind", "bool", true, 0.0, 0.0, {} },
         { "fallback_wind_deg", "float", 28.0, -180.0, 180.0, {} },
+        { "pattern", "enum", "transverse", 0.0, 0.0, { "transverse", "linear", "star" } },
         { "seed_offset", "int", 67, -9999, 9999, {} },
       } },
     { "KarstTower2D",
@@ -463,6 +466,151 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "max_slope_deg", "float", 10.0, 2.0, 45.0, {} },
         { "strength", "float", 0.55, 0.05, 1.0, {} },
         { "fill_bias", "float", 0.65, 0.0, 1.0, {} },
+      } },
+    { "FoldRidges2D",
+      "Field",
+      "Fold Belt Ridges 2D",
+      { { "base_height", PinType::Scalar }, { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "crest_mask", PinType::Scalar }, { "valley_mask", PinType::Scalar } },
+      {
+        { "wavelength_m", "float", 520.0, 60.0, 4000.0, {} },
+        { "relief_m", "float", 140.0, 5.0, 600.0, {} },
+        { "asymmetry", "float", 0.25, 0.0, 1.0, {} },
+        { "plunge_wavelength_m", "float", 1800.0, 200.0, 12000.0, {} },
+        { "ridge_sharpness", "float", 1.6, 0.6, 4.0, {} },
+        { "crag_amp_m", "float", 18.0, 0.0, 120.0, {} },
+        { "align_to_strike", "bool", true, 0.0, 0.0, {} },
+        { "fallback_strike_deg", "float", 35.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 211, -9999, 9999, {} },
+      } },
+    { "BraidedChannels2D",
+      "Field",
+      "Braided Channels 2D",
+      { { "width_mod", PinType::Scalar } },
+      { { "depth", PinType::Scalar }, { "channel_mask", PinType::Scalar }, { "bar_mask", PinType::Scalar }, { "belt_mask", PinType::Scalar } },
+      {
+        { "belt_mode", "enum", "full", 0.0, 0.0, { "full", "river" } },
+        { "channel_width_m", "float", 14.0, 2.0, 120.0, {} },
+        { "channel_count", "int", 5, 1, 12, {} },
+        { "lane_width_m", "float", 70.0, 8.0, 600.0, {} },
+        { "depth_m", "float", 2.4, 0.2, 20.0, {} },
+        { "wander_m", "float", 120.0, 0.0, 800.0, {} },
+        { "wander_wavelength_m", "float", 480.0, 40.0, 4000.0, {} },
+        { "fallback_deg", "float", 0.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 223, -9999, 9999, {} },
+      } },
+    { "DistributaryFan2D",
+      "Field",
+      "Distributary Fan & Delta 2D",
+      { { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "channel_mask", PinType::Scalar }, { "lobe_mask", PinType::Scalar }, { "fan_mask", PinType::Scalar } },
+      {
+        { "spacing_m", "float", 2400.0, 200.0, 12000.0, {} },
+        { "radius_m", "float", 1400.0, 60.0, 9000.0, {} },
+        { "apex_height_m", "float", 38.0, 0.0, 300.0, {} },
+        { "profile_exp", "float", 1.6, 1.05, 4.0, {} },
+        { "half_angle_deg", "float", 70.0, 15.0, 170.0, {} },
+        { "channel_count", "int", 3, 1, 12, {} },
+        { "bifurcation_radius_m", "float", 380.0, 40.0, 4000.0, {} },
+        { "channel_width_m", "float", 10.0, 1.0, 120.0, {} },
+        { "channel_depth_m", "float", 2.2, 0.0, 30.0, {} },
+        { "meander_m", "float", 40.0, 0.0, 400.0, {} },
+        { "jitter", "float", 0.7, 0.0, 1.0, {} },
+        { "seed_offset", "int", 227, -9999, 9999, {} },
+      } },
+    { "VolcanoCone2D",
+      "Field",
+      "Volcanic Edifice 2D",
+      { { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "crater_mask", PinType::Scalar }, { "flank_mask", PinType::Scalar }, { "lava_mask", PinType::Scalar } },
+      {
+        { "cell_size_m", "float", 3200.0, 100.0, 16000.0, {} },
+        { "presence", "float", 0.65, 0.0, 1.0, {} },
+        { "radius_ratio", "float", 0.42, 0.1, 0.9, {} },
+        { "height_m", "float", 320.0, 5.0, 900.0, {} },
+        { "profile_a", "float", 1.0, 0.5, 4.0, {} },
+        { "profile_b", "float", 2.0, 1.0, 4.0, {} },
+        { "crater_radius_ratio", "float", 0.12, 0.0, 0.45, {} },
+        { "crater_depth_m", "float", 40.0, 0.0, 300.0, {} },
+        { "gully_count", "int", 18, 0, 64, {} },
+        { "gully_depth_m", "float", 10.0, 0.0, 80.0, {} },
+        { "lava_lobe_amp_m", "float", 8.0, 0.0, 60.0, {} },
+        { "jitter", "float", 0.7, 0.0, 1.0, {} },
+        { "seed_offset", "int", 229, -9999, 9999, {} },
+      } },
+    { "GullyNetwork2D",
+      "Field",
+      "Dendritic Gully Network 2D",
+      { { "amp_mod", PinType::Scalar } },
+      { { "incision", PinType::Scalar }, { "gully_mask", PinType::Scalar }, { "interfluve_mask", PinType::Scalar } },
+      {
+        { "spacing_m", "float", 180.0, 20.0, 3000.0, {} },
+        { "depth_m", "float", 28.0, 0.5, 400.0, {} },
+        { "width_ratio", "float", 0.22, 0.03, 0.6, {} },
+        { "sharpness", "float", 1.8, 0.6, 4.0, {} },
+        { "orders", "int", 3, 1, 4, {} },
+        { "anisotropy", "float", 0.55, 0.0, 1.0, {} },
+        { "plateau_fraction", "float", 0.0, 0.0, 0.9, {} },
+        { "warp_m", "float", 60.0, 0.0, 400.0, {} },
+        { "fallback_deg", "float", 0.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 233, -9999, 9999, {} },
+      } },
+    { "FaultBlocks2D",
+      "Field",
+      "Fault Blocks & Rift 2D",
+      { { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "scarp_mask", PinType::Scalar }, { "graben_mask", PinType::Scalar } },
+      {
+        { "mode", "enum", "basin_range", 0.0, 0.0, { "basin_range", "rift" } },
+        { "block_width_m", "float", 900.0, 100.0, 8000.0, {} },
+        { "throw_m", "float", 120.0, 0.0, 600.0, {} },
+        { "tilt_fraction", "float", 0.6, 0.0, 1.0, {} },
+        { "scarp_width_m", "float", 40.0, 4.0, 800.0, {} },
+        { "rift_spacing_m", "float", 7000.0, 1000.0, 40000.0, {} },
+        { "rift_width_m", "float", 2200.0, 100.0, 12000.0, {} },
+        { "rift_depth_m", "float", 180.0, 0.0, 800.0, {} },
+        { "step_count", "int", 3, 1, 6, {} },
+        { "shoulder_m", "float", 40.0, 0.0, 300.0, {} },
+        { "align_to_strike", "bool", true, 0.0, 0.0, {} },
+        { "fallback_strike_deg", "float", 0.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 239, -9999, 9999, {} },
+      } },
+    { "IceSheet2D",
+      "Field",
+      "Ice Sheet Surface 2D",
+      { { "bed_height", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "crevasse_mask", PinType::Scalar }, { "nunatak_mask", PinType::Scalar }, { "ice_mask", PinType::Scalar } },
+      {
+        { "thickness_m", "float", 160.0, 0.0, 800.0, {} },
+        { "undulation_m", "float", 6.0, 0.0, 60.0, {} },
+        { "undulation_wavelength_m", "float", 1800.0, 200.0, 12000.0, {} },
+        { "crevasse_spacing_m", "float", 36.0, 6.0, 300.0, {} },
+        { "crevasse_depth_m", "float", 5.0, 0.0, 40.0, {} },
+        { "crevasse_field_fraction", "float", 0.25, 0.0, 1.0, {} },
+        { "sastrugi_amp_m", "float", 0.4, 0.0, 4.0, {} },
+        { "seed_offset", "int", 241, -9999, 9999, {} },
+      } },
+    { "FeatureStamp2D",
+      "Field",
+      "Landform Feature Stamp 2D",
+      { { "base_height", PinType::Scalar }, { "density_mod", PinType::Scalar }, { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "delta", PinType::Scalar }, { "mask", PinType::Scalar }, { "water_mask", PinType::Scalar } },
+      {
+        { "shape", "enum", "dome", 0.0, 0.0, { "cone", "crater", "bowl", "dome", "column", "mesa", "ridge" } },
+        { "cell_size_m", "float", 220.0, 8.0, 6000.0, {} },
+        { "density", "float", 0.35, 0.0, 1.0, {} },
+        { "radius_ratio", "float", 0.3, 0.02, 1.2, {} },
+        { "height_m", "float", 12.0, -400.0, 600.0, {} },
+        { "elongation", "float", 1.0, 1.0, 8.0, {} },
+        { "rim_ratio", "float", 0.25, 0.0, 1.0, {} },
+        { "crater_ratio", "float", 0.0, 0.0, 0.6, {} },
+        { "jitter", "float", 0.85, 0.0, 1.0, {} },
+        { "warp_m", "float", 0.0, 0.0, 400.0, {} },
+        { "size_variation", "float", 0.45, 0.0, 0.9, {} },
+        { "align", "enum", "none", 0.0, 0.0, { "none", "wind", "slope", "strike" } },
+        { "fallback_deg", "float", 0.0, -180.0, 180.0, {} },
+        { "water_fill", "bool", false, 0.0, 0.0, {} },
+        { "seed_offset", "int", 251, -9999, 9999, {} },
       } },
     { "OutputTerrain",
       "Output",
@@ -1960,6 +2108,298 @@ struct EvalState
   double totalMs = 0.0;
 };
 
+Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double wz)
+{
+  Geomorph::LocalFrame lf{};
+  lf.wx = wx;
+  lf.wz = wz;
+  lf.strikeX = ms.strikeX;
+  lf.strikeZ = ms.strikeZ;
+  lf.slopeX = ms.slopeDirX;
+  lf.slopeZ = ms.slopeDirZ;
+  lf.windX = ms.windX;
+  lf.windZ = ms.windZ;
+  lf.windSpeed = ms.windSpeedMS;
+  return lf;
+}
+
+/// Evaluate the analytic pointwise geomorphology operators (see GeomorphOperators.hpp).
+/// All of them depend on world coordinates only, so they need no evaluation halo.
+template <typename GetScalarFn, typename MakeScalarFn>
+void ExecuteGeomorphNode(const GraphNode& n,
+                         const InternalNodeDef* def,
+                         const std::string& nid,
+                         EvalState& es,
+                         GetScalarFn& getScalarIn,
+                         MakeScalarFn& makeScalar,
+                         double x0,
+                         double z0,
+                         double step,
+                         int stride,
+                         std::uint64_t seed,
+                         std::string& latestHeightKey)
+{
+  const auto nodeSeed = [&](int fallbackOffset, std::uint64_t mul)
+  { return HashU64(seed ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(GetIntParam(n, def, "seed_offset", fallbackOffset)) * static_cast<std::int64_t>(mul))); };
+  const auto modAt = [](const ScalarGrid* g, int idx, double lo, double hi) { return g ? std::clamp(g->data[idx], lo, hi) : 1.0; };
+  const auto forEach = [&](auto&& fn)
+  {
+    for (int iz = 0; iz < stride; ++iz)
+    {
+      const double wz = z0 + iz * step;
+      for (int ix = 0; ix < stride; ++ix)
+      {
+        const int idx = iz * stride + ix;
+        fn(idx, MakeLocalFrame(es.macroGrid[idx], x0 + ix * step, wz));
+      }
+    }
+  };
+  const auto baseAt = [&](const ScalarGrid* g, int idx) { return g ? g->data[idx] : es.macroGrid[idx].playableY; };
+
+  if (n.type == "FoldRidges2D")
+  {
+    Geomorph::FoldParams p;
+    p.wavelengthM = GetDoubleParam(n, def, "wavelength_m", p.wavelengthM);
+    p.reliefM = GetDoubleParam(n, def, "relief_m", p.reliefM);
+    p.asymmetry = GetDoubleParam(n, def, "asymmetry", p.asymmetry);
+    p.plungeWavelengthM = GetDoubleParam(n, def, "plunge_wavelength_m", p.plungeWavelengthM);
+    p.ridgeSharpness = GetDoubleParam(n, def, "ridge_sharpness", p.ridgeSharpness);
+    p.cragAmpM = GetDoubleParam(n, def, "crag_amp_m", p.cragAmpM);
+    p.alignToStrike = GetBoolParam(n, def, "align_to_strike", true);
+    p.fallbackStrikeDeg = GetDoubleParam(n, def, "fallback_strike_deg", p.fallbackStrikeDeg);
+    p.seed = nodeSeed(211, 26017);
+    const auto* bIn = getScalarIn(nid, "base_height");
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto h = makeScalar(0.0), c = makeScalar(0.0), v = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleFoldRidges(p, lf, modAt(aMod, idx, 0.0, 2.5));
+        h.data[idx] = baseAt(bIn, idx) + s.height;
+        c.data[idx] = s.crest;
+        v.data[idx] = s.valley;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":crest_mask"] = std::move(c);
+    es.scalars[nid + ":valley_mask"] = std::move(v);
+    latestHeightKey = nid + ":height";
+  }
+  else if (n.type == "BraidedChannels2D")
+  {
+    Geomorph::BraidParams p;
+    p.riverBelt = GetStringParam(n, def, "belt_mode", "full") == "river";
+    p.channelWidthM = GetDoubleParam(n, def, "channel_width_m", p.channelWidthM);
+    p.channelCount = GetIntParam(n, def, "channel_count", p.channelCount);
+    p.laneWidthM = GetDoubleParam(n, def, "lane_width_m", p.laneWidthM);
+    p.depthM = GetDoubleParam(n, def, "depth_m", p.depthM);
+    p.wanderM = GetDoubleParam(n, def, "wander_m", p.wanderM);
+    p.wanderWavelengthM = GetDoubleParam(n, def, "wander_wavelength_m", p.wanderWavelengthM);
+    p.fallbackDeg = GetDoubleParam(n, def, "fallback_deg", p.fallbackDeg);
+    p.seed = nodeSeed(223, 26053);
+    const auto* wMod = getScalarIn(nid, "width_mod");
+    auto d = makeScalar(0.0), c = makeScalar(0.0), b = makeScalar(0.0), bl = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleBraidedChannels(p, lf, es.macroGrid[idx].riverMask, modAt(wMod, idx, 0.3, 3.0));
+        d.data[idx] = s.depth;
+        c.data[idx] = s.channel;
+        b.data[idx] = s.bar;
+        bl.data[idx] = s.belt;
+      });
+    es.scalars[nid + ":depth"] = std::move(d);
+    es.scalars[nid + ":channel_mask"] = std::move(c);
+    es.scalars[nid + ":bar_mask"] = std::move(b);
+    es.scalars[nid + ":belt_mask"] = std::move(bl);
+  }
+  else if (n.type == "DistributaryFan2D")
+  {
+    Geomorph::FanParams p;
+    p.spacingM = GetDoubleParam(n, def, "spacing_m", p.spacingM);
+    p.radiusM = GetDoubleParam(n, def, "radius_m", p.radiusM);
+    p.apexHeightM = GetDoubleParam(n, def, "apex_height_m", p.apexHeightM);
+    p.profileExp = GetDoubleParam(n, def, "profile_exp", p.profileExp);
+    p.halfAngleDeg = GetDoubleParam(n, def, "half_angle_deg", p.halfAngleDeg);
+    p.channelCount = GetIntParam(n, def, "channel_count", p.channelCount);
+    p.bifurcationRadiusM = GetDoubleParam(n, def, "bifurcation_radius_m", p.bifurcationRadiusM);
+    p.channelWidthM = GetDoubleParam(n, def, "channel_width_m", p.channelWidthM);
+    p.channelDepthM = GetDoubleParam(n, def, "channel_depth_m", p.channelDepthM);
+    p.meanderM = GetDoubleParam(n, def, "meander_m", p.meanderM);
+    p.jitter = GetDoubleParam(n, def, "jitter", p.jitter);
+    p.seed = nodeSeed(227, 26083);
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto h = makeScalar(0.0), c = makeScalar(0.0), l = makeScalar(0.0), fm = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleDistributaryFan(p, lf, modAt(aMod, idx, 0.0, 2.5));
+        h.data[idx] = s.height;
+        c.data[idx] = s.channel;
+        l.data[idx] = s.lobe;
+        fm.data[idx] = s.fan;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":channel_mask"] = std::move(c);
+    es.scalars[nid + ":lobe_mask"] = std::move(l);
+    es.scalars[nid + ":fan_mask"] = std::move(fm);
+  }
+  else if (n.type == "VolcanoCone2D")
+  {
+    Geomorph::VolcanoParams p;
+    p.cellSizeM = GetDoubleParam(n, def, "cell_size_m", p.cellSizeM);
+    p.presence = GetDoubleParam(n, def, "presence", p.presence);
+    p.radiusRatio = GetDoubleParam(n, def, "radius_ratio", p.radiusRatio);
+    p.heightM = GetDoubleParam(n, def, "height_m", p.heightM);
+    p.profileA = GetDoubleParam(n, def, "profile_a", p.profileA);
+    p.profileB = GetDoubleParam(n, def, "profile_b", p.profileB);
+    p.craterRadiusRatio = GetDoubleParam(n, def, "crater_radius_ratio", p.craterRadiusRatio);
+    p.craterDepthM = GetDoubleParam(n, def, "crater_depth_m", p.craterDepthM);
+    p.gullyCount = GetIntParam(n, def, "gully_count", p.gullyCount);
+    p.gullyDepthM = GetDoubleParam(n, def, "gully_depth_m", p.gullyDepthM);
+    p.lavaLobeAmpM = GetDoubleParam(n, def, "lava_lobe_amp_m", p.lavaLobeAmpM);
+    p.jitter = GetDoubleParam(n, def, "jitter", p.jitter);
+    p.seed = nodeSeed(229, 26107);
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto h = makeScalar(0.0), c = makeScalar(0.0), fl = makeScalar(0.0), lv = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleVolcanoCone(p, lf, modAt(aMod, idx, 0.0, 2.5));
+        h.data[idx] = s.height;
+        c.data[idx] = s.crater;
+        fl.data[idx] = s.flank;
+        lv.data[idx] = s.lava;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":crater_mask"] = std::move(c);
+    es.scalars[nid + ":flank_mask"] = std::move(fl);
+    es.scalars[nid + ":lava_mask"] = std::move(lv);
+  }
+  else if (n.type == "GullyNetwork2D")
+  {
+    Geomorph::GullyParams p;
+    p.spacingM = GetDoubleParam(n, def, "spacing_m", p.spacingM);
+    p.depthM = GetDoubleParam(n, def, "depth_m", p.depthM);
+    p.widthRatio = GetDoubleParam(n, def, "width_ratio", p.widthRatio);
+    p.sharpness = GetDoubleParam(n, def, "sharpness", p.sharpness);
+    p.orders = GetIntParam(n, def, "orders", p.orders);
+    p.anisotropy = GetDoubleParam(n, def, "anisotropy", p.anisotropy);
+    p.plateauFraction = GetDoubleParam(n, def, "plateau_fraction", p.plateauFraction);
+    p.warpM = GetDoubleParam(n, def, "warp_m", p.warpM);
+    p.fallbackDeg = GetDoubleParam(n, def, "fallback_deg", p.fallbackDeg);
+    p.seed = nodeSeed(233, 26111);
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto inc = makeScalar(0.0), g = makeScalar(0.0), it = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleGullyNetwork(p, lf, modAt(aMod, idx, 0.0, 2.5));
+        inc.data[idx] = s.incision;
+        g.data[idx] = s.gully;
+        it.data[idx] = s.interfluve;
+      });
+    es.scalars[nid + ":incision"] = std::move(inc);
+    es.scalars[nid + ":gully_mask"] = std::move(g);
+    es.scalars[nid + ":interfluve_mask"] = std::move(it);
+  }
+  else if (n.type == "FaultBlocks2D")
+  {
+    Geomorph::FaultParams p;
+    p.rift = GetStringParam(n, def, "mode", "basin_range") == "rift";
+    p.blockWidthM = GetDoubleParam(n, def, "block_width_m", p.blockWidthM);
+    p.throwM = GetDoubleParam(n, def, "throw_m", p.throwM);
+    p.tiltFraction = GetDoubleParam(n, def, "tilt_fraction", p.tiltFraction);
+    p.scarpWidthM = GetDoubleParam(n, def, "scarp_width_m", p.scarpWidthM);
+    p.riftSpacingM = GetDoubleParam(n, def, "rift_spacing_m", p.riftSpacingM);
+    p.riftWidthM = GetDoubleParam(n, def, "rift_width_m", p.riftWidthM);
+    p.riftDepthM = GetDoubleParam(n, def, "rift_depth_m", p.riftDepthM);
+    p.stepCount = GetIntParam(n, def, "step_count", p.stepCount);
+    p.shoulderM = GetDoubleParam(n, def, "shoulder_m", p.shoulderM);
+    p.alignToStrike = GetBoolParam(n, def, "align_to_strike", true);
+    p.fallbackStrikeDeg = GetDoubleParam(n, def, "fallback_strike_deg", p.fallbackStrikeDeg);
+    p.seed = nodeSeed(239, 26119);
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto h = makeScalar(0.0), sc = makeScalar(0.0), gr = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleFaultBlocks(p, lf, modAt(aMod, idx, 0.0, 2.5));
+        h.data[idx] = s.height;
+        sc.data[idx] = s.scarp;
+        gr.data[idx] = s.graben;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":scarp_mask"] = std::move(sc);
+    es.scalars[nid + ":graben_mask"] = std::move(gr);
+  }
+  else if (n.type == "IceSheet2D")
+  {
+    Geomorph::IceParams p;
+    p.thicknessM = GetDoubleParam(n, def, "thickness_m", p.thicknessM);
+    p.undulationM = GetDoubleParam(n, def, "undulation_m", p.undulationM);
+    p.undulationWavelengthM = GetDoubleParam(n, def, "undulation_wavelength_m", p.undulationWavelengthM);
+    p.crevasseSpacingM = GetDoubleParam(n, def, "crevasse_spacing_m", p.crevasseSpacingM);
+    p.crevasseDepthM = GetDoubleParam(n, def, "crevasse_depth_m", p.crevasseDepthM);
+    p.crevasseFieldFraction = GetDoubleParam(n, def, "crevasse_field_fraction", p.crevasseFieldFraction);
+    p.sastrugiAmpM = GetDoubleParam(n, def, "sastrugi_amp_m", p.sastrugiAmpM);
+    p.seed = nodeSeed(241, 26141);
+    const auto* bIn = getScalarIn(nid, "bed_height");
+    auto h = makeScalar(0.0), cv = makeScalar(0.0), nu = makeScalar(0.0), ic = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const double macro = es.macroGrid[idx].playableY;
+        const auto s = Geomorph::SampleIceSheet(p, lf, bIn ? bIn->data[idx] : macro, macro);
+        h.data[idx] = s.height;
+        cv.data[idx] = s.crevasse;
+        nu.data[idx] = s.nunatak;
+        ic.data[idx] = s.ice;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":crevasse_mask"] = std::move(cv);
+    es.scalars[nid + ":nunatak_mask"] = std::move(nu);
+    es.scalars[nid + ":ice_mask"] = std::move(ic);
+    latestHeightKey = nid + ":height";
+  }
+  else if (n.type == "FeatureStamp2D")
+  {
+    Geomorph::StampParams p;
+    p.shape = Geomorph::ParseStampShape(GetStringParam(n, def, "shape", "dome"));
+    p.cellSizeM = GetDoubleParam(n, def, "cell_size_m", p.cellSizeM);
+    p.density = GetDoubleParam(n, def, "density", p.density);
+    p.radiusRatio = GetDoubleParam(n, def, "radius_ratio", p.radiusRatio);
+    p.heightM = GetDoubleParam(n, def, "height_m", p.heightM);
+    p.elongation = GetDoubleParam(n, def, "elongation", p.elongation);
+    p.rimRatio = GetDoubleParam(n, def, "rim_ratio", p.rimRatio);
+    p.craterRatio = GetDoubleParam(n, def, "crater_ratio", p.craterRatio);
+    p.jitter = GetDoubleParam(n, def, "jitter", p.jitter);
+    p.warpM = GetDoubleParam(n, def, "warp_m", p.warpM);
+    p.sizeVariation = GetDoubleParam(n, def, "size_variation", p.sizeVariation);
+    p.align = Geomorph::ParseAlignMode(GetStringParam(n, def, "align", "none"));
+    p.fallbackDeg = GetDoubleParam(n, def, "fallback_deg", p.fallbackDeg);
+    p.waterFill = GetBoolParam(n, def, "water_fill", false);
+    p.seed = nodeSeed(251, 26153);
+    const auto* bIn = getScalarIn(nid, "base_height");
+    const auto* dMod = getScalarIn(nid, "density_mod");
+    const auto* aMod = getScalarIn(nid, "amp_mod");
+    auto h = makeScalar(0.0), dl = makeScalar(0.0), mk = makeScalar(0.0), wm = makeScalar(0.0);
+    forEach(
+      [&](int idx, const Geomorph::LocalFrame& lf)
+      {
+        const auto s = Geomorph::SampleFeatureStamp(p, lf, dMod ? std::clamp(dMod->data[idx], 0.0, 3.0) : 1.0, modAt(aMod, idx, 0.0, 2.5));
+        h.data[idx] = baseAt(bIn, idx) + s.delta;
+        dl.data[idx] = s.delta;
+        mk.data[idx] = s.mask;
+        wm.data[idx] = s.water;
+      });
+    es.scalars[nid + ":height"] = std::move(h);
+    es.scalars[nid + ":delta"] = std::move(dl);
+    es.scalars[nid + ":mask"] = std::move(mk);
+    es.scalars[nid + ":water_mask"] = std::move(wm);
+    latestHeightKey = nid + ":height";
+  }
+}
+
 EvalState ExecuteGraph(const ParsedGraph& pg,
                        const ValidationResult& vr,
                        double centerWx,
@@ -2936,6 +3376,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double flatF = std::clamp(GetDoubleParam(n, def, "interdune_flat", 0.28), 0.0, 0.72);
       const double ripAmp = std::clamp(GetDoubleParam(n, def, "ripple_amp_m", 0.35), 0.0, 3.0);
       const bool alignW = GetBoolParam(n, def, "align_to_wind", true);
+      const std::string dunePattern = GetStringParam(n, def, "pattern", "transverse");
       const double fbRad = GetDoubleParam(n, def, "fallback_wind_deg", 28.0) * (std::numbers::pi / 180.0);
       const double fbWx = std::cos(fbRad);
       const double fbWz = std::sin(fbRad);
@@ -2969,6 +3410,21 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           const double vz = ux;
           const double wl = wl0 * (spMod ? std::clamp(spMod->data[idx], 0.45, 2.4) : 1.0);
           const double hMax = h0 * (ampMod ? std::clamp(ampMod->data[idx], 0.0, 2.5) : 1.0);
+          if (dunePattern != "transverse")
+          {
+            Geomorph::LocalFrame lf{};
+            lf.wx = wx;
+            lf.wz = wz;
+            lf.windX = alignW ? ms.windX : fbWx;
+            lf.windZ = alignW ? ms.windZ : fbWz;
+            lf.windSpeed = alignW ? ms.windSpeedMS : 1.0;
+            const auto ds = dunePattern == "linear" ? Geomorph::SampleLinearDune(lf, wl, hMax, flatF, ns) : Geomorph::SampleStarDune(lf, wl, hMax, ns);
+            hOut.data[idx] = std::max(0.0, ds.height);
+            slipOut.data[idx] = std::clamp(ds.slip, 0.0, 1.0);
+            crestOut.data[idx] = std::clamp(ds.crest, 0.0, 1.0);
+            flatOut.data[idx] = std::clamp(ds.interdune, 0.0, 1.0);
+            continue;
+          }
 
           // Downwind coordinate u and crosswind coordinate v
           const double u = wx * ux + wz * uz;
@@ -3514,6 +3970,11 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       es.scalars[nid + ":dip_mask"] = std::move(dpOut);
       es.scalars[nid + ":vale_mask"] = std::move(vlOut);
       latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "FoldRidges2D" || n.type == "BraidedChannels2D" || n.type == "DistributaryFan2D" || n.type == "VolcanoCone2D" || n.type == "GullyNetwork2D"
+             || n.type == "FaultBlocks2D" || n.type == "IceSheet2D" || n.type == "FeatureStamp2D")
+    {
+      ExecuteGeomorphNode(n, def, nid, es, getScalarIn, makeScalar, x0, z0, step, stride, seed, latestHeightKey);
     }
     else if (n.type == "OutputTerrain")
     {
