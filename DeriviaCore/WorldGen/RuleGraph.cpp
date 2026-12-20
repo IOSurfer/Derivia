@@ -330,6 +330,8 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "arete_height_m", "float", 34.0, 0.0, 140.0, {} },
         { "arete_sharpness", "float", 1.75, 1.0, 3.5, {} },
         { "cirque_strength", "float", 0.72, 0.0, 1.0, {} },
+        { "align_to_slope", "bool", true, 0.0, 0.0, {} },
+        { "fallback_slope_deg", "float", 0.0, -180.0, 180.0, {} },
         { "seed_offset", "int", 103, -9999, 9999, {} },
       } },
     { "CoastalProfile2D",
@@ -3632,6 +3634,10 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double areteH0 = std::clamp(GetDoubleParam(n, def, "arete_height_m", 34.0), 0.0, 140.0);
       const double areteSharp = std::clamp(GetDoubleParam(n, def, "arete_sharpness", 1.75), 1.0, 3.5);
       const double cirqueStr = std::clamp(GetDoubleParam(n, def, "cirque_strength", 0.72), 0.0, 1.0);
+      const bool alignSlope = GetBoolParam(n, def, "align_to_slope", true);
+      const double fbRad = GetDoubleParam(n, def, "fallback_slope_deg", 0.0) * (std::numbers::pi / 180.0);
+      const double fbDx = std::cos(fbRad);
+      const double fbDz = std::sin(fbRad);
       const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 103) * 17389LL));
       Derivia::Math::FractalParameters fp3{};
       fp3.octaves = 3;
@@ -3648,9 +3654,9 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           const double baseH = hIn ? hIn->data[idx] : ms.playableY;
           const double iceS = iceMod ? std::clamp(iceMod->data[idx], 0.15, 2.0) : 1.0;
 
-          // Align main glacial valley down regional slope; cross-axis runs parallel to ridge strike
-          const double dx = ms.slopeDirX;
-          const double dz = ms.slopeDirZ;
+          // Align main glacial valley down regional slope (or fallback azimuth); cross-axis runs parallel to ridge strike
+          const double dx = alignSlope ? ms.slopeDirX : fbDx;
+          const double dz = alignSlope ? ms.slopeDirZ : fbDz;
           const double sx = -dz;
           const double sz = dx;
           const double uDown = wx * dx + wz * dz;
@@ -4759,7 +4765,9 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
   for (const auto& nd : cached.pg.nodes)
   {
     const auto* def = FindNodeDef(nd.type);
-    if (nd.type == "ThermalTalus2D" || nd.type == "AlluvialSmooth2D")
+    if (nd.type == "ThermalTalus2D")
+      neededHalo += 2 * std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
+    else if (nd.type == "AlluvialSmooth2D")
       neededHalo += std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
     else if (nd.type == "DomainWarp2D")
       neededHalo += static_cast<int>(std::ceil(std::max(0.0, GetDoubleParam(nd, def, "warp_amp", 0.0)) / std::max(0.5, step))) + 1;

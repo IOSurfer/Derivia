@@ -257,7 +257,8 @@ VolcanoSample SampleVolcanoCone(const VolcanoParams& p, const LocalFrame& f, dou
       if (d >= radius)
         continue;
       const double rho = d / radius;
-      const double phi = std::atan2(dz, dx) + Fbm(rho * 3.0, cx * 1.3 + cz * 0.7, p.seed ^ 0xA11ULL, 2) * 0.35;
+      const double phiWarp = 0.35 / std::max(1.0, static_cast<double>(p.gullyCount) / 8.0);
+      const double phi = std::atan2(dz, dx) + Fbm(rho * 3.0, cx * 1.3 + cz * 0.7, p.seed ^ 0xA11ULL, 2) * phiWarp;
 
       double h = hk * std::pow(std::max(0.0, 1.0 - std::pow(rho, a)), b);
       double craterM = 0.0;
@@ -460,13 +461,15 @@ StampSample SampleFeatureStamp(const StampParams& p, const LocalFrame& f, double
     {
       const int cx = gx0 + dxc;
       const int cz = gz0 + dzc;
-      if (CellHash(p.seed, cx, cz, 0x01) > dens)
+      const double hVal = CellHash(p.seed, cx, cz, 0x01);
+      if (hVal > dens + 0.08)
         continue;
+      const double densGate = Smooth(hVal - 0.08, hVal + 0.08, dens);
       const double ccx = (cx + 0.5 + (CellHash(p.seed, cx, cz, 0x11) - 0.5) * p.jitter) * cs;
       const double ccz = (cz + 0.5 + (CellHash(p.seed, cx, cz, 0x22) - 0.5) * p.jitter) * cs;
       const double sizeK = 1.0 + sizeVar * (2.0 * CellHash(p.seed, cx, cz, 0x33) - 1.0);
       const double radius = std::max(2.0, cs * p.radiusRatio * sizeK);
-      const double hk = std::abs(p.heightM) * sizeK * ampScale;
+      const double hk = std::abs(p.heightM) * sizeK * ampScale * densGate;
       double ax = baseAx, az = baseAz;
       if (p.align == AlignMode::None)
       {
@@ -590,8 +593,9 @@ DunePatternSample SampleStarDune(const LocalFrame& f, double wavelengthM, double
       const double armM = std::pow(0.5 + 0.5 * std::cos(arms * (phi - rot)), 4.0);
       const double hk = std::min(heightM * (0.7 + 0.3 * CellHash(seed, cx, cz, 0x55)), kSandReposeTan * radius * 0.7);
       const double peak = r < radius ? std::pow(1.0 - r / radius, 1.4) : 0.0;
+      const double armFade = Smooth(0.0, radius * 0.25, r);
       const double armFall = std::exp(-r / (radius * 0.9)) * (1.0 - Smooth(radius * 0.6, radius * 1.4, r));
-      const double h = hk * std::max(peak * (0.6 + 0.4 * armM), armM * armFall * 0.55);
+      const double h = hk * std::max(peak * (0.6 + 0.4 * armM * armFade), armM * armFade * armFall * 0.55);
       if (h > best)
       {
         best = h;
