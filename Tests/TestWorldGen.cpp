@@ -816,3 +816,139 @@ TEST_CASE("PopulateChunkSpawns produces identical spawns from an already-sampled
     CHECK(split.spawns[i].lz == Catch::Approx(full.spawns[i].lz));
   }
 }
+
+TEST_CASE("RuleGraphEngine MeanderBelt2D, AlluvialSmooth2D, Terrace and ValleyCarve fluvial extensions")
+{
+  const auto defs = RuleGraphEngine::GetNodeDefs();
+  bool hasMeander = false;
+  bool hasSmooth = false;
+  for (const auto& d : defs)
+  {
+    if (d.type == "MeanderBelt2D")
+      hasMeander = (d.outputs.size() == 4);
+    else if (d.type == "AlluvialSmooth2D")
+      hasSmooth = (d.outputs.size() == 2);
+  }
+  CHECK(hasMeander);
+  CHECK(hasSmooth);
+
+  // 1. MeanderBelt2D produces bounded [0,1] masks with non-zero coverage and reacts to width_mod.
+  const std::string gMeander = R"json({
+    "nodes": [
+      {"id":"wm","type":"CustomExpr","params":{"expr":"1.0"}},
+      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"seed_offset":89}},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"wm","from_pin":"out","to_node":"mb","to_pin":"width_mod"},
+      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"flow_mask"},
+      {"from_node":"mb","from_pin":"levee_mask","to_node":"out","to_pin":"talus_mask"},
+      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"}
+    ]
+  })json";
+  const std::string gMeanderWide = R"json({
+    "nodes": [
+      {"id":"wm","type":"CustomExpr","params":{"expr":"1.8"}},
+      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"seed_offset":89}},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"wm","from_pin":"out","to_node":"mb","to_pin":"width_mod"},
+      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"flow_mask"},
+      {"from_node":"mb","from_pin":"levee_mask","to_node":"out","to_pin":"talus_mask"},
+      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"}
+    ]
+  })json";
+  const auto evM1 = RuleGraphEngine::EvaluateGraph(gMeander, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", nullptr, 5.0);
+  const auto evM2 = RuleGraphEngine::EvaluateGraph(gMeanderWide, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", nullptr, 5.0);
+  REQUIRE(evM1.ok);
+  REQUIRE(evM2.ok);
+  CHECK(evM1.hasFlowMask);
+  CHECK(evM1.hasTalusMask);
+  CHECK(evM1.flowMean > 0.01);
+  CHECK(evM1.talusMean > 0.01);
+  CHECK(evM2.flowMean > evM1.flowMean);
+  for (double v : evM1.flowMask)
+    CHECK((v >= -1e-6 && v <= 1.0 + 1e-6));
+  for (double v : evM1.talusMask)
+    CHECK((v >= -1e-6 && v <= 1.0 + 1e-6));
+
+  // 2. AlluvialSmooth2D flattens gentle micro-bumps while preserving steep 35-deg terrace scarps.
+  const std::string gRawBump = R"json({
+    "nodes": [
+      {"id":"h","type":"CustomExpr","params":{"expr":"20.0 * step(0.0, x) + 1.2 * sin(x * 0.25) * cos(z * 0.25)"}},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"h","from_pin":"out","to_node":"out","to_pin":"height"}
+    ]
+  })json";
+  const std::string gSmoothed = R"json({
+    "nodes": [
+      {"id":"h","type":"CustomExpr","params":{"expr":"20.0 * step(0.0, x) + 1.2 * sin(x * 0.25) * cos(z * 0.25)"}},
+      {"id":"sm","type":"AlluvialSmooth2D","params":{"iterations":3,"max_slope_deg":12.0,"strength":0.65,"fill_bias":0.65}},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"h","from_pin":"out","to_node":"sm","to_pin":"height"},
+      {"from_node":"sm","from_pin":"height","to_node":"out","to_pin":"height"},
+      {"from_node":"sm","from_pin":"deposition_mask","to_node":"out","to_pin":"talus_mask"}
+    ]
+  })json";
+  const auto evRaw = RuleGraphEngine::EvaluateGraph(gRawBump, 0, 0.0, 0.0, 256.0, 32, 77, "h", nullptr, 5.0);
+  const auto evSm = RuleGraphEngine::EvaluateGraph(gSmoothed, 0, 0.0, 0.0, 256.0, 32, 77, "sm", nullptr, 5.0);
+  REQUIRE(evRaw.ok);
+  REQUIRE(evSm.ok);
+  double rawVar = 0.0;
+  double smVar = 0.0;
+  int flatCnt = 0;
+  for (int iz = 4; iz < 28; ++iz)
+  {
+    for (int ix = 20; ix < 28; ++ix)
+    {
+      const int idx = iz * evRaw.stride + ix;
+      rawVar += std::abs(evRaw.heights[idx] - 20.0);
+      smVar += std::abs(evSm.heights[idx] - 20.0);
+      ++flatCnt;
+    }
+  }
+  REQUIRE(flatCnt > 0);
+  CHECK(smVar < rawVar);
+  CHECK(evSm.reliefM >= 18.0);
+  CHECK(evSm.talusMean > 0.01);
+
+  // 3. Enhanced Terrace (sharpness/jitter_m) and ValleyCarve (levee_height_m/floodplain_flatness) + 2-chunk seam invariance.
+  const std::string gFluvial = R"json({
+    "nodes": [
+      {"id":"fbm","type":"NoiseFbm2D","params":{"freq":0.0022,"octaves":3,"amp":14.0,"seed_offset":11}},
+      {"id":"ter","type":"Terrace","params":{"step_m":9.0,"strength":0.8,"sharpness":0.82,"jitter_m":3.0}},
+      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.002,"warp_amp":68.0,"channel_width_m":22.0,"levee_width_m":40.0,"floodplain_width_m":175.0,"oxbow_strength":0.7,"seed_offset":89}},
+      {"id":"sh","type":"CustomExpr","params":{"expr":"a + b * 2.2 - c * 3.8 - d * 1.6"}},
+      {"id":"sm","type":"AlluvialSmooth2D","params":{"iterations":2,"max_slope_deg":9.5,"strength":0.6,"fill_bias":0.7}},
+      {"id":"vc","type":"ValleyCarve","params":{"depth_m":6.0,"flat_bed_strength":0.88,"levee_height_m":2.4,"floodplain_flatness":0.75}},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"fbm","from_pin":"value","to_node":"ter","to_pin":"field"},
+      {"from_node":"ter","from_pin":"field","to_node":"sh","to_pin":"a"},
+      {"from_node":"mb","from_pin":"levee_mask","to_node":"sh","to_pin":"b"},
+      {"from_node":"mb","from_pin":"channel_mask","to_node":"sh","to_pin":"c"},
+      {"from_node":"mb","from_pin":"oxbow_mask","to_node":"sh","to_pin":"d"},
+      {"from_node":"sh","from_pin":"out","to_node":"sm","to_pin":"height"},
+      {"from_node":"sm","from_pin":"height","to_node":"vc","to_pin":"height"},
+      {"from_node":"vc","from_pin":"height","to_node":"out","to_pin":"height"}
+    ]
+  })json";
+  REQUIRE(RuleGraphEngine::ValidateGraph(gFluvial).ok);
+  std::vector<double> hL, hR;
+  REQUIRE(RuleGraphEngine::EvaluateHeightGrid(gFluvial, 0.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, hL, 2));
+  REQUIRE(RuleGraphEngine::EvaluateHeightGrid(gFluvial, 128.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, hR, 2));
+  double maxEdgeDiff = 0.0;
+  for (int iz = 0; iz <= 24; ++iz)
+  {
+    const double leftEdge = hL[iz * 25 + 24];
+    const double rightEdge = hR[iz * 25 + 0];
+    maxEdgeDiff = std::max(maxEdgeDiff, std::abs(leftEdge - rightEdge));
+  }
+  CHECK(maxEdgeDiff < 0.05);
+}

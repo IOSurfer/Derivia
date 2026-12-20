@@ -1000,7 +1000,12 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         (drv && cd.cellIds[k] >= 0 && cd.cellIds[k] < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[cd.cellIds[k]] : 0.50;
       ms.tectonicStrain = std::clamp((mElev / 3200.0) * 0.55 + 0.30, 0.15, 1.0);
       if (cd.cellIds[k] >= 0 && cd.cellIds[k] < static_cast<int>(surface.cells.size()))
-        ms.crustAgeNorm = std::clamp(surface.cells[cd.cellIds[k]].crustalAgeMyr / 1200.0, 0.0, 1.0);
+      {
+        const auto& cCell = surface.cells[cd.cellIds[k]];
+        ms.crustAgeNorm = std::clamp(cCell.crustalAgeMyr / 1200.0, 0.0, 1.0);
+        ms.tempC = cCell.temperatureC;
+        ms.precipM = cCell.precipitationMetersYr;
+      }
       return ms;
     };
     std::vector<double> graphHeights;

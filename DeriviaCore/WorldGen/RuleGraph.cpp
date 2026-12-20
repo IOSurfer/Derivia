@@ -181,6 +181,8 @@ const std::vector<InternalNodeDef>& GetRegistry()
       {
         { "step_m", "float", 12.0, 1.0, 80.0, {} },
         { "strength", "float", 0.45, 0.0, 1.0, {} },
+        { "sharpness", "float", 0.44, 0.1, 0.95, {} },
+        { "jitter_m", "float", 0.0, 0.0, 25.0, {} },
       } },
     { "MathCombine",
       "Field",
@@ -222,6 +224,27 @@ const std::vector<InternalNodeDef>& GetRegistry()
       {
         { "depth_m", "float", 9.0, 0.0, 60.0, {} },
         { "flat_bed_strength", "float", 0.85, 0.0, 1.0, {} },
+        { "levee_height_m", "float", 0.0, 0.0, 12.0, {} },
+        { "floodplain_flatness", "float", 0.0, 0.0, 1.0, {} },
+      } },
+    { "MeanderBelt2D",
+      "Field",
+      "Meander Belt & Levee 2D",
+      { { "width_mod", PinType::Scalar } },
+      {
+        { "channel_mask", PinType::Scalar },
+        { "levee_mask", PinType::Scalar },
+        { "floodplain_mask", PinType::Scalar },
+        { "oxbow_mask", PinType::Scalar },
+      },
+      {
+        { "belt_freq", "float", 0.0018, 0.0003, 0.02, {} },
+        { "warp_amp", "float", 68.0, 0.0, 240.0, {} },
+        { "channel_width_m", "float", 22.0, 4.0, 120.0, {} },
+        { "levee_width_m", "float", 38.0, 6.0, 180.0, {} },
+        { "floodplain_width_m", "float", 165.0, 20.0, 600.0, {} },
+        { "oxbow_strength", "float", 0.65, 0.0, 1.0, {} },
+        { "seed_offset", "int", 89, -9999, 9999, {} },
       } },
     { "NoiseBillow2D",
       "Field",
@@ -305,6 +328,17 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "erode_rate", "float", 0.4, 0.0, 1.5, {} },
         { "deposit_rate", "float", 0.25, 0.0, 1.0, {} },
         { "min_slope_deg", "float", 4.0, 1.0, 35.0, {} },
+      } },
+    { "AlluvialSmooth2D",
+      "Erosion",
+      "Alluvial Deposition Smooth",
+      { { "height", PinType::Scalar }, { "mask", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "deposition_mask", PinType::Scalar } },
+      {
+        { "iterations", "int", 2, 1, 8, {} },
+        { "max_slope_deg", "float", 10.0, 2.0, 45.0, {} },
+        { "strength", "float", 0.55, 0.05, 1.0, {} },
+        { "fill_bias", "float", 0.65, 0.0, 1.0, {} },
       } },
     { "OutputTerrain",
       "Output",
@@ -1960,16 +1994,32 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const auto* strMod = getScalarIn(nid, "strength_mod");
       const double stM = std::max(1.0, GetDoubleParam(n, def, "step_m", 12.0));
       const double str = std::clamp(GetDoubleParam(n, def, "strength", 0.45), 0.0, 1.0);
+      const double sharpness = std::clamp(GetDoubleParam(n, def, "sharpness", 0.44), 0.1, 0.95);
+      const double jitterM = std::clamp(GetDoubleParam(n, def, "jitter_m", 0.0), 0.0, 25.0);
+      const double hw = 0.5 * (1.0 - sharpness);
+      const std::uint64_t jSeed = HashU64(seed ^ 0x5EED7E11ULL);
+      Derivia::Math::FractalParameters jFp{};
+      jFp.octaves = 2;
+      jFp.frequency = 1.0;
       if (fIn)
       {
-        for (int i = 0; i < totalVerts; ++i)
+        for (int iz = 0; iz < stride; ++iz)
         {
-          const double strEff = std::clamp(str * (strMod ? strMod->data[i] : 1.0), 0.0, 1.0);
-          const double h = fIn->data[i];
-          const double q = std::floor(h / stM) * stM;
-          const double f = (h - q) / stM;
-          const double sm = Smoothstep(0.22, 0.78, f);
-          out.data[i] = h * (1.0 - strEff) + (q + sm * stM) * strEff;
+          const double wz = z0 + iz * step;
+          for (int ix = 0; ix < stride; ++ix)
+          {
+            const int idx = iz * stride + ix;
+            const double wx = x0 + ix * step;
+            const double strEff = std::clamp(str * (strMod ? strMod->data[idx] : 1.0), 0.0, 1.0);
+            const double h = fIn->data[idx];
+            const double j = (jitterM > 1e-4) ? (Derivia::Math::Fbm2D(wx * 0.0022, wz * 0.0022, jSeed, jFp) * jitterM) : 0.0;
+            const double hEff = h + j;
+            const double q = std::floor(hEff / stM) * stM;
+            const double f = (hEff - q) / stM;
+            const double sm = Smoothstep(0.5 - hw, 0.5 + hw, f);
+            const double stepped = q + sm * stM - j;
+            out.data[idx] = h * (1.0 - strEff) + stepped * strEff;
+          }
         }
       }
       es.scalars[nid + ":field"] = std::move(out);
@@ -2058,11 +2108,27 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const auto* depthMod = getScalarIn(nid, "depth_mod");
       const double depth = GetDoubleParam(n, def, "depth_m", 9.0);
       const double flatStr = std::clamp(GetDoubleParam(n, def, "flat_bed_strength", 0.85), 0.0, 1.0);
+      const double leveeH = std::clamp(GetDoubleParam(n, def, "levee_height_m", 0.0), 0.0, 12.0);
+      const double fpFlat = std::clamp(GetDoubleParam(n, def, "floodplain_flatness", 0.0), 0.0, 1.0);
       for (int i = 0; i < totalVerts; ++i)
       {
         double h = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
         const double rm = rIn ? std::clamp(rIn->data[i], 0.0, 1.0) : es.macroGrid[i].riverMask;
         const double depthEff = std::max(0.0, depth * (depthMod ? depthMod->data[i] : 1.0));
+        if ((leveeH > 1e-4 || fpFlat > 1e-4) && rm > 0.02)
+        {
+          if (fpFlat > 1e-4)
+          {
+            const double fpT = Smoothstep(0.02, 0.28, rm) * (1.0 - Smoothstep(0.42, 0.72, rm));
+            const double fpTarget = es.macroGrid[i].riverWaterY + leveeH * 0.5;
+            h = h * (1.0 - fpT * fpFlat * 0.65) + fpTarget * (fpT * fpFlat * 0.65);
+          }
+          if (leveeH > 1e-4)
+          {
+            const double levT = Smoothstep(0.06, 0.24, rm) * (1.0 - Smoothstep(0.24, 0.52, rm));
+            h += levT * leveeH;
+          }
+        }
         if (rm > 0.04)
         {
           const double targetBed = std::max(0.5, es.macroGrid[i].riverWaterY - depthEff * 0.5);
@@ -2073,6 +2139,85 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       }
       es.scalars[nid + ":height"] = std::move(out);
       latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "MeanderBelt2D")
+    {
+      auto chOut = makeScalar(0.0);
+      auto lvOut = makeScalar(0.0);
+      auto fpOut = makeScalar(0.0);
+      auto oxOut = makeScalar(0.0);
+      const auto* wModIn = getScalarIn(nid, "width_mod");
+      const double beltFreq = std::clamp(GetDoubleParam(n, def, "belt_freq", 0.0018), 0.0003, 0.02);
+      const double warpAmp = std::clamp(GetDoubleParam(n, def, "warp_amp", 68.0), 0.0, 240.0);
+      const double chW0 = std::clamp(GetDoubleParam(n, def, "channel_width_m", 22.0), 4.0, 120.0);
+      const double lvW0 = std::clamp(GetDoubleParam(n, def, "levee_width_m", 38.0), 6.0, 180.0);
+      const double fpW0 = std::clamp(GetDoubleParam(n, def, "floodplain_width_m", 165.0), 20.0, 600.0);
+      const double oxStr = std::clamp(GetDoubleParam(n, def, "oxbow_strength", 0.65), 0.0, 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 89) * 19937LL));
+      Derivia::Math::FractalParameters fp2{};
+      fp2.octaves = 2;
+      fp2.frequency = 1.0;
+      const double warpFreq = beltFreq * 1.15;
+      const double oxFreq = beltFreq * 2.15;
+      const double patchFreq = beltFreq * 1.85;
+      constexpr double kGradH = 2.0;
+
+      auto evalWarpedBelt = [&](double wx, double wz, double freq, std::uint64_t sBase) -> double
+      {
+        const double dx = Derivia::Math::Fbm2D(wx * warpFreq + 13.7, wz * warpFreq - 9.1, sBase ^ 0x51A1ULL, fp2) * warpAmp;
+        const double dz = Derivia::Math::Fbm2D(wx * warpFreq - 21.3, wz * warpFreq + 17.9, sBase ^ 0xB3C7ULL, fp2) * warpAmp;
+        return Derivia::Math::Fbm2D((wx + dx) * freq, (wz + dz) * freq, sBase, fp2);
+      };
+
+      const std::uint64_t oxSeed = HashU64(ns ^ 0x0B0B1234ULL);
+      const std::uint64_t patchSeed = HashU64(ns ^ 0x99F147A3ULL);
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double wMod = wModIn ? std::clamp(wModIn->data[idx], 0.35, 2.5) : 1.0;
+          const double cw = chW0 * wMod;
+          const double lw = lvW0 * wMod;
+          const double fpw = fpW0 * wMod;
+
+          const double f0 = evalWarpedBelt(wx, wz, beltFreq, ns);
+          const double dfdx = (evalWarpedBelt(wx + kGradH, wz, beltFreq, ns) - evalWarpedBelt(wx - kGradH, wz, beltFreq, ns)) / (2.0 * kGradH);
+          const double dfdz = (evalWarpedBelt(wx, wz + kGradH, beltFreq, ns) - evalWarpedBelt(wx, wz - kGradH, beltFreq, ns)) / (2.0 * kGradH);
+          const double gradMag = std::max(std::hypot(dfdx, dfdz), 0.35 * beltFreq);
+          const double dM = std::abs(f0) / gradMag;
+
+          const double chM = 1.0 - Smoothstep(0.55 * cw, cw, dM);
+          const double lvM = Smoothstep(0.75 * cw, 1.15 * cw, dM) * (1.0 - Smoothstep(1.15 * cw, 1.15 * cw + lw, dM));
+          const double fpM = 1.0 - Smoothstep(0.55 * fpw, fpw, dM);
+
+          double oxM = 0.0;
+          if (oxStr > 1e-4 && fpM > 0.01 && chM < 0.99 && lvM < 0.99)
+          {
+            const double ox0 = evalWarpedBelt(wx, wz, oxFreq, oxSeed);
+            const double odx = (evalWarpedBelt(wx + kGradH, wz, oxFreq, oxSeed) - evalWarpedBelt(wx - kGradH, wz, oxFreq, oxSeed)) / (2.0 * kGradH);
+            const double odz = (evalWarpedBelt(wx, wz + kGradH, oxFreq, oxSeed) - evalWarpedBelt(wx, wz - kGradH, oxFreq, oxSeed)) / (2.0 * kGradH);
+            const double oGrad = std::max(std::hypot(odx, odz), 0.35 * oxFreq);
+            const double dOx = std::abs(ox0) / oGrad;
+            const double oxHalfW = cw * 0.65;
+            const double rawOx = 1.0 - Smoothstep(0.45 * oxHalfW, oxHalfW, dOx);
+            const double patchVal = Derivia::Math::Fbm2D(wx * patchFreq + 5.2, wz * patchFreq - 7.8, patchSeed, fp2);
+            const double patchGate = Smoothstep(0.15, 0.55, patchVal);
+            oxM = std::clamp(rawOx * fpM * (1.0 - chM) * (1.0 - lvM) * oxStr * patchGate, 0.0, 1.0);
+          }
+
+          chOut.data[idx] = std::clamp(chM, 0.0, 1.0);
+          lvOut.data[idx] = std::clamp(lvM, 0.0, 1.0);
+          fpOut.data[idx] = std::clamp(fpM, 0.0, 1.0);
+          oxOut.data[idx] = oxM;
+        }
+      }
+      es.scalars[nid + ":channel_mask"] = std::move(chOut);
+      es.scalars[nid + ":levee_mask"] = std::move(lvOut);
+      es.scalars[nid + ":floodplain_mask"] = std::move(fpOut);
+      es.scalars[nid + ":oxbow_mask"] = std::move(oxOut);
     }
     else if (n.type == "NoiseBillow2D")
     {
@@ -2354,6 +2499,76 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         v = std::clamp(v / std::max(1.2, maxLogF), 0.0, 1.0);
       es.scalars[nid + ":height"] = std::move(outH);
       es.scalars[nid + ":flow_mask"] = std::move(flowM);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "AlluvialSmooth2D")
+    {
+      auto outH = makeScalar(0.0);
+      auto depM = makeScalar(0.0);
+      const auto* hIn = getScalarIn(nid, "height");
+      const auto* mIn = getScalarIn(nid, "mask");
+      if (hIn)
+        outH.data = hIn->data;
+      else
+        for (int i = 0; i < totalVerts; ++i)
+          outH.data[i] = es.macroGrid[i].playableY;
+      const int iters = std::clamp(GetIntParam(n, def, "iterations", 2), 1, 8);
+      const double maxTan = std::tan(std::clamp(GetDoubleParam(n, def, "max_slope_deg", 10.0), 2.0, 45.0) * (std::numbers::pi / 180.0));
+      const double strength = std::clamp(GetDoubleParam(n, def, "strength", 0.55), 0.05, 1.0);
+      const double fillBias = std::clamp(GetDoubleParam(n, def, "fill_bias", 0.65), 0.0, 1.0);
+      static constexpr int kDx[8] = { -1, 1, 0, 0, -1, 1, -1, 1 };
+      static constexpr int kDz[8] = { 0, 0, -1, 1, -1, -1, 1, 1 };
+      static constexpr double kDist[8] = { 1.0, 1.0, 1.0, 1.0, 1.41421356, 1.41421356, 1.41421356, 1.41421356 };
+      std::vector<double> nextH(totalVerts, 0.0);
+      for (int it = 0; it < iters; ++it)
+      {
+        nextH = outH.data;
+        for (int iz = 1; iz < stride - 1; ++iz)
+        {
+          for (int ix = 1; ix < stride - 1; ++ix)
+          {
+            const int idx = iz * stride + ix;
+            const double localMask = mIn ? std::clamp(mIn->data[idx], 0.0, 1.0) : 1.0;
+            if (localMask <= 1e-4)
+              continue;
+            const double hc = outH.data[idx];
+            double wSum = 0.0;
+            double hSum = 0.0;
+            for (int k = 0; k < 8; ++k)
+            {
+              const int nIdx = (iz + kDz[k]) * stride + (ix + kDx[k]);
+              const double hn = outH.data[nIdx];
+              const double sl = std::abs(hn - hc) / (step * kDist[k]);
+              const double wn = 1.0 - Smoothstep(0.45 * maxTan, maxTan, sl);
+              if (wn > 1e-5)
+              {
+                wSum += wn;
+                hSum += hn * wn;
+              }
+            }
+            if (wSum > 1e-5)
+            {
+              const double avg = hSum / wSum;
+              const double diff = avg - hc;
+              const double biasMult = (diff > 0.0) ? (fillBias * 1.4) : ((1.0 - fillBias) * 1.4);
+              const double alpha = std::clamp(strength * localMask * biasMult, 0.0, 1.0);
+              const double delta = diff * alpha;
+              nextH[idx] = hc + delta;
+              if (delta > 0.0)
+                depM.data[idx] += delta;
+            }
+          }
+        }
+        outH.data.swap(nextH);
+      }
+      double maxDep = 1e-5;
+      for (double v : depM.data)
+        if (v > maxDep)
+          maxDep = v;
+      for (double& v : depM.data)
+        v = std::clamp(v / std::max(0.4, maxDep * 0.8), 0.0, 1.0);
+      es.scalars[nid + ":height"] = std::move(outH);
+      es.scalars[nid + ":deposition_mask"] = std::move(depM);
       latestHeightKey = nid + ":height";
     }
     else if (n.type == "OutputTerrain")
