@@ -772,3 +772,47 @@ TEST_CASE("BuildChunkData emits grounded macro canopy impostors on forested land
   const ChunkData oceanChunk = BuildChunkData(ctx, oceanFrame, 0, 0, 256.0, 16, 1.0, 4242ULL, false, true);
   CHECK(oceanChunk.impostors.empty());
 }
+
+TEST_CASE("PopulateChunkSpawns produces identical spawns from an already-sampled ChunkData")
+{
+  Math::Icosphere grid(2);
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    surf.cells[i].elevationMeters = 450.0;
+    surf.cells[i].temperatureC = 16.0;
+    surf.cells[i].precipitationMetersYr = 1.6;
+  }
+  WorldGenCatalogs wg{};
+  FloraDef pine{};
+  pine.id = "alpine_larch";
+  pine.heightM = 12.0;
+  pine.tags = { "conifer", "tree" };
+  wg.flora.push_back(pine);
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  std::vector<TerrainRule> rules{ TerrainRule{} };
+
+  WorldTerrainContext ctx{};
+  ctx.grid = &grid;
+  ctx.surface = &surf;
+  ctx.rules = &rules;
+  ctx.worldgen = &wg;
+  ctx.horizontalScale = 50.0;
+  ctx.verticalScale = 5.0;
+
+  const TangentFrame frame = BuildTangentFrame(grid, 0, 6371200.0, 50.0);
+  const ChunkData full = BuildChunkData(ctx, frame, 0, 0, 128.0, 16, 1.15, 777ULL, true, false);
+  ChunkData split = BuildChunkData(ctx, frame, 0, 0, 128.0, 16, 1.15, 777ULL, false, false);
+  REQUIRE(split.spawns.empty());
+  PopulateChunkSpawns(ctx, frame, split, 1.15, 777ULL);
+
+  REQUIRE(split.spawns.size() == full.spawns.size());
+  for (size_t i = 0; i < full.spawns.size(); ++i)
+  {
+    CHECK(split.spawns[i].kind == full.spawns[i].kind);
+    CHECK(split.spawns[i].lx == Catch::Approx(full.spawns[i].lx));
+    CHECK(split.spawns[i].y == Catch::Approx(full.spawns[i].y));
+    CHECK(split.spawns[i].lz == Catch::Approx(full.spawns[i].lz));
+  }
+}

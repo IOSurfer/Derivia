@@ -244,4 +244,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          std::uint64_t regionSeed,
                          bool includeSpawns,
                          bool includeImpostors = false);
+
+/// Populate deterministic chunk spawns (flora, outcrops, vibe props, wonder props) from an already-sampled ChunkData heightgrid.
+void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& frame, ChunkData& cd, double reliefScale, std::uint64_t regionSeed);
 } // namespace Derivia::WorldGen

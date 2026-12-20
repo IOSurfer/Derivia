@@ -1037,718 +1037,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   }
 
   cd.midCell = cd.cellIds[centerIdx];
-  const BlendedStrategy& midSt = cd.strats[centerIdx];
-
   if (includeSpawns)
-  {
-    const std::uint64_t cSeed = HashU64(regionSeed ^ (static_cast<std::uint64_t>(cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cz) * 19349663ULL));
-    auto pushLocalProp = [&](const std::string& kind, double lx, double lz, double scale, double yaw, double sink)
-    {
-      const double h = SampleWorldHeight(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
-      ChunkSpawnInstance sp{};
-      sp.kind = kind;
-      sp.lx = lx;
-      sp.y = h - sink;
-      sp.lz = lz;
-      sp.scale = scale;
-      sp.yaw = yaw;
-      cd.spawns.push_back(std::move(sp));
-    };
-
-    if (cx == 0 && cz == 0)
-      pushLocalProp("expedition_beacon", chunkSize * 0.48, chunkSize * 0.42, 1.35, 0.35, 0.55);
-
-    if (ctx.worldgen)
-    {
-      const auto& wg = *ctx.worldgen;
-      const auto& spT = wg.tuning.chunkSpawns;
-      const auto& tsT = wg.tuning.terrainSynthesis;
-      const auto& midCsW = surface.cells[cd.midCell];
-      const std::string midSrcLith =
-        (drv && cd.midCell < static_cast<int>(drv->cellSourceLith.size())) ? drv->cellSourceLith[cd.midCell] : CellLithologyGuess(midCsW, &wg.tuning.geochemistry);
-      const auto* midBiome = MatchWorldgenBiome(wg, midCsW);
-      const std::string midBiomeId = midBiome ? midBiome->id : "";
-
-      auto sampleSettlePad = [&](double lx, double lz) -> float
-      {
-        const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
-        const double fz = std::clamp(lz / chunkSize, 0.0, 0.99999) * res;
-        const int ix = static_cast<int>(fx);
-        const int iz = static_cast<int>(fz);
-        return cd.settlePadBlends[iz * stride + ix];
-      };
-      auto sampleGrid = [&](double lx, double lz, double& outY, double& outSlopeDeg, float& outRiv, float& outRoad, double& outSnowY)
-      {
-        const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
-        const double fz = std::clamp(lz / chunkSize, 0.0, 0.99999) * res;
-        const int ix = static_cast<int>(fx);
-        const int iz = static_cast<int>(fz);
-        const double tx = fx - ix;
-        const double tz = fz - iz;
-        const int i00 = iz * stride + ix;
-        const int i10 = i00 + 1;
-        const int i01 = i00 + stride;
-        const int i11 = i01 + 1;
-        outY = (cd.heights[i00] * (1.0 - tx) + cd.heights[i10] * tx) * (1.0 - tz) + (cd.heights[i01] * (1.0 - tx) + cd.heights[i11] * tx) * tz;
-        outRiv = static_cast<float>((cd.riverMasks[i00] * (1.0 - tx) + cd.riverMasks[i10] * tx) * (1.0 - tz) + (cd.riverMasks[i01] * (1.0 - tx) + cd.riverMasks[i11] * tx) * tz);
-        outRoad = static_cast<float>((cd.roadMasks[i00] * (1.0 - tx) + cd.roadMasks[i10] * tx) * (1.0 - tz) + (cd.roadMasks[i01] * (1.0 - tx) + cd.roadMasks[i11] * tx) * tz);
-        outSnowY = (cd.snowlineYs[i00] * (1.0 - tx) + cd.snowlineYs[i10] * tx) * (1.0 - tz) + (cd.snowlineYs[i01] * (1.0 - tx) + cd.snowlineYs[i11] * tx) * tz;
-        const double dx = (cd.heights[i10] - cd.heights[i00]) / std::max(0.5, step);
-        const double dz = (cd.heights[i01] - cd.heights[i00]) / std::max(0.5, step);
-        outSlopeDeg = std::atan(std::hypot(dx, dz)) * kRadToDeg;
-      };
-
-      const PlacedWonder* activeWonder = nullptr;
-      double wonderCenterDist = 1e9;
-      double activeWonderWx = 0.0, activeWonderWz = 0.0;
-      if (drv && !drv->placedWonders.empty())
-      {
-        const double chunkCenterWx = x0 + chunkSize * 0.5;
-        const double chunkCenterWz = z0 + chunkSize * 0.5;
-        auto checkWonder = [&](const PlacedWonder& pw)
-        {
-          double wpx = 0.0, wpz = 0.0;
-          ProjectSphereToLocal(frame, pw.sphereDir, wpx, wpz);
-          const double d = std::hypot(chunkCenterWx - wpx, chunkCenterWz - wpz);
-          if (d < pw.radiusM * spT.wonderSearchRadiusMult && d < wonderCenterDist)
-          {
-            wonderCenterDist = d;
-            activeWonder = &pw;
-            activeWonderWx = wpx;
-            activeWonderWz = wpz;
-          }
-        };
-        if (!drv->wonderIndex.Empty() && drv->wonderIndex.PointCount() == static_cast<int>(drv->placedWonders.size()))
-        {
-          const Math::Vec chunkCenterDir = LocalToSphereDir(frame, chunkCenterWx, chunkCenterWz);
-          const double searchChordR = (drv->maxWonderRadiusM * spT.wonderSearchRadiusMult + chunkSize * 0.75) / std::max(1.0, frame.playableRadiusM) + 1.0e-4;
-          drv->wonderIndex.RadiusSearch(chunkCenterDir,
-                                        searchChordR,
-                                        [&](int idx, double)
-                                        {
-                                          checkWonder(drv->placedWonders[idx]);
-                                          return true;
-                                        });
-        }
-        else
-        {
-          for (const auto& pw : drv->placedWonders)
-            checkWonder(pw);
-        }
-      }
-      const double wMicroTemp = activeWonder ? activeWonder->microTempOffsetC : 0.0;
-      const double wMicroPrecip = activeWonder ? activeWonder->microPrecipMult : 1.0;
-      const double wFloraMult = activeWonder ? activeWonder->floraDensityMult : 1.0;
-
-      // SOTA flat 2D spatial hash grid for O(1) variable-radius self-thinning queries.
-      Math::Spatial::DynamicHashGrid2 selfThinGrid;
-      const double binSz = chunkSize / static_cast<double>(std::max(4, spT.selfThinningGridRes));
-      selfThinGrid.Reset(0.0, 0.0, chunkSize, binSz);
-      auto canPlace = [&](double lx, double lz, double minR) -> bool { return !selfThinGrid.HasConflict(lx, lz, minR, 0.5); };
-      auto recordPlace = [&](double lx, double lz, double minR) { selfThinGrid.Insert(lx, lz, minR); };
-
-      Math::FractalParameters standParams{};
-      standParams.octaves = 2;
-      standParams.lacunarity = 2.0;
-      standParams.gain = 0.5;
-
-      // 1. Ecological 6-mode flora scattering engine.
-      const double soilBase = midBiome ? midBiome->soilDepthM : 0.8;
-      int totalFloraInChunk = 0;
-      const int maxFloraPerChunk = spT.maxFloraPerChunk;
-
-      for (const auto& rule : wg.floraRules)
-      {
-        if (totalFloraInChunk >= maxFloraPerChunk)
-          break;
-        const double coarseT = midCsW.temperatureC + wMicroTemp;
-        const double coarseP = midCsW.precipitationMetersYr * wMicroPrecip;
-        if (rule.pred.hasMinPrecip && coarseP < rule.pred.minPrecipM)
-          continue;
-        if (rule.pred.hasMaxPrecip && coarseP > rule.pred.maxPrecipM)
-          continue;
-        if (rule.pred.hasMinTemp && coarseT + 14.0 < rule.pred.minTempC)
-          continue;
-        if (rule.pred.hasMaxTemp && coarseT - 18.0 > rule.pred.maxTempC)
-          continue;
-
-        std::vector<const FloraDef*> candidates;
-        std::vector<std::string> suppressed;
-        std::map<std::string, double> mults;
-        for (const auto& ov : wg.biomeFloraOverrides)
-        {
-          if (ov.biomeId == midBiomeId)
-          {
-            suppressed = ov.suppressTags;
-            for (const auto& [k, v] : ov.speciesMultipliers)
-              mults[k] = v;
-            break;
-          }
-        }
-        for (const auto& fl : wg.flora)
-        {
-          if (HasTag(fl.tags, "deadwood"))
-            continue;
-          bool ok = true;
-          for (const auto& t : rule.targetTagsAll)
-            if (!HasTag(fl.tags, t))
-            {
-              ok = false;
-              break;
-            }
-          if (!ok)
-            continue;
-          if (!rule.targetTagsAny.empty())
-          {
-            bool anyOk = false;
-            for (const auto& t : rule.targetTagsAny)
-              if (HasTag(fl.tags, t))
-              {
-                anyOk = true;
-                break;
-              }
-            if (!anyOk)
-              continue;
-          }
-          for (const auto& t : rule.excludeTags)
-            if (HasTag(fl.tags, t))
-            {
-              ok = false;
-              break;
-            }
-          for (const auto& t : suppressed)
-            if (HasTag(fl.tags, t))
-            {
-              ok = false;
-              break;
-            }
-          if (ok)
-            candidates.push_back(&fl);
-        }
-        if (candidates.empty())
-          continue;
-
-        const bool isMono = (rule.distributionMode == "monoculture_grove");
-        const bool isUnder = (rule.distributionMode == "canopy_understory");
-        const bool isRiparian = (rule.distributionMode == "riparian_ribbon");
-        const bool isSparse = (rule.distributionMode == "sparse_pioneer");
-        const double patchFreq = 1.0 / std::max(24.0, rule.patchScaleM);
-        const std::uint64_t ruleHash = HashString64(rule.id);
-        const double ruleHashOff = static_cast<double>(HashU64(ruleHash) & 4095ULL) * 0.13;
-        const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * (isUnder ? 1.25 : 1.35))), 4, 160);
-        const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult)), 2, 95);
-        int placedForRule = 0;
-
-        for (int i = 0; i < attempts && placedForRule < capForRule && totalFloraInChunk < maxFloraPerChunk; ++i)
-        {
-          const std::uint64_t rSeed = HashU64(cSeed ^ ruleHash ^ static_cast<std::uint64_t>(i * 97 + 13));
-          const double lx = 3.0 + Hash01(rSeed, i, 11) * (chunkSize - 6.0);
-          const double lz = 3.0 + Hash01(rSeed, i, 12) * (chunkSize - 6.0);
-          const double wx = x0 + lx;
-          const double wz = z0 + lz;
-
-          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-          float rivM = 0.0f, roadM = 0.0f;
-          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-
-          if (py < kGlobalWaterY + spT.floraMinAboveWaterM || py > snowY - spT.floraSnowlineBufferM || roadM > 0.14f || rivM > 0.32f || sampleSettlePad(lx, lz) > 0.15f)
-            continue;
-          if (slopeDeg > rule.pred.maxSlopeDeg)
-            continue;
-
-          if (activeWonder)
-          {
-            const double wrn = std::hypot(wx - activeWonderWx, wz - activeWonderWz) / std::max(1.0, activeWonder->radiusM);
-            if (wrn < activeWonder->innerClearRadiusNorm)
-              continue;
-          }
-
-          const double pointElevM = py * vScale;
-          const double pointTempC = coarseT - (pointElevM - midCsW.elevationMeters) * tsT.troposphericLapseRateCPerM;
-          if (rule.pred.hasMinTemp && pointTempC < rule.pred.minTempC)
-            continue;
-          if (rule.pred.hasMaxTemp && pointTempC > rule.pred.maxTempC)
-            continue;
-          if (rule.pred.hasMinElev && pointElevM < rule.pred.minElevM)
-            continue;
-          if (rule.pred.hasMaxElev && pointElevM > rule.pred.maxElevM)
-            continue;
-
-          const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * patchFreq + ruleHashOff, wz * patchFreq - ruleHashOff, regionSeed ^ kSaltStandNoise, standParams);
-          if (isRiparian)
-          {
-            const bool nearWater = (rivM > 0.04f || py < kGlobalWaterY + 16.0);
-            if (!nearWater && standN < spT.floraStandNoiseRiparian)
-              continue;
-          }
-          else if (isMono)
-          {
-            if (standN < spT.floraStandNoiseMonoculture)
-              continue;
-          }
-          else if (isUnder)
-          {
-            if (standN < spT.floraStandNoiseUnderstory)
-              continue;
-          }
-          else if (isSparse)
-          {
-            if (standN < spT.floraStandNoiseSparse)
-              continue;
-          }
-          else
-          {
-            if (standN < spT.floraStandNoiseDefault)
-              continue;
-          }
-
-          const FloraDef* pick = nullptr;
-          if (isMono)
-          {
-            const int gx = static_cast<int>(std::floor(wx / std::max(32.0, rule.patchScaleM)));
-            const int gz = static_cast<int>(std::floor(wz / std::max(32.0, rule.patchScaleM)));
-            const std::uint64_t patchHash = HashU64(regionSeed ^ static_cast<std::uint64_t>(gx * Math::Spatial::kSpatialHashPrimeX)
-                                                    ^ static_cast<std::uint64_t>(gz * Math::Spatial::kSpatialHashPrimeY) ^ ruleHash);
-            pick = candidates[patchHash % candidates.size()];
-          }
-          else
-          {
-            const int sx = static_cast<int>(std::floor(wx / std::max(24.0, rule.patchScaleM * 0.55)));
-            const int sz = static_cast<int>(std::floor(wz / std::max(24.0, rule.patchScaleM * 0.55)));
-            const std::uint64_t clusterHash =
-              HashU64(regionSeed ^ (static_cast<std::uint64_t>(sx) * kSaltClusterHashX) ^ (static_cast<std::uint64_t>(sz) * kSaltClusterHashZ) ^ ruleHash);
-            pick = (Hash01(rSeed, i, 19) < 0.75) ? candidates[clusterHash % candidates.size()] : candidates[HashU64(rSeed) % candidates.size()];
-          }
-
-          const double uMat = Hash01(rSeed, i, 13);
-          const double skewedMat = std::pow(uMat, 1.35);
-          double maturity = pick->minMaturity + skewedMat * (pick->maxMaturity - pick->minMaturity);
-          const double treelinePenalty = std::clamp((snowY - py) / 48.0, 0.55, 1.0);
-          const double soilVigor = std::clamp(0.75 + soilBase * 0.25, 0.70, 1.18);
-          maturity = std::clamp(maturity * treelinePenalty * soilVigor, 0.35, 1.68);
-          if (mults.count(pick->id))
-            maturity *= std::clamp(0.85 + mults[pick->id] * 0.12, 0.80, 1.30);
-
-          const double spacing = std::max(1.4, rule.minSpacingM * (0.65 + 0.45 * maturity));
-          if (!isUnder && !canPlace(lx, lz, spacing))
-            continue;
-          if (!isUnder)
-            recordPlace(lx, lz, spacing);
-
-          const double widthAspect = 0.82 + Hash01(rSeed, i, 16) * 0.36;
-          const double hScale = maturity;
-          const double wScale = maturity * widthAspect;
-          const double tiltAmp = (slopeDeg > 18.0 ? 0.08 : 0.035) * (1.0 - 0.35 * std::min(1.0, maturity));
-          const double tiltX = (Hash01(rSeed, i, 17) - 0.5) * 2.0 * tiltAmp;
-          const double tiltZ = (Hash01(rSeed, i, 18) - 0.5) * 2.0 * tiltAmp;
-
-          ChunkSpawnInstance sp{};
-          sp.kind = pick->id;
-          sp.lx = lx;
-          sp.y = py - 0.18;
-          sp.lz = lz;
-          sp.scale = hScale;
-          sp.hasScaleVec = true;
-          sp.scaleX = wScale;
-          sp.scaleY = hScale;
-          sp.scaleZ = wScale;
-          sp.yaw = Hash01(rSeed, i, 14) * kTwoPi;
-          sp.hasTilt = true;
-          sp.tiltX = tiltX;
-          sp.tiltZ = tiltZ;
-          sp.hasInteractable = true;
-          sp.category = "flora";
-          sp.interactId = pick->id;
-          sp.tool = pick->tool;
-          sp.roles = pick->roles;
-          sp.maturity = maturity;
-          sp.yieldMult = std::clamp(maturity, 0.5, 2.0);
-          cd.spawns.push_back(std::move(sp));
-          ++placedForRule;
-          ++totalFloraInChunk;
-        }
-      }
-
-      auto inWonderInnerCore = [&](double lx, double lz) -> bool
-      {
-        if (!activeWonder || activeWonder->innerClearRadiusNorm <= 0.01)
-          return false;
-        const double wrn = std::hypot((x0 + lx) - activeWonderWx, (z0 + lz) - activeWonderWz) / std::max(1.0, activeWonder->radiusM);
-        return wrn < activeWonder->innerClearRadiusNorm;
-      };
-
-      // 2. Decoupled interactable lithology outcrops.
-      const double midW = (drv && cd.midCell < static_cast<int>(drv->cellWeathering.size())) ? drv->cellWeathering[cd.midCell] : 0.45;
-      const auto* cellLith = FindLithologyForCell(wg, midSrcLith, cd.midCell);
-      if (!cellLith)
-        cellLith = FindLithologyForSource(wg, midSrcLith);
-
-      std::vector<const OutcropRule*> matchingOutcrops;
-      for (const auto& orule : wg.outcropRules)
-      {
-        if (!MatchesEnv(orule.pred, midCsW.temperatureC, midCsW.precipitationMetersYr, midCsW.elevationMeters, 0.0, 0.0, midSrcLith))
-          continue;
-        if (midW < orule.minWeathering || midW > orule.maxWeathering)
-          continue;
-        matchingOutcrops.push_back(&orule);
-      }
-
-      std::string primaryRockId = cellLith ? cellLith->id : "";
-      std::string secondaryRockId;
-      if (!matchingOutcrops.empty())
-      {
-        bool matchedCellPrimary = false;
-        if (!primaryRockId.empty())
-        {
-          for (const auto* r : matchingOutcrops)
-            if (r->lithologyId == primaryRockId)
-            {
-              matchedCellPrimary = true;
-              break;
-            }
-        }
-        if (!matchedCellPrimary)
-        {
-          const auto* pick = matchingOutcrops[HashU64(cSeed ^ kSaltOutcropPick) % matchingOutcrops.size()];
-          if (!pick->lithologyId.empty())
-            primaryRockId = pick->lithologyId;
-        }
-        if (matchingOutcrops.size() > 1 && (Hash01(cSeed, 41, 7) < 0.35 || cd.feVals[centerIdx] > 0.45f || cd.cuVals[centerIdx] > 0.45f))
-        {
-          const std::size_t startIdx = static_cast<std::size_t>(HashU64(cSeed ^ kSaltOutcropAlt) % matchingOutcrops.size());
-          for (std::size_t k = 0; k < matchingOutcrops.size(); ++k)
-          {
-            const auto* cand = matchingOutcrops[(startIdx + k) % matchingOutcrops.size()];
-            const std::string cid = cand->lithologyId.empty() ? (cellLith ? cellLith->id : "") : cand->lithologyId;
-            if (!cid.empty() && cid != primaryRockId)
-            {
-              secondaryRockId = cid;
-              break;
-            }
-          }
-        }
-      }
-
-      if (!primaryRockId.empty())
-      {
-        double maxSlope = 0.0;
-        for (int sz = 0; sz < 5; ++sz)
-          for (int sx = 0; sx < 5; ++sx)
-          {
-            const double gx = 12.0 + (chunkSize - 24.0) * (sx / 4.0);
-            const double gz = 12.0 + (chunkSize - 24.0) * (sz / 4.0);
-            double gy = 0.0, gSlope = 0.0, gSnow = 640.0;
-            float gRiv = 0.0f, gRoad = 0.0f;
-            sampleGrid(gx, gz, gy, gSlope, gRiv, gRoad, gSnow);
-            if (gy > kGlobalWaterY + 1.0 && gSlope > maxSlope)
-              maxSlope = gSlope;
-          }
-
-        const int maxOutcropsPerChunk = spT.maxOutcropsPerChunk;
-        int targetClusters = 1;
-        if (maxSlope >= spT.outcropClusterSlopeMidDeg || midCsW.elevationMeters > spT.outcropClusterElevMidM)
-          targetClusters = 2;
-        if (maxSlope >= spT.outcropClusterSlopeHighDeg || midCsW.elevationMeters > spT.outcropClusterElevHighM)
-          targetClusters = 3;
-        int totalOutcropsInChunk = 0;
-
-        auto emitOutcrop = [&](const std::string& rockId, double lx, double lz, double py, double scale, double yaw)
-        {
-          int outPat = cd.shaderPats[centerIdx];
-          float outFold = cd.foldVals[centerIdx];
-          float outFault = cd.faultVals[centerIdx];
-          float outDiff = cd.diffVals[centerIdx];
-          for (const auto& ld : wg.lithologies)
-          {
-            if (ld.id == rockId)
-            {
-              outPat = ld.shaderPattern;
-              outFold = std::clamp(ld.foldSusceptibility * (0.45f + 0.55f * cd.foldVals[centerIdx]), 0.0f, 1.0f);
-              outFault = std::clamp(ld.faultSusceptibility * (0.45f + 0.55f * cd.faultVals[centerIdx]), 0.0f, 1.0f);
-              outDiff = ld.porosityDiffusivity;
-              break;
-            }
-          }
-          const float packedPatW = static_cast<float>((std::clamp(outPat, 0, 5) + 0.05 + std::clamp(static_cast<float>(midW), 0.0f, 1.0f) * 0.88) / 6.0);
-
-          ChunkSpawnInstance sp{};
-          sp.kind = rockId;
-          sp.lx = lx;
-          sp.y = py - 0.38 * std::min(scale, 1.5);
-          sp.lz = lz;
-          sp.scale = scale;
-          sp.yaw = yaw;
-          sp.hasRockMeta = true;
-          sp.rockMeta = { packedPatW, outFold, outFault, outDiff };
-          sp.elemMeta = { cd.feVals[centerIdx], cd.cuVals[centerIdx], cd.sVals[centerIdx], cd.mnVals[centerIdx] };
-          sp.hasInteractable = true;
-          sp.category = "rock_outcrop";
-          sp.interactId = rockId;
-          sp.lithology = midSrcLith;
-          sp.weathering = midW;
-          sp.tool = "rock_hammer";
-          cd.spawns.push_back(std::move(sp));
-          recordPlace(lx, lz, 2.8 * scale);
-          ++totalOutcropsInChunk;
-        };
-
-        for (int c = 0; c < targetClusters && totalOutcropsInChunk < maxOutcropsPerChunk; ++c)
-        {
-          const std::uint64_t rSeed = HashU64(cSeed ^ kSaltOutcropCluster ^ static_cast<std::uint64_t>(c * 131 + 17));
-          double heroX = 0.0, heroZ = 0.0, heroY = 0.0;
-          bool foundHero = false;
-          for (int attempt = 0; attempt < 14; ++attempt)
-          {
-            const double lx = 10.0 + Hash01(rSeed, attempt, 21) * (chunkSize - 20.0);
-            const double lz = 10.0 + Hash01(rSeed, attempt, 22) * (chunkSize - 20.0);
-            double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-            float rivM = 0.0f, roadM = 0.0f;
-            sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-            if (py < kGlobalWaterY + 1.0 || py > snowY - 4.0 || rivM > 0.22f || roadM > 0.14f || sampleSettlePad(lx, lz) > 0.15f || inWonderInnerCore(lx, lz))
-              continue;
-            if (slopeDeg < 8.0 && rivM < 0.06f && Hash01(rSeed, attempt, 25) < 0.75)
-              continue;
-            if (!canPlace(lx, lz, 5.0))
-              continue;
-            heroX = lx;
-            heroZ = lz;
-            heroY = py;
-            foundHero = true;
-            break;
-          }
-          if (!foundHero)
-            continue;
-
-          const std::string& rockId = (c == 0 || secondaryRockId.empty()) ? primaryRockId : secondaryRockId;
-          const double heroScale = 1.25 + Hash01(rSeed, c, 23) * 0.70;
-          emitOutcrop(rockId, heroX, heroZ, heroY, heroScale, Hash01(rSeed, c, 24) * kTwoPi);
-
-          const int talusCount = static_cast<int>(HashU64(rSeed ^ static_cast<std::uint64_t>(c * 59 + 3)) % 3);
-          for (int t = 0; t < talusCount && totalOutcropsInChunk < maxOutcropsPerChunk; ++t)
-          {
-            const double ang = Hash01(rSeed, c * 7 + t, 26) * kTwoPi;
-            const double dist = 3.2 + Hash01(rSeed, c * 7 + t, 27) * 3.0;
-            const double cxp = heroX + std::cos(ang) * dist;
-            const double czp = heroZ + std::sin(ang) * dist;
-            if (cxp < 8.0 || cxp > chunkSize - 8.0 || czp < 8.0 || czp > chunkSize - 8.0)
-              continue;
-            double cy = 0.0, cSlope = 0.0, cSnow = 640.0;
-            float cRiv = 0.0f, cRoad = 0.0f;
-            sampleGrid(cxp, czp, cy, cSlope, cRiv, cRoad, cSnow);
-            if (cy < kGlobalWaterY + 1.0 || cy > cSnow - 4.0 || cRiv > 0.22f || cRoad > 0.14f || sampleSettlePad(cxp, czp) > 0.15f || inWonderInnerCore(cxp, czp))
-              continue;
-            if (!canPlace(cxp, czp, 2.2))
-              continue;
-            const double tScale = 0.55 + Hash01(rSeed, c * 7 + t, 28) * 0.38;
-            emitOutcrop(rockId, cxp, czp, cy, tScale, Hash01(rSeed, c * 7 + t, 29) * kTwoPi);
-          }
-        }
-      }
-
-      // 3. Decoupled restrained ambient vibe props.
-      int totalVibePropsInChunk = 0;
-      const int maxVibePropsPerChunk = spT.maxVibePropsPerChunk;
-      for (const auto& prule : wg.propRules)
-      {
-        if (totalVibePropsInChunk >= maxVibePropsPerChunk)
-          break;
-        if (!MatchesEnv(prule.pred, midCsW.temperatureC, midCsW.precipitationMetersYr, midCsW.elevationMeters, 0.0, 0.0, midSrcLith))
-          continue;
-        std::vector<const PropDef*> candidates;
-        for (const auto& pr : wg.props)
-        {
-          if (IsClutteredRandomProp(pr.id, spT))
-            continue;
-          bool ok = true;
-          for (const auto& t : prule.targetTagsAll)
-            if (!HasTag(pr.tags, t))
-            {
-              ok = false;
-              break;
-            }
-          if (!ok)
-            continue;
-          if (!prule.targetTagsAny.empty())
-          {
-            bool anyOk = false;
-            for (const auto& t : prule.targetTagsAny)
-              if (HasTag(pr.tags, t))
-              {
-                anyOk = true;
-                break;
-              }
-            if (!anyOk)
-              continue;
-          }
-          candidates.push_back(&pr);
-        }
-        if (candidates.empty())
-          continue;
-        const int count = std::clamp(static_cast<int>(std::round(prule.densityPerChunk)), 0, 1);
-        const std::uint64_t pruleHash = HashString64(prule.id);
-        for (int i = 0; i < count && totalVibePropsInChunk < maxVibePropsPerChunk; ++i)
-        {
-          const std::uint64_t rSeed = HashU64(cSeed ^ pruleHash ^ static_cast<std::uint64_t>(i * 193));
-          const double lx = 10.0 + Hash01(rSeed, i, 31) * (chunkSize - 20.0);
-          const double lz = 10.0 + Hash01(rSeed, i, 32) * (chunkSize - 20.0);
-          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-          float rivM = 0.0f, roadM = 0.0f;
-          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-          if (py < kGlobalWaterY + 1.5 || slopeDeg >= spT.vibeMaxSlopeDeg || rivM > 0.28f || roadM > 0.14f || sampleSettlePad(lx, lz) > 0.15f || inWonderInnerCore(lx, lz))
-            continue;
-          if (!canPlace(lx, lz, 4.5))
-            continue;
-          const auto* pick = candidates[HashU64(rSeed) % candidates.size()];
-          ChunkSpawnInstance sp{};
-          sp.kind = pick->id;
-          sp.lx = lx;
-          sp.y = py - 0.18;
-          sp.lz = lz;
-          sp.scale = pick->minScale + Hash01(rSeed, i, 33) * (pick->maxScale - pick->minScale);
-          sp.yaw = Hash01(rSeed, i, 34) * kTwoPi;
-          sp.hasInteractable = true;
-          sp.category = "vibe_prop";
-          sp.interactId = pick->id;
-          sp.tool = pick->tool;
-          cd.spawns.push_back(std::move(sp));
-          recordPlace(lx, lz, 3.6);
-          ++totalVibePropsInChunk;
-        }
-      }
-
-      // 4. Holistic 7-pillar wonder structures, ore vein clusters, and ambient accents.
-      if (activeWonder)
-      {
-        if (!activeWonder->structureKinds.empty() && Hash01(cSeed, 91, 17) < spT.wonderStructureChance)
-        {
-          const std::uint64_t sSeed = HashU64(cSeed ^ kSaltWonderStruct);
-          const double lx = 26.0 + Hash01(sSeed, 1, 1) * (chunkSize - 52.0);
-          const double lz = 26.0 + Hash01(sSeed, 1, 2) * (chunkSize - 52.0);
-          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-          float rivM = 0.0f, roadM = 0.0f;
-          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-          if (py > kGlobalWaterY + 2.0 && slopeDeg < 26.0 && rivM < 0.15f)
-          {
-            const auto& sk = activeWonder->structureKinds[HashU64(sSeed) % activeWonder->structureKinds.size()];
-            ChunkSpawnInstance sp{};
-            sp.kind = sk;
-            sp.lx = lx;
-            sp.y = py - 0.25;
-            sp.lz = lz;
-            sp.scale = 1.05 + Hash01(sSeed, 2, 3) * 0.28;
-            sp.yaw = Hash01(sSeed, 3, 4) * kTwoPi;
-            sp.hasInteractable = true;
-            sp.category = "wonder_structure";
-            sp.interactId = sk;
-            sp.wonderId = activeWonder->wonderId;
-            sp.tool = "inspect";
-            cd.spawns.push_back(std::move(sp));
-          }
-        }
-        if (!activeWonder->orePropKinds.empty())
-        {
-          const int nOre = std::clamp(static_cast<int>(std::round(activeWonder->oreDensity * 8.0)), 1, 6);
-          for (int i = 0; i < nOre; ++i)
-          {
-            const std::uint64_t oSeed = HashU64(cSeed ^ kSaltWonderOre ^ static_cast<std::uint64_t>(i * 73));
-            const double lx = 10.0 + Hash01(oSeed, i, 1) * (chunkSize - 20.0);
-            const double lz = 10.0 + Hash01(oSeed, i, 2) * (chunkSize - 20.0);
-            double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-            float rivM = 0.0f, roadM = 0.0f;
-            sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-            if (py < kGlobalWaterY + 1.0 || rivM > 0.20f)
-              continue;
-            const auto& ok = activeWonder->orePropKinds[HashU64(oSeed) % activeWonder->orePropKinds.size()];
-            ChunkSpawnInstance sp{};
-            sp.kind = ok;
-            sp.lx = lx;
-            sp.y = py - 0.30;
-            sp.lz = lz;
-            sp.scale = 1.05 + Hash01(oSeed, i, 3) * 0.95;
-            sp.yaw = Hash01(oSeed, i, 4) * kTwoPi;
-            sp.hasInteractable = true;
-            sp.category = "wonder_ore";
-            sp.interactId = ok;
-            sp.wonderId = activeWonder->wonderId;
-            sp.tool = "rock_hammer";
-            cd.spawns.push_back(std::move(sp));
-          }
-        }
-        if (!activeWonder->propKinds.empty())
-        {
-          const std::uint64_t pSeed = HashU64(cSeed ^ kSaltWonderProp);
-          const double lx = 12.0 + Hash01(pSeed, 0, 1) * (chunkSize - 24.0);
-          const double lz = 12.0 + Hash01(pSeed, 0, 2) * (chunkSize - 24.0);
-          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
-          float rivM = 0.0f, roadM = 0.0f;
-          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
-          if (py >= kGlobalWaterY + 1.2 && slopeDeg < 16.0 && rivM <= 0.20f)
-          {
-            const auto& pk = activeWonder->propKinds[HashU64(pSeed) % activeWonder->propKinds.size()];
-            if (!IsClutteredRandomProp(pk, spT))
-            {
-              ChunkSpawnInstance sp{};
-              sp.kind = pk;
-              sp.lx = lx;
-              sp.y = py - 0.14;
-              sp.lz = lz;
-              sp.scale = 0.95 + Hash01(pSeed, 0, 3) * 0.55;
-              sp.yaw = Hash01(pSeed, 0, 4) * kTwoPi;
-              sp.hasInteractable = true;
-              sp.category = "vibe_prop";
-              sp.interactId = pk;
-              sp.wonderId = activeWonder->wonderId;
-              sp.tool = "inspect";
-              cd.spawns.push_back(std::move(sp));
-            }
-          }
-        }
-      }
-    }
-    else
-    {
-      const int nCrys = static_cast<int>(std::round(midSt.crystalDensity * 7.0));
-      for (int i = 0; i < nCrys; ++i)
-      {
-        const double lx = 8.0 + Hash01(cSeed, i, 101) * (chunkSize - 16.0);
-        const double lz = 8.0 + Hash01(cSeed, i, 102) * (chunkSize - 16.0);
-        const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
-        if (sd.height < kGlobalWaterY + 2.0 || sd.riverMask > 0.25f || sd.height > sd.snowlinePlayableY + 45.0)
-          continue;
-        pushLocalProp(midSt.crystalKind, lx, lz, 1.15 + Hash01(cSeed, i, 103) * 1.45, Hash01(cSeed, i, 104) * 6.28, 0.90);
-      }
-      const int nBld = static_cast<int>(std::round(midSt.boulderDensity * 8.0));
-      for (int i = 0; i < nBld; ++i)
-      {
-        const double lx = 8.0 + Hash01(cSeed, i, 201) * (chunkSize - 16.0);
-        const double lz = 8.0 + Hash01(cSeed, i, 202) * (chunkSize - 16.0);
-        const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
-        if (sd.height < kGlobalWaterY - 0.5 || sd.height > sd.snowlinePlayableY + 60.0)
-          continue;
-        pushLocalProp((i % 2 == 0) ? "stylized_boulder_01" : "stylized_boulder_02", lx, lz, 1.3 + Hash01(cSeed, i, 203) * 2.2, Hash01(cSeed, i, 204) * 6.28, 1.05);
-      }
-      const int nPine = static_cast<int>(std::round(midSt.pineDensity * 14.0));
-      for (int i = 0; i < nPine; ++i)
-      {
-        const double lx = 6.0 + Hash01(cSeed, i, 301) * (chunkSize - 12.0);
-        const double lz = 6.0 + Hash01(cSeed, i, 302) * (chunkSize - 12.0);
-        const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
-        if (sd.height < kGlobalWaterY + 2.2 || sd.height > sd.snowlinePlayableY - 12.0 || sd.roadMask > 0.15f || sd.riverMask > 0.25f)
-          continue;
-        pushLocalProp("stylized_pine_01", lx, lz, 1.1 + Hash01(cSeed, i, 303) * 1.15, Hash01(cSeed, i, 304) * 6.28, 1.10);
-      }
-      const int nBroad = static_cast<int>(std::round(midSt.broadleafDensity * 18.0));
-      for (int i = 0; i < nBroad; ++i)
-      {
-        const double lx = 6.0 + Hash01(cSeed, i, 401) * (chunkSize - 12.0);
-        const double lz = 6.0 + Hash01(cSeed, i, 402) * (chunkSize - 12.0);
-        const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
-        if (sd.height < kGlobalWaterY + 2.0 || sd.height > sd.snowlinePlayableY - 22.0 || sd.roadMask > 0.15f || sd.riverMask > 0.25f)
-          continue;
-        pushLocalProp("stylized_broadleaf_01", lx, lz, 1.05 + Hash01(cSeed, i, 403) * 1.1, Hash01(cSeed, i, 404) * 6.28, 0.95);
-      }
-    }
-  }
+    PopulateChunkSpawns(ctx, frame, cd, reliefScale, regionSeed);
 
   cd.midDetail = SampleWorldSurface(ctx, frame, x0 + chunkSize * 0.5, z0 + chunkSize * 0.5, reliefScale, regionSeed);
 
@@ -1948,5 +1238,734 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   }
 
   return cd;
+}
+
+void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& frame, ChunkData& cd, double reliefScale, std::uint64_t regionSeed)
+{
+  if (!ctx.grid || !ctx.surface || cd.heights.empty())
+    return;
+  const auto& grid = *ctx.grid;
+  const auto& surface = *ctx.surface;
+  const auto* drv = ctx.derived;
+  const double vScale = std::max(1.0, ctx.verticalScale);
+  const int cx = cd.cx;
+  const int cz = cd.cz;
+  const int res = cd.resolution;
+  const int stride = cd.stride;
+  const double step = cd.stepM;
+  const double chunkSize = cd.chunkSizeM;
+  const double x0 = cd.x0;
+  const double z0 = cd.z0;
+  const int centerIdx = (res / 2) * stride + (res / 2);
+  const BlendedStrategy fallbackSt{};
+  const BlendedStrategy& midSt = (!cd.strats.empty() && centerIdx < static_cast<int>(cd.strats.size())) ? cd.strats[centerIdx] : fallbackSt;
+  cd.spawns.clear();
+  const std::uint64_t cSeed = HashU64(regionSeed ^ (static_cast<std::uint64_t>(cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cz) * 19349663ULL));
+  auto pushLocalProp = [&](const std::string& kind, double lx, double lz, double scale, double yaw, double sink)
+  {
+    const double h = SampleWorldHeight(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
+    ChunkSpawnInstance sp{};
+    sp.kind = kind;
+    sp.lx = lx;
+    sp.y = h - sink;
+    sp.lz = lz;
+    sp.scale = scale;
+    sp.yaw = yaw;
+    cd.spawns.push_back(std::move(sp));
+  };
+
+  if (cx == 0 && cz == 0)
+    pushLocalProp("expedition_beacon", chunkSize * 0.48, chunkSize * 0.42, 1.35, 0.35, 0.55);
+
+  if (ctx.worldgen)
+  {
+    const auto& wg = *ctx.worldgen;
+    const auto& spT = wg.tuning.chunkSpawns;
+    const auto& tsT = wg.tuning.terrainSynthesis;
+    const auto& midCsW = surface.cells[cd.midCell];
+    const std::string midSrcLith =
+      (drv && cd.midCell < static_cast<int>(drv->cellSourceLith.size())) ? drv->cellSourceLith[cd.midCell] : CellLithologyGuess(midCsW, &wg.tuning.geochemistry);
+    const auto* midBiome = MatchWorldgenBiome(wg, midCsW);
+    const std::string midBiomeId = midBiome ? midBiome->id : "";
+
+    auto sampleSettlePad = [&](double lx, double lz) -> float
+    {
+      const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
+      const double fz = std::clamp(lz / chunkSize, 0.0, 0.99999) * res;
+      const int ix = static_cast<int>(fx);
+      const int iz = static_cast<int>(fz);
+      return cd.settlePadBlends[iz * stride + ix];
+    };
+    auto sampleGrid = [&](double lx, double lz, double& outY, double& outSlopeDeg, float& outRiv, float& outRoad, double& outSnowY)
+    {
+      const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
+      const double fz = std::clamp(lz / chunkSize, 0.0, 0.99999) * res;
+      const int ix = static_cast<int>(fx);
+      const int iz = static_cast<int>(fz);
+      const double tx = fx - ix;
+      const double tz = fz - iz;
+      const int i00 = iz * stride + ix;
+      const int i10 = i00 + 1;
+      const int i01 = i00 + stride;
+      const int i11 = i01 + 1;
+      outY = (cd.heights[i00] * (1.0 - tx) + cd.heights[i10] * tx) * (1.0 - tz) + (cd.heights[i01] * (1.0 - tx) + cd.heights[i11] * tx) * tz;
+      outRiv = static_cast<float>((cd.riverMasks[i00] * (1.0 - tx) + cd.riverMasks[i10] * tx) * (1.0 - tz) + (cd.riverMasks[i01] * (1.0 - tx) + cd.riverMasks[i11] * tx) * tz);
+      outRoad = static_cast<float>((cd.roadMasks[i00] * (1.0 - tx) + cd.roadMasks[i10] * tx) * (1.0 - tz) + (cd.roadMasks[i01] * (1.0 - tx) + cd.roadMasks[i11] * tx) * tz);
+      outSnowY = (cd.snowlineYs[i00] * (1.0 - tx) + cd.snowlineYs[i10] * tx) * (1.0 - tz) + (cd.snowlineYs[i01] * (1.0 - tx) + cd.snowlineYs[i11] * tx) * tz;
+      const double dx = (cd.heights[i10] - cd.heights[i00]) / std::max(0.5, step);
+      const double dz = (cd.heights[i01] - cd.heights[i00]) / std::max(0.5, step);
+      outSlopeDeg = std::atan(std::hypot(dx, dz)) * kRadToDeg;
+    };
+
+    const PlacedWonder* activeWonder = nullptr;
+    double wonderCenterDist = 1e9;
+    double activeWonderWx = 0.0, activeWonderWz = 0.0;
+    if (drv && !drv->placedWonders.empty())
+    {
+      const double chunkCenterWx = x0 + chunkSize * 0.5;
+      const double chunkCenterWz = z0 + chunkSize * 0.5;
+      auto checkWonder = [&](const PlacedWonder& pw)
+      {
+        double wpx = 0.0, wpz = 0.0;
+        ProjectSphereToLocal(frame, pw.sphereDir, wpx, wpz);
+        const double d = std::hypot(chunkCenterWx - wpx, chunkCenterWz - wpz);
+        if (d < pw.radiusM * spT.wonderSearchRadiusMult && d < wonderCenterDist)
+        {
+          wonderCenterDist = d;
+          activeWonder = &pw;
+          activeWonderWx = wpx;
+          activeWonderWz = wpz;
+        }
+      };
+      if (!drv->wonderIndex.Empty() && drv->wonderIndex.PointCount() == static_cast<int>(drv->placedWonders.size()))
+      {
+        const Math::Vec chunkCenterDir = LocalToSphereDir(frame, chunkCenterWx, chunkCenterWz);
+        const double searchChordR = (drv->maxWonderRadiusM * spT.wonderSearchRadiusMult + chunkSize * 0.75) / std::max(1.0, frame.playableRadiusM) + 1.0e-4;
+        drv->wonderIndex.RadiusSearch(chunkCenterDir,
+                                      searchChordR,
+                                      [&](int idx, double)
+                                      {
+                                        checkWonder(drv->placedWonders[idx]);
+                                        return true;
+                                      });
+      }
+      else
+      {
+        for (const auto& pw : drv->placedWonders)
+          checkWonder(pw);
+      }
+    }
+    const double wMicroTemp = activeWonder ? activeWonder->microTempOffsetC : 0.0;
+    const double wMicroPrecip = activeWonder ? activeWonder->microPrecipMult : 1.0;
+    const double wFloraMult = activeWonder ? activeWonder->floraDensityMult : 1.0;
+
+    // SOTA flat 2D spatial hash grid for O(1) variable-radius self-thinning queries.
+    Math::Spatial::DynamicHashGrid2 selfThinGrid;
+    const double binSz = chunkSize / static_cast<double>(std::max(4, spT.selfThinningGridRes));
+    selfThinGrid.Reset(0.0, 0.0, chunkSize, binSz);
+    auto canPlace = [&](double lx, double lz, double minR) -> bool { return !selfThinGrid.HasConflict(lx, lz, minR, 0.5); };
+    auto recordPlace = [&](double lx, double lz, double minR) { selfThinGrid.Insert(lx, lz, minR); };
+
+    Math::FractalParameters standParams{};
+    standParams.octaves = 2;
+    standParams.lacunarity = 2.0;
+    standParams.gain = 0.5;
+
+    // 1. Ecological 6-mode flora scattering engine.
+    const double soilBase = midBiome ? midBiome->soilDepthM : 0.8;
+    int totalFloraInChunk = 0;
+    const int maxFloraPerChunk = spT.maxFloraPerChunk;
+
+    for (const auto& rule : wg.floraRules)
+    {
+      if (totalFloraInChunk >= maxFloraPerChunk)
+        break;
+      const double coarseT = midCsW.temperatureC + wMicroTemp;
+      const double coarseP = midCsW.precipitationMetersYr * wMicroPrecip;
+      if (rule.pred.hasMinPrecip && coarseP < rule.pred.minPrecipM)
+        continue;
+      if (rule.pred.hasMaxPrecip && coarseP > rule.pred.maxPrecipM)
+        continue;
+      if (rule.pred.hasMinTemp && coarseT + 14.0 < rule.pred.minTempC)
+        continue;
+      if (rule.pred.hasMaxTemp && coarseT - 18.0 > rule.pred.maxTempC)
+        continue;
+
+      std::vector<const FloraDef*> candidates;
+      std::vector<std::string> suppressed;
+      std::map<std::string, double> mults;
+      for (const auto& ov : wg.biomeFloraOverrides)
+      {
+        if (ov.biomeId == midBiomeId)
+        {
+          suppressed = ov.suppressTags;
+          for (const auto& [k, v] : ov.speciesMultipliers)
+            mults[k] = v;
+          break;
+        }
+      }
+      for (const auto& fl : wg.flora)
+      {
+        if (HasTag(fl.tags, "deadwood"))
+          continue;
+        bool ok = true;
+        for (const auto& t : rule.targetTagsAll)
+          if (!HasTag(fl.tags, t))
+          {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          continue;
+        if (!rule.targetTagsAny.empty())
+        {
+          bool anyOk = false;
+          for (const auto& t : rule.targetTagsAny)
+            if (HasTag(fl.tags, t))
+            {
+              anyOk = true;
+              break;
+            }
+          if (!anyOk)
+            continue;
+        }
+        for (const auto& t : rule.excludeTags)
+          if (HasTag(fl.tags, t))
+          {
+            ok = false;
+            break;
+          }
+        for (const auto& t : suppressed)
+          if (HasTag(fl.tags, t))
+          {
+            ok = false;
+            break;
+          }
+        if (ok)
+          candidates.push_back(&fl);
+      }
+      if (candidates.empty())
+        continue;
+
+      const bool isMono = (rule.distributionMode == "monoculture_grove");
+      const bool isUnder = (rule.distributionMode == "canopy_understory");
+      const bool isRiparian = (rule.distributionMode == "riparian_ribbon");
+      const bool isSparse = (rule.distributionMode == "sparse_pioneer");
+      const double patchFreq = 1.0 / std::max(24.0, rule.patchScaleM);
+      const std::uint64_t ruleHash = HashString64(rule.id);
+      const double ruleHashOff = static_cast<double>(HashU64(ruleHash) & 4095ULL) * 0.13;
+      const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * (isUnder ? 1.25 : 1.35))), 4, 160);
+      const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult)), 2, 95);
+      int placedForRule = 0;
+
+      for (int i = 0; i < attempts && placedForRule < capForRule && totalFloraInChunk < maxFloraPerChunk; ++i)
+      {
+        const std::uint64_t rSeed = HashU64(cSeed ^ ruleHash ^ static_cast<std::uint64_t>(i * 97 + 13));
+        const double lx = 3.0 + Hash01(rSeed, i, 11) * (chunkSize - 6.0);
+        const double lz = 3.0 + Hash01(rSeed, i, 12) * (chunkSize - 6.0);
+        const double wx = x0 + lx;
+        const double wz = z0 + lz;
+
+        double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+        float rivM = 0.0f, roadM = 0.0f;
+        sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+
+        if (py < kGlobalWaterY + spT.floraMinAboveWaterM || py > snowY - spT.floraSnowlineBufferM || roadM > 0.14f || rivM > 0.32f || sampleSettlePad(lx, lz) > 0.15f)
+          continue;
+        if (slopeDeg > rule.pred.maxSlopeDeg)
+          continue;
+
+        if (activeWonder)
+        {
+          const double wrn = std::hypot(wx - activeWonderWx, wz - activeWonderWz) / std::max(1.0, activeWonder->radiusM);
+          if (wrn < activeWonder->innerClearRadiusNorm)
+            continue;
+        }
+
+        const double pointElevM = py * vScale;
+        const double pointTempC = coarseT - (pointElevM - midCsW.elevationMeters) * tsT.troposphericLapseRateCPerM;
+        if (rule.pred.hasMinTemp && pointTempC < rule.pred.minTempC)
+          continue;
+        if (rule.pred.hasMaxTemp && pointTempC > rule.pred.maxTempC)
+          continue;
+        if (rule.pred.hasMinElev && pointElevM < rule.pred.minElevM)
+          continue;
+        if (rule.pred.hasMaxElev && pointElevM > rule.pred.maxElevM)
+          continue;
+
+        const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * patchFreq + ruleHashOff, wz * patchFreq - ruleHashOff, regionSeed ^ kSaltStandNoise, standParams);
+        if (isRiparian)
+        {
+          const bool nearWater = (rivM > 0.04f || py < kGlobalWaterY + 16.0);
+          if (!nearWater && standN < spT.floraStandNoiseRiparian)
+            continue;
+        }
+        else if (isMono)
+        {
+          if (standN < spT.floraStandNoiseMonoculture)
+            continue;
+        }
+        else if (isUnder)
+        {
+          if (standN < spT.floraStandNoiseUnderstory)
+            continue;
+        }
+        else if (isSparse)
+        {
+          if (standN < spT.floraStandNoiseSparse)
+            continue;
+        }
+        else
+        {
+          if (standN < spT.floraStandNoiseDefault)
+            continue;
+        }
+
+        const FloraDef* pick = nullptr;
+        if (isMono)
+        {
+          const int gx = static_cast<int>(std::floor(wx / std::max(32.0, rule.patchScaleM)));
+          const int gz = static_cast<int>(std::floor(wz / std::max(32.0, rule.patchScaleM)));
+          const std::uint64_t patchHash = HashU64(regionSeed ^ static_cast<std::uint64_t>(gx * Math::Spatial::kSpatialHashPrimeX)
+                                                  ^ static_cast<std::uint64_t>(gz * Math::Spatial::kSpatialHashPrimeY) ^ ruleHash);
+          pick = candidates[patchHash % candidates.size()];
+        }
+        else
+        {
+          const int sx = static_cast<int>(std::floor(wx / std::max(24.0, rule.patchScaleM * 0.55)));
+          const int sz = static_cast<int>(std::floor(wz / std::max(24.0, rule.patchScaleM * 0.55)));
+          const std::uint64_t clusterHash =
+            HashU64(regionSeed ^ (static_cast<std::uint64_t>(sx) * kSaltClusterHashX) ^ (static_cast<std::uint64_t>(sz) * kSaltClusterHashZ) ^ ruleHash);
+          pick = (Hash01(rSeed, i, 19) < 0.75) ? candidates[clusterHash % candidates.size()] : candidates[HashU64(rSeed) % candidates.size()];
+        }
+
+        const double uMat = Hash01(rSeed, i, 13);
+        const double skewedMat = std::pow(uMat, 1.35);
+        double maturity = pick->minMaturity + skewedMat * (pick->maxMaturity - pick->minMaturity);
+        const double treelinePenalty = std::clamp((snowY - py) / 48.0, 0.55, 1.0);
+        const double soilVigor = std::clamp(0.75 + soilBase * 0.25, 0.70, 1.18);
+        maturity = std::clamp(maturity * treelinePenalty * soilVigor, 0.35, 1.68);
+        if (mults.count(pick->id))
+          maturity *= std::clamp(0.85 + mults[pick->id] * 0.12, 0.80, 1.30);
+
+        const double spacing = std::max(1.4, rule.minSpacingM * (0.65 + 0.45 * maturity));
+        if (!isUnder && !canPlace(lx, lz, spacing))
+          continue;
+        if (!isUnder)
+          recordPlace(lx, lz, spacing);
+
+        const double widthAspect = 0.82 + Hash01(rSeed, i, 16) * 0.36;
+        const double hScale = maturity;
+        const double wScale = maturity * widthAspect;
+        const double tiltAmp = (slopeDeg > 18.0 ? 0.08 : 0.035) * (1.0 - 0.35 * std::min(1.0, maturity));
+        const double tiltX = (Hash01(rSeed, i, 17) - 0.5) * 2.0 * tiltAmp;
+        const double tiltZ = (Hash01(rSeed, i, 18) - 0.5) * 2.0 * tiltAmp;
+
+        ChunkSpawnInstance sp{};
+        sp.kind = pick->id;
+        sp.lx = lx;
+        sp.y = py - 0.18;
+        sp.lz = lz;
+        sp.scale = hScale;
+        sp.hasScaleVec = true;
+        sp.scaleX = wScale;
+        sp.scaleY = hScale;
+        sp.scaleZ = wScale;
+        sp.yaw = Hash01(rSeed, i, 14) * kTwoPi;
+        sp.hasTilt = true;
+        sp.tiltX = tiltX;
+        sp.tiltZ = tiltZ;
+        sp.hasInteractable = true;
+        sp.category = "flora";
+        sp.interactId = pick->id;
+        sp.tool = pick->tool;
+        sp.roles = pick->roles;
+        sp.maturity = maturity;
+        sp.yieldMult = std::clamp(maturity, 0.5, 2.0);
+        cd.spawns.push_back(std::move(sp));
+        ++placedForRule;
+        ++totalFloraInChunk;
+      }
+    }
+
+    auto inWonderInnerCore = [&](double lx, double lz) -> bool
+    {
+      if (!activeWonder || activeWonder->innerClearRadiusNorm <= 0.01)
+        return false;
+      const double wrn = std::hypot((x0 + lx) - activeWonderWx, (z0 + lz) - activeWonderWz) / std::max(1.0, activeWonder->radiusM);
+      return wrn < activeWonder->innerClearRadiusNorm;
+    };
+
+    // 2. Decoupled interactable lithology outcrops.
+    const double midW = (drv && cd.midCell < static_cast<int>(drv->cellWeathering.size())) ? drv->cellWeathering[cd.midCell] : 0.45;
+    const auto* cellLith = FindLithologyForCell(wg, midSrcLith, cd.midCell);
+    if (!cellLith)
+      cellLith = FindLithologyForSource(wg, midSrcLith);
+
+    std::vector<const OutcropRule*> matchingOutcrops;
+    for (const auto& orule : wg.outcropRules)
+    {
+      if (!MatchesEnv(orule.pred, midCsW.temperatureC, midCsW.precipitationMetersYr, midCsW.elevationMeters, 0.0, 0.0, midSrcLith))
+        continue;
+      if (midW < orule.minWeathering || midW > orule.maxWeathering)
+        continue;
+      matchingOutcrops.push_back(&orule);
+    }
+
+    std::string primaryRockId = cellLith ? cellLith->id : "";
+    std::string secondaryRockId;
+    if (!matchingOutcrops.empty())
+    {
+      bool matchedCellPrimary = false;
+      if (!primaryRockId.empty())
+      {
+        for (const auto* r : matchingOutcrops)
+          if (r->lithologyId == primaryRockId)
+          {
+            matchedCellPrimary = true;
+            break;
+          }
+      }
+      if (!matchedCellPrimary)
+      {
+        const auto* pick = matchingOutcrops[HashU64(cSeed ^ kSaltOutcropPick) % matchingOutcrops.size()];
+        if (!pick->lithologyId.empty())
+          primaryRockId = pick->lithologyId;
+      }
+      if (matchingOutcrops.size() > 1 && (Hash01(cSeed, 41, 7) < 0.35 || cd.feVals[centerIdx] > 0.45f || cd.cuVals[centerIdx] > 0.45f))
+      {
+        const std::size_t startIdx = static_cast<std::size_t>(HashU64(cSeed ^ kSaltOutcropAlt) % matchingOutcrops.size());
+        for (std::size_t k = 0; k < matchingOutcrops.size(); ++k)
+        {
+          const auto* cand = matchingOutcrops[(startIdx + k) % matchingOutcrops.size()];
+          const std::string cid = cand->lithologyId.empty() ? (cellLith ? cellLith->id : "") : cand->lithologyId;
+          if (!cid.empty() && cid != primaryRockId)
+          {
+            secondaryRockId = cid;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!primaryRockId.empty())
+    {
+      double maxSlope = 0.0;
+      for (int sz = 0; sz < 5; ++sz)
+        for (int sx = 0; sx < 5; ++sx)
+        {
+          const double gx = 12.0 + (chunkSize - 24.0) * (sx / 4.0);
+          const double gz = 12.0 + (chunkSize - 24.0) * (sz / 4.0);
+          double gy = 0.0, gSlope = 0.0, gSnow = 640.0;
+          float gRiv = 0.0f, gRoad = 0.0f;
+          sampleGrid(gx, gz, gy, gSlope, gRiv, gRoad, gSnow);
+          if (gy > kGlobalWaterY + 1.0 && gSlope > maxSlope)
+            maxSlope = gSlope;
+        }
+
+      const int maxOutcropsPerChunk = spT.maxOutcropsPerChunk;
+      int targetClusters = 1;
+      if (maxSlope >= spT.outcropClusterSlopeMidDeg || midCsW.elevationMeters > spT.outcropClusterElevMidM)
+        targetClusters = 2;
+      if (maxSlope >= spT.outcropClusterSlopeHighDeg || midCsW.elevationMeters > spT.outcropClusterElevHighM)
+        targetClusters = 3;
+      int totalOutcropsInChunk = 0;
+
+      auto emitOutcrop = [&](const std::string& rockId, double lx, double lz, double py, double scale, double yaw)
+      {
+        int outPat = cd.shaderPats[centerIdx];
+        float outFold = cd.foldVals[centerIdx];
+        float outFault = cd.faultVals[centerIdx];
+        float outDiff = cd.diffVals[centerIdx];
+        for (const auto& ld : wg.lithologies)
+        {
+          if (ld.id == rockId)
+          {
+            outPat = ld.shaderPattern;
+            outFold = std::clamp(ld.foldSusceptibility * (0.45f + 0.55f * cd.foldVals[centerIdx]), 0.0f, 1.0f);
+            outFault = std::clamp(ld.faultSusceptibility * (0.45f + 0.55f * cd.faultVals[centerIdx]), 0.0f, 1.0f);
+            outDiff = ld.porosityDiffusivity;
+            break;
+          }
+        }
+        const float packedPatW = static_cast<float>((std::clamp(outPat, 0, 5) + 0.05 + std::clamp(static_cast<float>(midW), 0.0f, 1.0f) * 0.88) / 6.0);
+
+        ChunkSpawnInstance sp{};
+        sp.kind = rockId;
+        sp.lx = lx;
+        sp.y = py - 0.38 * std::min(scale, 1.5);
+        sp.lz = lz;
+        sp.scale = scale;
+        sp.yaw = yaw;
+        sp.hasRockMeta = true;
+        sp.rockMeta = { packedPatW, outFold, outFault, outDiff };
+        sp.elemMeta = { cd.feVals[centerIdx], cd.cuVals[centerIdx], cd.sVals[centerIdx], cd.mnVals[centerIdx] };
+        sp.hasInteractable = true;
+        sp.category = "rock_outcrop";
+        sp.interactId = rockId;
+        sp.lithology = midSrcLith;
+        sp.weathering = midW;
+        sp.tool = "rock_hammer";
+        cd.spawns.push_back(std::move(sp));
+        recordPlace(lx, lz, 2.8 * scale);
+        ++totalOutcropsInChunk;
+      };
+
+      for (int c = 0; c < targetClusters && totalOutcropsInChunk < maxOutcropsPerChunk; ++c)
+      {
+        const std::uint64_t rSeed = HashU64(cSeed ^ kSaltOutcropCluster ^ static_cast<std::uint64_t>(c * 131 + 17));
+        double heroX = 0.0, heroZ = 0.0, heroY = 0.0;
+        bool foundHero = false;
+        for (int attempt = 0; attempt < 14; ++attempt)
+        {
+          const double lx = 10.0 + Hash01(rSeed, attempt, 21) * (chunkSize - 20.0);
+          const double lz = 10.0 + Hash01(rSeed, attempt, 22) * (chunkSize - 20.0);
+          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+          float rivM = 0.0f, roadM = 0.0f;
+          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+          if (py < kGlobalWaterY + 1.0 || py > snowY - 4.0 || rivM > 0.22f || roadM > 0.14f || sampleSettlePad(lx, lz) > 0.15f || inWonderInnerCore(lx, lz))
+            continue;
+          if (slopeDeg < 8.0 && rivM < 0.06f && Hash01(rSeed, attempt, 25) < 0.75)
+            continue;
+          if (!canPlace(lx, lz, 5.0))
+            continue;
+          heroX = lx;
+          heroZ = lz;
+          heroY = py;
+          foundHero = true;
+          break;
+        }
+        if (!foundHero)
+          continue;
+
+        const std::string& rockId = (c == 0 || secondaryRockId.empty()) ? primaryRockId : secondaryRockId;
+        const double heroScale = 1.25 + Hash01(rSeed, c, 23) * 0.70;
+        emitOutcrop(rockId, heroX, heroZ, heroY, heroScale, Hash01(rSeed, c, 24) * kTwoPi);
+
+        const int talusCount = static_cast<int>(HashU64(rSeed ^ static_cast<std::uint64_t>(c * 59 + 3)) % 3);
+        for (int t = 0; t < talusCount && totalOutcropsInChunk < maxOutcropsPerChunk; ++t)
+        {
+          const double ang = Hash01(rSeed, c * 7 + t, 26) * kTwoPi;
+          const double dist = 3.2 + Hash01(rSeed, c * 7 + t, 27) * 3.0;
+          const double cxp = heroX + std::cos(ang) * dist;
+          const double czp = heroZ + std::sin(ang) * dist;
+          if (cxp < 8.0 || cxp > chunkSize - 8.0 || czp < 8.0 || czp > chunkSize - 8.0)
+            continue;
+          double cy = 0.0, cSlope = 0.0, cSnow = 640.0;
+          float cRiv = 0.0f, cRoad = 0.0f;
+          sampleGrid(cxp, czp, cy, cSlope, cRiv, cRoad, cSnow);
+          if (cy < kGlobalWaterY + 1.0 || cy > cSnow - 4.0 || cRiv > 0.22f || cRoad > 0.14f || sampleSettlePad(cxp, czp) > 0.15f || inWonderInnerCore(cxp, czp))
+            continue;
+          if (!canPlace(cxp, czp, 2.2))
+            continue;
+          const double tScale = 0.55 + Hash01(rSeed, c * 7 + t, 28) * 0.38;
+          emitOutcrop(rockId, cxp, czp, cy, tScale, Hash01(rSeed, c * 7 + t, 29) * kTwoPi);
+        }
+      }
+    }
+
+    // 3. Decoupled restrained ambient vibe props.
+    int totalVibePropsInChunk = 0;
+    const int maxVibePropsPerChunk = spT.maxVibePropsPerChunk;
+    for (const auto& prule : wg.propRules)
+    {
+      if (totalVibePropsInChunk >= maxVibePropsPerChunk)
+        break;
+      if (!MatchesEnv(prule.pred, midCsW.temperatureC, midCsW.precipitationMetersYr, midCsW.elevationMeters, 0.0, 0.0, midSrcLith))
+        continue;
+      std::vector<const PropDef*> candidates;
+      for (const auto& pr : wg.props)
+      {
+        if (IsClutteredRandomProp(pr.id, spT))
+          continue;
+        bool ok = true;
+        for (const auto& t : prule.targetTagsAll)
+          if (!HasTag(pr.tags, t))
+          {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          continue;
+        if (!prule.targetTagsAny.empty())
+        {
+          bool anyOk = false;
+          for (const auto& t : prule.targetTagsAny)
+            if (HasTag(pr.tags, t))
+            {
+              anyOk = true;
+              break;
+            }
+          if (!anyOk)
+            continue;
+        }
+        candidates.push_back(&pr);
+      }
+      if (candidates.empty())
+        continue;
+      const int count = std::clamp(static_cast<int>(std::round(prule.densityPerChunk)), 0, 1);
+      const std::uint64_t pruleHash = HashString64(prule.id);
+      for (int i = 0; i < count && totalVibePropsInChunk < maxVibePropsPerChunk; ++i)
+      {
+        const std::uint64_t rSeed = HashU64(cSeed ^ pruleHash ^ static_cast<std::uint64_t>(i * 193));
+        const double lx = 10.0 + Hash01(rSeed, i, 31) * (chunkSize - 20.0);
+        const double lz = 10.0 + Hash01(rSeed, i, 32) * (chunkSize - 20.0);
+        double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+        float rivM = 0.0f, roadM = 0.0f;
+        sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+        if (py < kGlobalWaterY + 1.5 || slopeDeg >= spT.vibeMaxSlopeDeg || rivM > 0.28f || roadM > 0.14f || sampleSettlePad(lx, lz) > 0.15f || inWonderInnerCore(lx, lz))
+          continue;
+        if (!canPlace(lx, lz, 4.5))
+          continue;
+        const auto* pick = candidates[HashU64(rSeed) % candidates.size()];
+        ChunkSpawnInstance sp{};
+        sp.kind = pick->id;
+        sp.lx = lx;
+        sp.y = py - 0.18;
+        sp.lz = lz;
+        sp.scale = pick->minScale + Hash01(rSeed, i, 33) * (pick->maxScale - pick->minScale);
+        sp.yaw = Hash01(rSeed, i, 34) * kTwoPi;
+        sp.hasInteractable = true;
+        sp.category = "vibe_prop";
+        sp.interactId = pick->id;
+        sp.tool = pick->tool;
+        cd.spawns.push_back(std::move(sp));
+        recordPlace(lx, lz, 3.6);
+        ++totalVibePropsInChunk;
+      }
+    }
+
+    // 4. Holistic 7-pillar wonder structures, ore vein clusters, and ambient accents.
+    if (activeWonder)
+    {
+      if (!activeWonder->structureKinds.empty() && Hash01(cSeed, 91, 17) < spT.wonderStructureChance)
+      {
+        const std::uint64_t sSeed = HashU64(cSeed ^ kSaltWonderStruct);
+        const double lx = 26.0 + Hash01(sSeed, 1, 1) * (chunkSize - 52.0);
+        const double lz = 26.0 + Hash01(sSeed, 1, 2) * (chunkSize - 52.0);
+        double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+        float rivM = 0.0f, roadM = 0.0f;
+        sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+        if (py > kGlobalWaterY + 2.0 && slopeDeg < 26.0 && rivM < 0.15f)
+        {
+          const auto& sk = activeWonder->structureKinds[HashU64(sSeed) % activeWonder->structureKinds.size()];
+          ChunkSpawnInstance sp{};
+          sp.kind = sk;
+          sp.lx = lx;
+          sp.y = py - 0.25;
+          sp.lz = lz;
+          sp.scale = 1.05 + Hash01(sSeed, 2, 3) * 0.28;
+          sp.yaw = Hash01(sSeed, 3, 4) * kTwoPi;
+          sp.hasInteractable = true;
+          sp.category = "wonder_structure";
+          sp.interactId = sk;
+          sp.wonderId = activeWonder->wonderId;
+          sp.tool = "inspect";
+          cd.spawns.push_back(std::move(sp));
+        }
+      }
+      if (!activeWonder->orePropKinds.empty())
+      {
+        const int nOre = std::clamp(static_cast<int>(std::round(activeWonder->oreDensity * 8.0)), 1, 6);
+        for (int i = 0; i < nOre; ++i)
+        {
+          const std::uint64_t oSeed = HashU64(cSeed ^ kSaltWonderOre ^ static_cast<std::uint64_t>(i * 73));
+          const double lx = 10.0 + Hash01(oSeed, i, 1) * (chunkSize - 20.0);
+          const double lz = 10.0 + Hash01(oSeed, i, 2) * (chunkSize - 20.0);
+          double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+          float rivM = 0.0f, roadM = 0.0f;
+          sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+          if (py < kGlobalWaterY + 1.0 || rivM > 0.20f)
+            continue;
+          const auto& ok = activeWonder->orePropKinds[HashU64(oSeed) % activeWonder->orePropKinds.size()];
+          ChunkSpawnInstance sp{};
+          sp.kind = ok;
+          sp.lx = lx;
+          sp.y = py - 0.30;
+          sp.lz = lz;
+          sp.scale = 1.05 + Hash01(oSeed, i, 3) * 0.95;
+          sp.yaw = Hash01(oSeed, i, 4) * kTwoPi;
+          sp.hasInteractable = true;
+          sp.category = "wonder_ore";
+          sp.interactId = ok;
+          sp.wonderId = activeWonder->wonderId;
+          sp.tool = "rock_hammer";
+          cd.spawns.push_back(std::move(sp));
+        }
+      }
+      if (!activeWonder->propKinds.empty())
+      {
+        const std::uint64_t pSeed = HashU64(cSeed ^ kSaltWonderProp);
+        const double lx = 12.0 + Hash01(pSeed, 0, 1) * (chunkSize - 24.0);
+        const double lz = 12.0 + Hash01(pSeed, 0, 2) * (chunkSize - 24.0);
+        double py = 0.0, slopeDeg = 0.0, snowY = 640.0;
+        float rivM = 0.0f, roadM = 0.0f;
+        sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
+        if (py >= kGlobalWaterY + 1.2 && slopeDeg < 16.0 && rivM <= 0.20f)
+        {
+          const auto& pk = activeWonder->propKinds[HashU64(pSeed) % activeWonder->propKinds.size()];
+          if (!IsClutteredRandomProp(pk, spT))
+          {
+            ChunkSpawnInstance sp{};
+            sp.kind = pk;
+            sp.lx = lx;
+            sp.y = py - 0.14;
+            sp.lz = lz;
+            sp.scale = 0.95 + Hash01(pSeed, 0, 3) * 0.55;
+            sp.yaw = Hash01(pSeed, 0, 4) * kTwoPi;
+            sp.hasInteractable = true;
+            sp.category = "vibe_prop";
+            sp.interactId = pk;
+            sp.wonderId = activeWonder->wonderId;
+            sp.tool = "inspect";
+            cd.spawns.push_back(std::move(sp));
+          }
+        }
+      }
+    }
+  }
+  else
+  {
+    const int nCrys = static_cast<int>(std::round(midSt.crystalDensity * 7.0));
+    for (int i = 0; i < nCrys; ++i)
+    {
+      const double lx = 8.0 + Hash01(cSeed, i, 101) * (chunkSize - 16.0);
+      const double lz = 8.0 + Hash01(cSeed, i, 102) * (chunkSize - 16.0);
+      const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
+      if (sd.height < kGlobalWaterY + 2.0 || sd.riverMask > 0.25f || sd.height > sd.snowlinePlayableY + 45.0)
+        continue;
+      pushLocalProp(midSt.crystalKind, lx, lz, 1.15 + Hash01(cSeed, i, 103) * 1.45, Hash01(cSeed, i, 104) * 6.28, 0.90);
+    }
+    const int nBld = static_cast<int>(std::round(midSt.boulderDensity * 8.0));
+    for (int i = 0; i < nBld; ++i)
+    {
+      const double lx = 8.0 + Hash01(cSeed, i, 201) * (chunkSize - 16.0);
+      const double lz = 8.0 + Hash01(cSeed, i, 202) * (chunkSize - 16.0);
+      const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
+      if (sd.height < kGlobalWaterY - 0.5 || sd.height > sd.snowlinePlayableY + 60.0)
+        continue;
+      pushLocalProp((i % 2 == 0) ? "stylized_boulder_01" : "stylized_boulder_02", lx, lz, 1.3 + Hash01(cSeed, i, 203) * 2.2, Hash01(cSeed, i, 204) * 6.28, 1.05);
+    }
+    const int nPine = static_cast<int>(std::round(midSt.pineDensity * 14.0));
+    for (int i = 0; i < nPine; ++i)
+    {
+      const double lx = 6.0 + Hash01(cSeed, i, 301) * (chunkSize - 12.0);
+      const double lz = 6.0 + Hash01(cSeed, i, 302) * (chunkSize - 12.0);
+      const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
+      if (sd.height < kGlobalWaterY + 2.2 || sd.height > sd.snowlinePlayableY - 12.0 || sd.roadMask > 0.15f || sd.riverMask > 0.25f)
+        continue;
+      pushLocalProp("stylized_pine_01", lx, lz, 1.1 + Hash01(cSeed, i, 303) * 1.15, Hash01(cSeed, i, 304) * 6.28, 1.10);
+    }
+    const int nBroad = static_cast<int>(std::round(midSt.broadleafDensity * 18.0));
+    for (int i = 0; i < nBroad; ++i)
+    {
+      const double lx = 6.0 + Hash01(cSeed, i, 401) * (chunkSize - 12.0);
+      const double lz = 6.0 + Hash01(cSeed, i, 402) * (chunkSize - 12.0);
+      const SampleDetail sd = SampleWorldSurface(ctx, frame, x0 + lx, z0 + lz, reliefScale, regionSeed);
+      if (sd.height < kGlobalWaterY + 2.0 || sd.height > sd.snowlinePlayableY - 22.0 || sd.roadMask > 0.15f || sd.riverMask > 0.25f)
+        continue;
+      pushLocalProp("stylized_broadleaf_01", lx, lz, 1.05 + Hash01(cSeed, i, 403) * 1.1, Hash01(cSeed, i, 404) * 6.28, 0.95);
+    }
+  }
 }
 } // namespace Derivia::WorldGen
