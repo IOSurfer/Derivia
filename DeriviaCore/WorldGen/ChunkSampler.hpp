@@ -93,6 +93,10 @@ struct SampleDetail
   float tectonicStrain = 0.45f;
   float crustAgeNorm = 0.50f;
   float coastalDistNorm = 0.50f;
+  float riverFlowX = 1.0f;
+  float riverFlowZ = 0.0f;
+  float riverSignedDistM = 1e5f;
+  float riverDischargeM3S = 0.0f;
   double landformPrimaryWeight = 1.0;
   BlendedStrategy strategy{};
 };
@@ -111,6 +115,10 @@ struct WorldTerrainContext
   double verticalScale = 5.0;    ///< World meters per playable vertical meter.
   const WorldGenCatalogs* worldgen = nullptr;
   const PlanetDerivedData* derived = nullptr;
+  bool enableWonders = true;     ///< Stamp Layer 4 wonders & wonder structures.
+  bool enableSettlements = true; ///< Stamp Layer 5 settlement plateaus.
+  bool enableRoads = true;       ///< Stamp civilization road ribbons.
+  bool enableFloraProps = true;  ///< Populate flora, outcrops, vibe props, and canopy impostors.
 };
 
 /// Deterministic spawn instance (flora, rock outcrop, vibe prop, wonder structure, or ore vein).
@@ -199,6 +207,11 @@ struct ChunkData
   std::vector<std::string> lfIds;
   std::vector<double> lfPrimaryWeights;
   std::vector<double> macroElevs;
+  std::vector<float> riverFlowXs;
+  std::vector<float> riverFlowZs;
+  std::vector<float> riverSignedDists;
+  std::vector<float> riverDischarges;
+  std::vector<float> wonderBlends;
 
   int midCell = 0;
   SampleDetail midDetail{};

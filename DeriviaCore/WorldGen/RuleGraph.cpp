@@ -128,7 +128,13 @@ const std::vector<InternalNodeDef>& GetRegistry()
       "Input",
       "Macro Climate & River",
       {},
-      { { "temp_c", PinType::Scalar }, { "precip_m", PinType::Scalar }, { "river_mask", PinType::Scalar }, { "snowline_m", PinType::Scalar } },
+      {
+        { "temp_c", PinType::Scalar },
+        { "precip_m", PinType::Scalar },
+        { "river_mask", PinType::Scalar },
+        { "snowline_m", PinType::Scalar },
+        { "river_discharge", PinType::Scalar },
+      },
       {} },
     { "InputGeology",
       "Input",
@@ -211,10 +217,10 @@ const std::vector<InternalNodeDef>& GetRegistry()
       { { "fitness", PinType::Scalar } },
       {
         { "mode", "enum", "bell", 0.0, 0.0, { "bell", "band", "ramp_up", "ramp_down" } },
-        { "min_val", "float", 0.0, -5000.0, 10000.0, {} },
-        { "opt_low", "float", 0.25, -5000.0, 10000.0, {} },
-        { "opt_high", "float", 0.75, -5000.0, 10000.0, {} },
-        { "max_val", "float", 1.0, -5000.0, 10000.0, {} },
+        { "min_val", "float", 0.0, -1000000.0, 1000000.0, {} },
+        { "opt_low", "float", 0.25, -1000000.0, 1000000.0, {} },
+        { "opt_high", "float", 0.75, -1000000.0, 1000000.0, {} },
+        { "max_val", "float", 1.0, -1000000.0, 1000000.0, {} },
       } },
     { "ValleyCarve",
       "Field",
@@ -236,6 +242,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "levee_mask", PinType::Scalar },
         { "floodplain_mask", PinType::Scalar },
         { "oxbow_mask", PinType::Scalar },
+        { "point_bar_mask", PinType::Scalar },
       },
       {
         { "belt_freq", "float", 0.0018, 0.0003, 0.02, {} },
@@ -244,6 +251,8 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "levee_width_m", "float", 38.0, 6.0, 180.0, {} },
         { "floodplain_width_m", "float", 165.0, 20.0, 600.0, {} },
         { "oxbow_strength", "float", 0.65, 0.0, 1.0, {} },
+        { "asymmetry", "float", 0.65, 0.0, 1.0, {} },
+        { "align_to_river", "bool", true, 0.0, 0.0, {} },
         { "seed_offset", "int", 89, -9999, 9999, {} },
       } },
     { "NoiseBillow2D",
@@ -343,7 +352,14 @@ const std::vector<InternalNodeDef>& GetRegistry()
     { "OutputTerrain",
       "Output",
       "Terrain Output",
-      { { "height", PinType::Scalar }, { "moisture", PinType::Scalar }, { "biome_mask", PinType::Scalar }, { "talus_mask", PinType::Scalar }, { "flow_mask", PinType::Scalar } },
+      {
+        { "height", PinType::Scalar },
+        { "moisture", PinType::Scalar },
+        { "biome_mask", PinType::Scalar },
+        { "talus_mask", PinType::Scalar },
+        { "flow_mask", PinType::Scalar },
+        { "water_mask", PinType::Scalar },
+      },
       {},
       {} },
     // Biome / Category
@@ -431,6 +447,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "tectonic_strain", PinType::Scalar },
         { "crust_age", PinType::Scalar },
         { "coastal_dist", PinType::Scalar },
+        { "sediment_index", PinType::Scalar },
       },
       {} },
     { "InputPlanetGlobal",
@@ -445,6 +462,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "river_order", PinType::Scalar },
         { "latitude_abs", PinType::Scalar },
         { "rain_shadow", PinType::Scalar },
+        { "river_discharge", PinType::Scalar },
       },
       {} },
     { "InputLithologyMask",
@@ -1750,6 +1768,7 @@ struct EvalState
   std::string outBiomeMaskKey;
   std::string outTalusMaskKey;
   std::string outFlowMaskKey;
+  std::string outWaterMaskKey;
   std::vector<PointCandidate> allCandidates; // includes rejected for Explain()
   std::vector<PointCandidate> finalPoints;
   double totalMs = 0.0;
@@ -1867,18 +1886,20 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
     }
     else if (n.type == "InputClimate")
     {
-      auto tG = makeScalar(), pG = makeScalar(), rG = makeScalar(), sG = makeScalar();
+      auto tG = makeScalar(), pG = makeScalar(), rG = makeScalar(), sG = makeScalar(), qG = makeScalar();
       for (int i = 0; i < totalVerts; ++i)
       {
         tG.data[i] = es.macroGrid[i].tempC;
         pG.data[i] = es.macroGrid[i].precipM;
         rG.data[i] = es.macroGrid[i].riverMask;
         sG.data[i] = es.macroGrid[i].snowlineM / vScale;
+        qG.data[i] = es.macroGrid[i].riverDischargeM3S;
       }
       es.scalars[nid + ":temp_c"] = std::move(tG);
       es.scalars[nid + ":precip_m"] = std::move(pG);
       es.scalars[nid + ":river_mask"] = std::move(rG);
       es.scalars[nid + ":snowline_m"] = std::move(sG);
+      es.scalars[nid + ":river_discharge"] = std::move(qG);
     }
     else if (n.type == "InputGeology")
     {
@@ -2146,6 +2167,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       auto lvOut = makeScalar(0.0);
       auto fpOut = makeScalar(0.0);
       auto oxOut = makeScalar(0.0);
+      auto pbOut = makeScalar(0.0);
       const auto* wModIn = getScalarIn(nid, "width_mod");
       const double beltFreq = std::clamp(GetDoubleParam(n, def, "belt_freq", 0.0018), 0.0003, 0.02);
       const double warpAmp = std::clamp(GetDoubleParam(n, def, "warp_amp", 68.0), 0.0, 240.0);
@@ -2153,6 +2175,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double lvW0 = std::clamp(GetDoubleParam(n, def, "levee_width_m", 38.0), 6.0, 180.0);
       const double fpW0 = std::clamp(GetDoubleParam(n, def, "floodplain_width_m", 165.0), 20.0, 600.0);
       const double oxStr = std::clamp(GetDoubleParam(n, def, "oxbow_strength", 0.65), 0.0, 1.0);
+      const double asym = std::clamp(GetDoubleParam(n, def, "asymmetry", 0.65), 0.0, 1.0);
+      const bool alignRiv = GetBoolParam(n, def, "align_to_river", true);
       const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 89) * 19937LL));
       Derivia::Math::FractalParameters fp2{};
       fp2.octaves = 2;
@@ -2160,7 +2184,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double warpFreq = beltFreq * 1.15;
       const double oxFreq = beltFreq * 2.15;
       const double patchFreq = beltFreq * 1.85;
-      constexpr double kGradH = 2.0;
+      constexpr double kGradH = 2.5;
 
       auto evalWarpedBelt = [&](double wx, double wz, double freq, std::uint64_t sBase) -> double
       {
@@ -2178,46 +2202,161 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         {
           const int idx = iz * stride + ix;
           const double wx = x0 + ix * step;
-          const double wMod = wModIn ? std::clamp(wModIn->data[idx], 0.35, 2.5) : 1.0;
+          const auto& ms = es.macroGrid[idx];
+          const bool hasMacroRiv = alignRiv && (std::abs(ms.riverSignedDistM) < 1400.0);
+          const double qScale = (hasMacroRiv && ms.riverDischargeM3S > 10.0) ? std::clamp(0.72 + 0.14 * std::log10(std::max(10.0, ms.riverDischargeM3S)), 0.78, 1.75) : 1.0;
+          const double wMod = (wModIn ? std::clamp(wModIn->data[idx], 0.35, 2.5) : 1.0) * qScale;
           const double cw = chW0 * wMod;
           const double lw = lvW0 * wMod;
           const double fpw = fpW0 * wMod;
 
-          const double f0 = evalWarpedBelt(wx, wz, beltFreq, ns);
-          const double dfdx = (evalWarpedBelt(wx + kGradH, wz, beltFreq, ns) - evalWarpedBelt(wx - kGradH, wz, beltFreq, ns)) / (2.0 * kGradH);
-          const double dfdz = (evalWarpedBelt(wx, wz + kGradH, beltFreq, ns) - evalWarpedBelt(wx, wz - kGradH, beltFreq, ns)) / (2.0 * kGradH);
-          const double gradMag = std::max(std::hypot(dfdx, dfdz), 0.35 * beltFreq);
-          const double dM = std::abs(f0) / gradMag;
+          double p0 = 0.0, pPx = 0.0, pMx = 0.0, pPz = 0.0, pMz = 0.0;
+          double minGrad = 1.55 * beltFreq;
+          if (hasMacroRiv)
+          {
+            const double nx = -ms.riverFlowZ;
+            const double nz = ms.riverFlowX;
+            const double swingAmp = std::max(38.0, warpAmp * 1.15);
+            auto evalMacroPhi = [&](double ox, double oz) -> double
+            {
+              const double sLoc = ms.riverSignedDistM + ox * nx + oz * nz;
+              return sLoc - swingAmp * evalWarpedBelt(wx + ox, wz + oz, beltFreq, ns);
+            };
+            p0 = evalMacroPhi(0.0, 0.0);
+            pPx = evalMacroPhi(kGradH, 0.0);
+            pMx = evalMacroPhi(-kGradH, 0.0);
+            pPz = evalMacroPhi(0.0, kGradH);
+            pMz = evalMacroPhi(0.0, -kGradH);
+            minGrad = 0.35;
+          }
+          else
+          {
+            p0 = evalWarpedBelt(wx, wz, beltFreq, ns);
+            pPx = evalWarpedBelt(wx + kGradH, wz, beltFreq, ns);
+            pMx = evalWarpedBelt(wx - kGradH, wz, beltFreq, ns);
+            pPz = evalWarpedBelt(wx, wz + kGradH, beltFreq, ns);
+            pMz = evalWarpedBelt(wx, wz - kGradH, beltFreq, ns);
+          }
 
-          const double chM = 1.0 - Smoothstep(0.55 * cw, cw, dM);
-          const double lvM = Smoothstep(0.75 * cw, 1.15 * cw, dM) * (1.0 - Smoothstep(1.15 * cw, 1.15 * cw + lw, dM));
+          const double dfdx = (pPx - pMx) / (2.0 * kGradH);
+          const double dfdz = (pPz - pMz) / (2.0 * kGradH);
+          const double gradMag = std::max(std::hypot(dfdx, dfdz), minGrad);
+          const double sM = p0 / gradMag;
+          const double dM = std::abs(sM);
+          const double lapPhi = (pPx + pMx + pPz + pMz - 4.0 * p0) / (kGradH * kGradH);
+          const double kappa = lapPhi / gradMag;
+          // Sign-invariant bend side: >0 = outer concave cut-bank, <0 = inner convex point-bar.
+          const double bendSide = std::clamp(sM * kappa * 5.2, -1.0, 1.0) * asym;
+          const double cutT = std::max(0.0, bendSide);
+          const double barT = std::max(0.0, -bendSide);
+
+          const double innerEdge = cw * (0.55 + 0.18 * cutT - 0.20 * barT);
+          const double outerEdge = cw * (1.00 - 0.14 * cutT + 0.72 * barT);
+          const double chM = 1.0 - Smoothstep(innerEdge, outerEdge, dM);
+          const double lvPeak = outerEdge + 0.14 * cw;
+          const double lvRaw = Smoothstep(outerEdge * 0.76, lvPeak, dM) * (1.0 - Smoothstep(lvPeak, lvPeak + lw, dM));
+          const double lvM = lvRaw * std::clamp(1.0 + 0.30 * cutT - 0.65 * barT, 0.15, 1.35);
           const double fpM = 1.0 - Smoothstep(0.55 * fpw, fpw, dM);
+          const double pbM = barT * Smoothstep(0.28 * cw, 0.85 * cw, dM) * (1.0 - Smoothstep(0.95 * cw, outerEdge + 0.38 * lw, dM));
 
           double oxM = 0.0;
-          if (oxStr > 1e-4 && fpM > 0.01 && chM < 0.99 && lvM < 0.99)
+          if (oxStr > 1e-4 && fpM > 0.02 && chM < 0.98 && lvM < 0.98)
           {
-            const double ox0 = evalWarpedBelt(wx, wz, oxFreq, oxSeed);
-            const double odx = (evalWarpedBelt(wx + kGradH, wz, oxFreq, oxSeed) - evalWarpedBelt(wx - kGradH, wz, oxFreq, oxSeed)) / (2.0 * kGradH);
-            const double odz = (evalWarpedBelt(wx, wz + kGradH, oxFreq, oxSeed) - evalWarpedBelt(wx, wz - kGradH, oxFreq, oxSeed)) / (2.0 * kGradH);
-            const double oGrad = std::max(std::hypot(odx, odz), 0.35 * oxFreq);
-            const double dOx = std::abs(ox0) / oGrad;
-            const double oxHalfW = cw * 0.65;
-            const double rawOx = 1.0 - Smoothstep(0.45 * oxHalfW, oxHalfW, dOx);
-            const double patchVal = Derivia::Math::Fbm2D(wx * patchFreq + 5.2, wz * patchFreq - 7.8, patchSeed, fp2);
-            const double patchGate = Smoothstep(0.15, 0.55, patchVal);
-            oxM = std::clamp(rawOx * fpM * (1.0 - chM) * (1.0 - lvM) * oxStr * patchGate, 0.0, 1.0);
+            // Horseshoe / crescent oxbow lakes: jittered cellular loops adjacent to the active channel whose horns open back toward the river.
+            const double cellSz = 260.0;
+            const int gx0 = static_cast<int>(std::floor(wx / cellSz));
+            const int gz0 = static_cast<int>(std::floor(wz / cellSz));
+            auto hash01Cell = [&](int cxCell, int czCell, std::uint64_t salt) -> double
+            {
+              const std::uint64_t h = HashU64(oxSeed ^ salt ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(cxCell)) * 73856093ULL)
+                                              ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(czCell)) * 19349663ULL));
+              return static_cast<double>(h & 0xFFFFFFULL) / static_cast<double>(0x1000000ULL);
+            };
+            auto evalSignedChannelAt = [&](double qx, double qz, double& outUnx, double& outUnz) -> double
+            {
+              double qc = 0.0, qPx = 0.0, qMx = 0.0, qPz = 0.0, qMz = 0.0;
+              if (hasMacroRiv)
+              {
+                const double nx = -ms.riverFlowZ;
+                const double nz = ms.riverFlowX;
+                const double swingAmp = std::max(38.0, warpAmp * 1.15);
+                auto evalQ = [&](double ax, double az) -> double
+                {
+                  const double sLoc = ms.riverSignedDistM + (ax - wx) * nx + (az - wz) * nz;
+                  return sLoc - swingAmp * evalWarpedBelt(ax, az, beltFreq, ns);
+                };
+                qc = evalQ(qx, qz);
+                qPx = evalQ(qx + kGradH, qz);
+                qMx = evalQ(qx - kGradH, qz);
+                qPz = evalQ(qx, qz + kGradH);
+                qMz = evalQ(qx, qz - kGradH);
+              }
+              else
+              {
+                qc = evalWarpedBelt(qx, qz, beltFreq, ns);
+                qPx = evalWarpedBelt(qx + kGradH, qz, beltFreq, ns);
+                qMx = evalWarpedBelt(qx - kGradH, qz, beltFreq, ns);
+                qPz = evalWarpedBelt(qx, qz + kGradH, beltFreq, ns);
+                qMz = evalWarpedBelt(qx, qz - kGradH, beltFreq, ns);
+              }
+              const double gx = (qPx - qMx) / (2.0 * kGradH);
+              const double gz = (qPz - qMz) / (2.0 * kGradH);
+              const double gm = std::max(std::hypot(gx, gz), minGrad);
+              const double sgn = (qc >= 0.0) ? 1.0 : -1.0;
+              outUnx = sgn * (gx / gm);
+              outUnz = sgn * (gz / gm);
+              return qc / gm;
+            };
+
+            for (int dzC = -1; dzC <= 1; ++dzC)
+            {
+              for (int dxC = -1; dxC <= 1; ++dxC)
+              {
+                const int cxi = gx0 + dxC;
+                const int czi = gz0 + dzC;
+                if (hash01Cell(cxi, czi, 0x11ULL) > 0.56 * oxStr)
+                  continue;
+                const double cxOx = (static_cast<double>(cxi) + 0.20 + 0.60 * hash01Cell(cxi, czi, 0x23ULL)) * cellSz;
+                const double czOx = (static_cast<double>(czi) + 0.20 + 0.60 * hash01Cell(cxi, czi, 0x37ULL)) * cellSz;
+                const double loopR = std::clamp(cw * (1.70 + 0.65 * hash01Cell(cxi, czi, 0x4BULL)), 30.0, 76.0);
+                const double tubeHalfW = std::clamp(cw * (0.42 + 0.14 * hash01Cell(cxi, czi, 0x5DULL)), 7.5, 22.0);
+                const double rx = wx - cxOx;
+                const double rz = wz - czOx;
+                const double r = std::hypot(rx, rz);
+                if (r > loopR + tubeHalfW + 4.0 || r < std::max(2.0, loopR - tubeHalfW - 4.0))
+                  continue;
+                double unx = 1.0, unz = 0.0;
+                const double sCenter = std::abs(evalSignedChannelAt(cxOx, czOx, unx, unz));
+                if (sCenter < cw * 2.45 || sCenter > fpw * 0.82)
+                  continue;
+                const double dRing = std::abs(r - loopR);
+                const double ringMask = 1.0 - Smoothstep(0.36 * tubeHalfW, tubeHalfW, dRing);
+                if (ringMask <= 1e-4)
+                  continue;
+                const double cosAway = (rx * unx + rz * unz) / std::max(1.0, r);
+                // ~205-degree crescent horseshoe facing away from the active channel with tapered horns pointing toward the river.
+                const double hornMask = Smoothstep(-0.20, 0.36, cosAway);
+                const double cand = ringMask * hornMask;
+                if (cand > oxM)
+                  oxM = cand;
+              }
+            }
+            const double bankClear = Smoothstep(cw * 1.55, cw * 2.15, dM);
+            oxM = std::clamp(oxM * bankClear * fpM * (1.0 - chM) * (1.0 - lvM) * oxStr, 0.0, 1.0);
           }
 
           chOut.data[idx] = std::clamp(chM, 0.0, 1.0);
           lvOut.data[idx] = std::clamp(lvM, 0.0, 1.0);
           fpOut.data[idx] = std::clamp(fpM, 0.0, 1.0);
           oxOut.data[idx] = oxM;
+          pbOut.data[idx] = std::clamp(pbM, 0.0, 1.0);
         }
       }
       es.scalars[nid + ":channel_mask"] = std::move(chOut);
       es.scalars[nid + ":levee_mask"] = std::move(lvOut);
       es.scalars[nid + ":floodplain_mask"] = std::move(fpOut);
       es.scalars[nid + ":oxbow_mask"] = std::move(oxOut);
+      es.scalars[nid + ":point_bar_mask"] = std::move(pbOut);
     }
     else if (n.type == "NoiseBillow2D")
     {
@@ -2584,6 +2723,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         es.outTalusMaskKey = inEdge[nid + ":talus_mask"].fromNode + ":" + inEdge[nid + ":talus_mask"].fromPin;
       if (inEdge.count(nid + ":flow_mask"))
         es.outFlowMaskKey = inEdge[nid + ":flow_mask"].fromNode + ":" + inEdge[nid + ":flow_mask"].fromPin;
+      if (inEdge.count(nid + ":water_mask"))
+        es.outWaterMaskKey = inEdge[nid + ":water_mask"].fromNode + ":" + inEdge[nid + ":water_mask"].fromPin;
     }
     else if (n.type == "BiomeRuleScore")
     {
@@ -3053,8 +3194,10 @@ GraphEvalResult RuleGraphEngine::EvaluateGraph(const std::string& graphJson,
 
   const ScalarGrid* talusGrid = (!es.outTalusMaskKey.empty() && es.scalars.count(es.outTalusMaskKey)) ? &es.scalars.at(es.outTalusMaskKey) : nullptr;
   const ScalarGrid* flowGrid = (!es.outFlowMaskKey.empty() && es.scalars.count(es.outFlowMaskKey)) ? &es.scalars.at(es.outFlowMaskKey) : nullptr;
+  const ScalarGrid* waterGrid = (!es.outWaterMaskKey.empty() && es.scalars.count(es.outWaterMaskKey)) ? &es.scalars.at(es.outWaterMaskKey) : nullptr;
   out.hasTalusMask = (talusGrid != nullptr);
   out.hasFlowMask = (flowGrid != nullptr);
+  out.hasWaterMask = (waterGrid != nullptr);
   if (talusGrid)
   {
     out.talusMask = talusGrid->data;
@@ -3070,6 +3213,14 @@ GraphEvalResult RuleGraphEngine::EvaluateGraph(const std::string& graphJson,
     for (double v : out.flowMask)
       sum += v;
     out.flowMean = sum / static_cast<double>(nVerts);
+  }
+  if (waterGrid)
+  {
+    out.waterMask = waterGrid->data;
+    double sum = 0.0;
+    for (double v : out.waterMask)
+      sum += v;
+    out.waterMean = sum / static_cast<double>(nVerts);
   }
 
   std::vector<double> slopeSamples;
@@ -3306,7 +3457,9 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
                                          const MacroSampleFn& sampleMacro,
                                          double verticalScale,
                                          std::vector<double>& outHeights,
-                                         int haloCells)
+                                         int haloCells,
+                                         std::vector<double>* outWaterMask,
+                                         std::vector<double>* outGradXZ)
 {
   if (graphJson.empty() || res < 4)
     return false;
@@ -3347,16 +3500,41 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
   const ScalarGrid* hGrid = (!es.outHeightKey.empty() && es.scalars.count(es.outHeightKey)) ? &es.scalars.at(es.outHeightKey) : nullptr;
   if (!hGrid)
     return false;
+  const ScalarGrid* wGrid = (outWaterMask && !es.outWaterMaskKey.empty() && es.scalars.count(es.outWaterMaskKey)) ? &es.scalars.at(es.outWaterMaskKey) : nullptr;
 
   const int outStride = res + 1;
   outHeights.assign(outStride * outStride, 0.0);
+  if (outWaterMask)
+  {
+    if (wGrid)
+      outWaterMask->assign(outStride * outStride, 0.0);
+    else
+      outWaterMask->clear();
+  }
+  if (outGradXZ)
+    outGradXZ->assign(static_cast<size_t>(outStride * outStride * 2), 0.0);
   for (int iz = 0; iz <= res; ++iz)
   {
     for (int ix = 0; ix <= res; ++ix)
     {
       const int ex = std::clamp(ix + effHalo, 0, hGrid->stride - 1);
       const int ez = std::clamp(iz + effHalo, 0, hGrid->stride - 1);
-      outHeights[iz * outStride + ix] = hGrid->data[ez * hGrid->stride + ex];
+      const int outIdx = iz * outStride + ix;
+      const int evalIdx = ez * hGrid->stride + ex;
+      outHeights[outIdx] = hGrid->data[evalIdx];
+      if (outWaterMask && wGrid)
+        (*outWaterMask)[outIdx] = std::clamp(wGrid->data[evalIdx], 0.0, 1.0);
+      if (outGradXZ)
+      {
+        const int exL = std::max(0, ex - 1);
+        const int exR = std::min(hGrid->stride - 1, ex + 1);
+        const int ezU = std::max(0, ez - 1);
+        const int ezD = std::min(hGrid->stride - 1, ez + 1);
+        const double scaleX = (exR - exL == 2) ? 1.0 : 2.0;
+        const double scaleZ = (ezD - ezU == 2) ? 1.0 : 2.0;
+        (*outGradXZ)[static_cast<size_t>(outIdx * 2)] = (hGrid->data[ez * hGrid->stride + exL] - hGrid->data[ez * hGrid->stride + exR]) * scaleX;
+        (*outGradXZ)[static_cast<size_t>(outIdx * 2 + 1)] = (hGrid->data[ezU * hGrid->stride + ex] - hGrid->data[ezD * hGrid->stride + ex]) * scaleZ;
+      }
     }
   }
   return true;
@@ -3426,6 +3604,7 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       res.nodeOutputs[nid + ":tectonic_strain"] = copyVec(planet.tectonicStrain, 0.45);
       res.nodeOutputs[nid + ":crust_age"] = copyVec(planet.crustAgeNorm, 0.50);
       res.nodeOutputs[nid + ":coastal_dist"] = copyVec(planet.coastalDistNorm, 0.50);
+      res.nodeOutputs[nid + ":sediment_index"] = copyVec(planet.sedimentIndex, 0.35);
       latestKey = nid + ":elev_m";
     }
     else if (gn.type == "InputPlanetGlobal")
@@ -3437,6 +3616,7 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       res.nodeOutputs[nid + ":river_order"] = copyVec(planet.riverOrder, 0.0);
       res.nodeOutputs[nid + ":latitude_abs"] = copyVec(planet.latitudeAbs, 0.0);
       res.nodeOutputs[nid + ":rain_shadow"] = copyVec(planet.rainShadow, 0.0);
+      res.nodeOutputs[nid + ":river_discharge"] = copyVec(planet.riverDischarge, 0.0);
       latestKey = nid + ":tpi_1ring";
     }
     else if (gn.type == "InputLithologyMask")

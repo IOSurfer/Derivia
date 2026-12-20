@@ -815,6 +815,17 @@ TEST_CASE("PopulateChunkSpawns produces identical spawns from an already-sampled
     CHECK(split.spawns[i].y == Catch::Approx(full.spawns[i].y));
     CHECK(split.spawns[i].lz == Catch::Approx(full.spawns[i].lz));
   }
+
+  // Pure-landform isolation flags disable flora/props/impostors cleanly without altering terrain heightfield.
+  WorldTerrainContext pureCtx = ctx;
+  pureCtx.enableWonders = false;
+  pureCtx.enableSettlements = false;
+  pureCtx.enableRoads = false;
+  pureCtx.enableFloraProps = false;
+  const ChunkData pureCd = BuildChunkData(pureCtx, frame, 0, 0, 128.0, 16, 1.15, 777ULL, true, true);
+  CHECK(pureCd.spawns.empty());
+  CHECK(pureCd.impostors.empty());
+  REQUIRE(pureCd.heights.size() == full.heights.size());
 }
 
 TEST_CASE("RuleGraphEngine MeanderBelt2D, AlluvialSmooth2D, Terrace and ValleyCarve fluvial extensions")
@@ -825,52 +836,65 @@ TEST_CASE("RuleGraphEngine MeanderBelt2D, AlluvialSmooth2D, Terrace and ValleyCa
   for (const auto& d : defs)
   {
     if (d.type == "MeanderBelt2D")
-      hasMeander = (d.outputs.size() == 4);
+      hasMeander = (d.outputs.size() == 5);
     else if (d.type == "AlluvialSmooth2D")
       hasSmooth = (d.outputs.size() == 2);
   }
   CHECK(hasMeander);
   CHECK(hasSmooth);
 
-  // 1. MeanderBelt2D produces bounded [0,1] masks with non-zero coverage and reacts to width_mod.
+  // 1. MeanderBelt2D produces bounded [0,1] masks including point_bar_mask + water_mask and reacts to width_mod & macro river axis.
   const std::string gMeander = R"json({
     "nodes": [
       {"id":"wm","type":"CustomExpr","params":{"expr":"1.0"}},
-      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"seed_offset":89}},
+      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"asymmetry":0.7,"align_to_river":true,"seed_offset":89}},
       {"id":"out","type":"OutputTerrain"}
     ],
     "edges": [
       {"from_node":"wm","from_pin":"out","to_node":"mb","to_pin":"width_mod"},
-      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"flow_mask"},
+      {"from_node":"mb","from_pin":"point_bar_mask","to_node":"out","to_pin":"flow_mask"},
       {"from_node":"mb","from_pin":"levee_mask","to_node":"out","to_pin":"talus_mask"},
-      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"}
+      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"},
+      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"water_mask"}
     ]
   })json";
   const std::string gMeanderWide = R"json({
     "nodes": [
       {"id":"wm","type":"CustomExpr","params":{"expr":"1.8"}},
-      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"seed_offset":89}},
+      {"id":"mb","type":"MeanderBelt2D","params":{"belt_freq":0.0028,"warp_amp":60.0,"channel_width_m":24.0,"levee_width_m":38.0,"floodplain_width_m":180.0,"oxbow_strength":0.8,"asymmetry":0.7,"align_to_river":true,"seed_offset":89}},
       {"id":"out","type":"OutputTerrain"}
     ],
     "edges": [
       {"from_node":"wm","from_pin":"out","to_node":"mb","to_pin":"width_mod"},
-      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"flow_mask"},
+      {"from_node":"mb","from_pin":"point_bar_mask","to_node":"out","to_pin":"flow_mask"},
       {"from_node":"mb","from_pin":"levee_mask","to_node":"out","to_pin":"talus_mask"},
-      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"}
+      {"from_node":"mb","from_pin":"floodplain_mask","to_node":"out","to_pin":"moisture"},
+      {"from_node":"mb","from_pin":"channel_mask","to_node":"out","to_pin":"water_mask"}
     ]
   })json";
-  const auto evM1 = RuleGraphEngine::EvaluateGraph(gMeander, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", nullptr, 5.0);
-  const auto evM2 = RuleGraphEngine::EvaluateGraph(gMeanderWide, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", nullptr, 5.0);
+  auto macroRivSampler = [](double wx, double /*wz*/) -> MacroCellSample
+  {
+    MacroCellSample ms{};
+    ms.riverFlowX = 0.0;
+    ms.riverFlowZ = 1.0;
+    ms.riverSignedDistM = wx;
+    ms.riverDischargeM3S = 1800.0;
+    return ms;
+  };
+  const auto evM1 = RuleGraphEngine::EvaluateGraph(gMeander, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", macroRivSampler, 5.0);
+  const auto evM2 = RuleGraphEngine::EvaluateGraph(gMeanderWide, 0, 0.0, 0.0, 1024.0, 48, 20261219, "mb", macroRivSampler, 5.0);
   REQUIRE(evM1.ok);
   REQUIRE(evM2.ok);
   CHECK(evM1.hasFlowMask);
   CHECK(evM1.hasTalusMask);
-  CHECK(evM1.flowMean > 0.01);
+  CHECK(evM1.hasWaterMask);
+  CHECK(evM1.flowMean > 0.002);
   CHECK(evM1.talusMean > 0.01);
-  CHECK(evM2.flowMean > evM1.flowMean);
+  CHECK(evM1.waterMean > 0.01);
+  CHECK(evM2.waterMean > evM1.waterMean);
   for (double v : evM1.flowMask)
     CHECK((v >= -1e-6 && v <= 1.0 + 1e-6));
-  for (double v : evM1.talusMask)
+  for (double v : evM1.waterMask)
     CHECK((v >= -1e-6 && v <= 1.0 + 1e-6));
 
   // 2. AlluvialSmooth2D flattens gentle micro-bumps while preserving steep 35-deg terrace scarps.

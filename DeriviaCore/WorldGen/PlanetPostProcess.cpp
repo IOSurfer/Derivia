@@ -293,6 +293,7 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
   pi.riverDischarge.resize(n);
   pi.latitudeAbs.resize(n);
   pi.rainShadow.resize(n);
+  pi.sedimentIndex.resize(n);
   for (int i = 0; i < n; ++i)
   {
     const auto& nbs = grid.Neighbors(i);
@@ -320,6 +321,18 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
     pi.latitudeAbs[i] = (i < static_cast<int>(derived.topology.latitudeAbs.size())) ? derived.topology.latitudeAbs[i]
                                                                                     : std::abs(std::asin(std::clamp(d.z(), -1.0, 1.0)) * (180.0 / std::numbers::pi));
     pi.rainShadow[i] = (i < static_cast<int>(derived.topology.rainShadow.size())) ? derived.topology.rainShadow[i] : 0.0;
+    if (pi.isLand[i] != 0)
+    {
+      const double drainSupply = std::clamp(std::log10(1.0 + std::max(0.0, cs.drainageAreaM2) / 1.0e8) / 4.0, 0.0, 1.0);
+      const double dischSupply = std::clamp(std::log10(1.0 + std::max(0.0, pi.riverDischarge[i])) / 4.2, 0.0, 1.0);
+      const double trap = std::clamp(0.55 - pi.tpi1Ring[i] / 750.0, 0.0, 1.0);
+      const double regolith = 0.55 * pi.weathering01[i] + (pi.lithology[i] == "Sedimentary" ? 0.25 : 0.0) + std::clamp(cs.lakeDepthMeters / 25.0, 0.0, 0.20);
+      pi.sedimentIndex[i] = std::clamp(0.45 * std::max(drainSupply, dischSupply) + 0.30 * trap + 0.25 * regolith, 0.0, 1.0);
+    }
+    else
+    {
+      pi.sedimentIndex[i] = 0.0;
+    }
   }
   return pi;
 }

@@ -52,17 +52,22 @@ struct NodeDef
 /// Engine-agnostic macro planetary cell sample supplied by a host adapter.
 struct MacroCellSample
 {
-  double macroElevM = 450.0;     ///< Macro bedrock elevation above sea level (m).
-  double tempC = 14.0;           ///< Surface air temperature (deg C).
-  double precipM = 1.2;          ///< Mean annual precipitation (m / yr).
-  double riverMask = 0.0;        ///< Normalized river proximity mask in [0, 1].
-  double snowlineM = 1800.0;     ///< Local equilibrium snowline elevation (m).
-  double playableY = 90.0;       ///< Scaled playable elevation (m).
-  double riverWaterY = 85.0;     ///< Scaled river water surface height (m).
-  double weathering01 = 0.45;    ///< Chemical/physical weathering index in [0, 1].
-  double tectonicStrain = 0.45;  ///< Normalized tectonic strain index in [0, 1].
-  double crustAgeNorm = 0.50;    ///< Normalized crustal age in [0, 1].
-  double coastalDistNorm = 0.50; ///< Normalized BFS distance from ocean in [0, 1].
+  double macroElevM = 450.0;      ///< Macro bedrock elevation above sea level (m).
+  double tempC = 14.0;            ///< Surface air temperature (deg C).
+  double precipM = 1.2;           ///< Mean annual precipitation (m / yr).
+  double riverMask = 0.0;         ///< Normalized river proximity mask in [0, 1].
+  double snowlineM = 1800.0;      ///< Local equilibrium snowline elevation (m).
+  double playableY = 90.0;        ///< Scaled playable elevation (m).
+  double riverWaterY = 85.0;      ///< Scaled river water surface height (m).
+  double weathering01 = 0.45;     ///< Chemical/physical weathering index in [0, 1].
+  double tectonicStrain = 0.45;   ///< Normalized tectonic strain index in [0, 1].
+  double crustAgeNorm = 0.50;     ///< Normalized crustal age in [0, 1].
+  double coastalDistNorm = 0.50;  ///< Normalized BFS distance from ocean in [0, 1].
+  double riverFlowX = 1.0;        ///< Local unit downstream flow vector X.
+  double riverFlowZ = 0.0;        ///< Local unit downstream flow vector Z.
+  double riverSignedDistM = 1e5;  ///< Signed cross-track distance to macro river spline (m; 1e5 if none).
+  double riverDischargeM3S = 0.0; ///< Dominant incident river discharge (m^3 / s).
+  double sedimentIndex = 0.35;    ///< Alluvial sediment / regolith accumulation index in [0, 1].
   float surfR = 0.34f, surfG = 0.62f, surfB = 0.35f;
   float rockR = 0.48f, rockG = 0.46f, rockB = 0.44f;
   float cliffR = 0.38f, cliffG = 0.36f, cliffB = 0.37f;
@@ -154,6 +159,7 @@ struct GraphEvalResult
   std::vector<double> heights;   ///< Final surface heights (m), size stride * stride.
   std::vector<double> talusMask; ///< Optional thermal talus mask in [0, 1].
   std::vector<double> flowMask;  ///< Optional stream erosion flow mask in [0, 1].
+  std::vector<double> waterMask; ///< Optional inland river / oxbow surface water mask in [0, 1].
   std::vector<MacroCellSample> macroGrid;
 
   double minHeightM = 0.0;
@@ -170,8 +176,10 @@ struct GraphEvalResult
   double profileWaterY = 0.0;
   bool hasTalusMask = false;
   bool hasFlowMask = false;
+  bool hasWaterMask = false;
   double talusMean = 0.0;
   double flowMean = 0.0;
+  double waterMean = 0.0;
 
   std::vector<PointCandidate> finalPoints;
   std::vector<FunnelEntry> funnel;
@@ -211,6 +219,7 @@ struct PlanetCellInputs
   std::vector<double> riverDischarge; ///< Maximum incident stream discharge (m^3 / s).
   std::vector<double> latitudeAbs;    ///< Absolute geographic latitude (deg).
   std::vector<double> rainShadow;     ///< Upwind barrier rain-shadow index in [0, 1].
+  std::vector<double> sedimentIndex;  ///< Alluvial sediment / regolith accumulation index in [0, 1].
 };
 
 struct PlanetGraphEvalResult
@@ -272,7 +281,9 @@ public:
                                  const MacroSampleFn& sampleMacro,
                                  double verticalScale,
                                  std::vector<double>& outHeights,
-                                 int haloCells = 2);
+                                 int haloCells = 2,
+                                 std::vector<double>* outWaterMask = nullptr,
+                                 std::vector<double>* outGradXZ = nullptr);
 
   static PlanetGraphEvalResult EvaluatePlanetGraph(const std::string& graphJson, const PlanetCellInputs& planet, std::uint64_t seed);
 };
