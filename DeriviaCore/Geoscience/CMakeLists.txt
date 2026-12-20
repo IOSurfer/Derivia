@@ -17,7 +17,18 @@ if(NOT TARGET spdlog::spdlog)
   FetchContent_MakeAvailable(spdlog)
 endif()
 
-add_library(DeriviaMath STATIC ../Math/Sphere/Remap.cpp ../Math/Sphere/Grid.cpp ../Math/Sphere/Sphere.cpp ../Math/Sphere/Coordinates.cpp ../Math/Calculus.cpp ../Math/Noise.cpp)
+add_library(DeriviaMath STATIC
+  ../Math/Sphere/Remap.cpp
+  ../Math/Sphere/Grid.cpp
+  ../Math/Sphere/Sphere.cpp
+  ../Math/Sphere/Coordinates.cpp
+  ../Math/Calculus.cpp
+  ../Math/Noise.cpp
+  ../Math/Spatial/Bvh.cpp
+  ../Math/Spatial/DynamicBvh.cpp
+  ../Math/Spatial/KdTree.cpp
+  ../Math/Spatial/SpatialHashGrid.cpp
+)
 target_compile_features(DeriviaMath PUBLIC cxx_std_20)
 target_include_directories(DeriviaMath PUBLIC ${DERIVIA_ROOT_DIR})
 target_link_libraries(DeriviaMath PUBLIC Eigen3::Eigen)
@@ -32,6 +43,7 @@ add_library(DeriviaWorldGen STATIC
   ../WorldGen/RuleGraph.cpp
   ../WorldGen/LandformCompetition.cpp
   ../WorldGen/WorldProjection.cpp
+  ../WorldGen/WorldGenTuning.cpp
   ../WorldGen/WorldCatalog.cpp
   ../WorldGen/PlanetPostProcess.cpp
   ../WorldGen/ChunkSampler.cpp
@@ -44,7 +56,7 @@ target_link_libraries(DeriviaSim PRIVATE DeriviaRuntime spdlog::spdlog CLI11::CL
 if(DERIVIA_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   include(Catch)
-  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp)
+  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestSpatial.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp)
   target_link_libraries(GeoTests PRIVATE DeriviaRuntime DeriviaWorldGen Catch2::Catch2WithMain)
   catch_discover_tests(GeoTests WORKING_DIRECTORY "${DERIVIA_ROOT_DIR}")
   add_test(NAME SimExample COMMAND DeriviaSim --config ${DERIVIA_ROOT_DIR}/Data/example.json --data ${DERIVIA_ROOT_DIR}/Data --output ${CMAKE_CURRENT_BINARY_DIR}/example-output.json)

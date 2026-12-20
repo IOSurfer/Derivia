@@ -576,6 +576,9 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       wg.outcropRules.push_back(std::move(r));
     }
   }
+  const fs::path tuningPath = root / "worldgen_tuning.json";
+  if (fs::exists(tuningPath))
+    wg.tuning = LoadWorldGenTuningFile(tuningPath.string());
   return wg;
 }
 
@@ -607,17 +610,19 @@ bool MatchesEnv(const EnvPredicate& p, double tempC, double precipM, double elev
   return true;
 }
 
-std::string CellLithologyGuess(const Geo::CellSurface& cs)
+std::string CellLithologyGuess(const Geo::CellSurface& cs, const GeochemistryTuning* tuning)
 {
-  if (cs.elevationMeters > 2200.0)
+  static const GeochemistryTuning kDefaultGeo{};
+  const GeochemistryTuning& g = tuning ? *tuning : kDefaultGeo;
+  if (cs.elevationMeters > g.gneissMinElevM)
     return "Gneiss";
-  if (cs.oceanFraction > 0.55)
+  if (cs.oceanFraction > g.basaltMinOceanFrac)
     return "Basaltic";
-  if (cs.elevationMeters > 900.0 && cs.oceanFraction > 0.25)
+  if (cs.elevationMeters > g.gabbroMinElevM && cs.oceanFraction > g.gabbroMinOceanFrac)
     return "Gabbroic";
-  if (cs.elevationMeters > 0.0 && cs.elevationMeters < 950.0 && cs.precipitationMetersYr > 0.72 && cs.oceanFraction < 0.30)
+  if (cs.elevationMeters > 0.0 && cs.elevationMeters < g.limestoneMaxElevM && cs.precipitationMetersYr > g.limestoneMinPrecipM && cs.oceanFraction < g.limestoneMaxOceanFrac)
     return "Limestone";
-  if (cs.precipitationMetersYr < 0.45)
+  if (cs.precipitationMetersYr < g.sedMaxPrecipM)
     return "Sedimentary";
   return "Granitic";
 }

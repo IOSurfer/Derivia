@@ -2,6 +2,7 @@
 
 #include "DeriviaCore/Geoscience/Surface.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
 
 #include <string>
 #include <utility>
@@ -247,6 +248,7 @@ struct WorldGenCatalogs
   std::vector<BiomeFloraOverride> biomeFloraOverrides;
   std::vector<PropVibeRule> propRules;
   std::vector<OutcropRule> outcropRules;
+  WorldGenTuning tuning{};
   std::string sourceDir;
 };
 
@@ -263,7 +265,7 @@ bool HasTag(const std::vector<std::string>& tags, const std::string& tag);
 bool MatchesEnv(const EnvPredicate& p, double tempC, double precipM, double elevM, double slopeDeg, double soilM, const std::string& lith);
 
 /// Infer a coarse host lithology class name from planetary cell surface state.
-std::string CellLithologyGuess(const Geo::CellSurface& cs);
+std::string CellLithologyGuess(const Geo::CellSurface& cs, const GeochemistryTuning* tuning = nullptr);
 
 /// Deterministically select a lithology catalog entry matching srcLith for cellId.
 const LithologyDef* FindLithologyForCell(const WorldGenCatalogs& wg, const std::string& srcLith, int cellId);

@@ -2,10 +2,10 @@
 
 | Target | Owns | Depends on |
 | --- | --- | --- |
-| DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`) | Eigen |
+| DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`), SOTA spatial acceleration structures (`Spatial/`: `Aabb`, `Bvh`, `DynamicBvh`, `KdTree`, `SpatialHashGrid`) | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes, multi-era drivers (`Orbital`, `Biosphere`, `Civilization`, `Equilibrium`), regional generation (`Terrain`, `SubsurfaceMesh`, `Specimen`) | DeriviaMath |
 | DeriviaRuntime | JSON validation, unified `DataRegistry`, hybrid binary `ChunkStore` &amp; delta log (`Persistence`), sparse-set `WorldECS`, session lifetime | DeriviaGeo, nlohmann/json |
-| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, global topology fields &amp; 2-pass Potts/MRF Softmax landform competition (`LandformCompetition`), tangent/Mercator projection &amp; deterministic hashes (`WorldProjection`), 4-layer JSON worldgen catalogs (`WorldCatalog`), planetary hydrology/geochemistry/wonder/settlement post-processing (`PlanetPostProcess`), and server-authoritative continuous surface &amp; chunk spawn sampling (`ChunkSampler`) | DeriviaGeo, nlohmann/json |
+| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, global topology fields &amp; 2-pass Potts/MRF Softmax landform competition (`LandformCompetition`), tangent/Mercator projection &amp; deterministic hashes (`WorldProjection`), data-driven tuning (`WorldGenTuning`), 4-layer JSON worldgen catalogs (`WorldCatalog`), planetary hydrology/geochemistry/wonder/settlement post-processing (`PlanetPostProcess`), and server-authoritative continuous surface &amp; chunk spawn sampling (`ChunkSampler`) | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
@@ -187,6 +187,9 @@ network transport:
 
 - `WorldProjection`: tangent-plane charts (`TangentFrame`), Mercator UV round-trip
   mapping, and cross-platform 64-bit hashes (`HashU64`, `Hash01`, FNV-1a `HashString64`).
+- `WorldGenTuning`: data-driven hydrology, geochemistry, settlement plateau,
+  terrain synthesis, and chunk spawn parameters loaded from `Data/worldgen_tuning.json`
+  (mirrored into client `worldgen/` directories).
 - `WorldCatalog`: data-driven 4-layer catalogs (`lithologies`, `landforms`, `biomes`,
   `flora`, `props`, `wonders`) and environmental binding rules loaded from JSON.
 - `PlanetPostProcess`: Barnes (2014) Priority-Flood hydrology with Strahler orders,
@@ -251,3 +254,13 @@ flowchart LR
 - [pyMelt batch chemistry](https://pymelt.readthedocs.io/en/latest/_modules/pyMelt/chemistry.html)
   informed the retention rule. The same tunable rule drives leaching in
   this game model. The coefficients are illustrative.
+- Spatial acceleration structures in `DeriviaCore/Math/Spatial/` follow
+  [Wald (2007)](https://www.sci.utah.edu/~wald/Publications/2007/ParallelBVHBuild/fastbuild.pdf)
+  16-bucket binned-SAH flat preorder BVH construction,
+  Erin Catto's Box2D dynamic fat-AABB BVH (branch-and-bound SAH sibling search with
+  AVL rotations, GDC 2019),
+  [Maneewongvatana &amp; Mount (1999)](https://www.cs.umd.edu/~mount/Papers/cgc99-smkd.pdf)
+  sliding-midpoint KD-trees (`KdTree2`/`KdTree3`), and
+  [Teschner et al. (2003)](https://matthias-research.github.io/pages/publications/tetraederCollision.pdf) /
+  Müller (2022) compact 2-pass CSR spatial hash grids (`CompactHashGrid2`/`3`,
+  `DynamicHashGrid2`).

@@ -15,9 +15,19 @@ namespace Derivia::WorldGen
 {
 namespace
 {
+constexpr double kMinSoftMargin = 1.0e-4;
+constexpr double kDefaultCoastalDist = 0.50;
+constexpr double kCoastalNormMaxHops = 6.0;     ///< BFS hop count mapping to normalized coastal distance 1.0.
+constexpr double kBasinHigherThresholdM = 15.0; ///< Elevation margin above center cell counted as enclosing (m).
+constexpr double kRainShadowBarrierM = 1400.0;  ///< Upwind barrier height saturating rain-shadow index (m).
+constexpr double kTradeWindLatDeg = 30.0;       ///< Latitude separating trade winds and westerlies (deg).
+constexpr double kDegPerRad = 180.0 / std::numbers::pi;
+constexpr double kWeatheringSoftMargin = 0.16;
+constexpr double kCoastalSoftMargin = 0.14;
+
 double SoftRangeSuitability(double value, bool hasMin, double minV, bool hasMax, double maxV, double margin)
 {
-  const double m = std::max(1e-4, margin);
+  const double m = std::max(kMinSoftMargin, margin);
   double s = 1.0;
   if (hasMin && value < minV)
   {
@@ -37,7 +47,7 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
 {
   PlanetTopologyFields out;
   const int nCells = grid.Size();
-  out.coastalDistNorm.assign(nCells, 0.50);
+  out.coastalDistNorm.assign(nCells, kDefaultCoastalDist);
   out.tpi1Ring.assign(nCells, 0.0);
   out.tpi3Ring.assign(nCells, 0.0);
   out.relief1Ring.assign(nCells, 0.0);
@@ -76,7 +86,7 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
       }
     }
     for (int i = 0; i < nCells; ++i)
-      out.coastalDistNorm[i] = distHops[i] < 0 ? 1.0 : std::clamp(static_cast<double>(distHops[i]) / 6.0, 0.0, 1.0);
+      out.coastalDistNorm[i] = distHops[i] < 0 ? 1.0 : std::clamp(static_cast<double>(distHops[i]) / kCoastalNormMaxHops, 0.0, 1.0);
   }
 
   for (const auto& rv : rivers)
@@ -103,7 +113,7 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
   {
     const double ec = surface.cells[i].elevationMeters;
     const Math::Vec d = grid.Center(i).normalized();
-    const double latDeg = std::asin(std::clamp(d.z(), -1.0, 1.0)) * (180.0 / std::numbers::pi);
+    const double latDeg = std::asin(std::clamp(d.z(), -1.0, 1.0)) * kDegPerRad;
     out.latitudeAbs[i] = std::abs(latDeg);
 
     double sum1 = 0.0, mn1 = ec, mx1 = ec;
@@ -116,7 +126,7 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
       sum1 += en;
       mn1 = std::min(mn1, en);
       mx1 = std::max(mx1, en);
-      if (en > ec + 15.0)
+      if (en > ec + kBasinHigherThresholdM)
         ++higher1;
       ++cnt1;
     }
@@ -155,10 +165,10 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
       out.tpi3Ring[i] = ec - (sum3 / static_cast<double>(cnt3));
 
     // Prevailing wind rain shadow index (trades < 30 deg, westerlies >= 30 deg).
-    const double windSign = (std::abs(latDeg) < 30.0) ? 1.0 : -1.0;
+    const double windSign = (std::abs(latDeg) < kTradeWindLatDeg) ? 1.0 : -1.0;
     const Math::Vec east(-d.y(), d.x(), 0.0);
     const double eastLen = east.norm();
-    if (eastLen > 1e-4)
+    if (eastLen > kMinSoftMargin)
     {
       const Math::Vec upwind = east * (windSign / eastLen);
       double maxUpElev = ec;
@@ -170,7 +180,7 @@ PlanetTopologyFields ComputePlanetTopology(const Math::SurfaceGrid& grid, const 
         if (dn.dot(upwind) > 0.0)
           maxUpElev = std::max(maxUpElev, surface.cells[nb].elevationMeters);
       }
-      out.rainShadow[i] = std::clamp((maxUpElev - ec) / 1400.0, 0.0, 1.0);
+      out.rainShadow[i] = std::clamp((maxUpElev - ec) / kRainShadowBarrierM, 0.0, 1.0);
     }
   }
   return out;
@@ -184,9 +194,9 @@ ComputeLandformRuleSuitability(const LandformRuleSpec& r, double tempC, double p
   s *= SoftRangeSuitability(precipM, r.pred.hasMinPrecip, r.pred.minPrecipM, r.pred.hasMaxPrecip, r.pred.maxPrecipM, r.precipMarginM);
   s *= SoftRangeSuitability(elevM, r.pred.hasMinElev, r.pred.minElevM, r.pred.hasMaxElev, r.pred.maxElevM, r.elevMarginM);
   if (r.hasMinWeathering || r.hasMaxWeathering)
-    s *= SoftRangeSuitability(weathering01, r.hasMinWeathering, r.minWeathering, r.hasMaxWeathering, r.maxWeathering, 0.16);
+    s *= SoftRangeSuitability(weathering01, r.hasMinWeathering, r.minWeathering, r.hasMaxWeathering, r.maxWeathering, kWeatheringSoftMargin);
   if (r.hasMaxCoastal)
-    s *= SoftRangeSuitability(coastalDistNorm, false, 0.0, true, r.maxCoastal, 0.14);
+    s *= SoftRangeSuitability(coastalDistNorm, false, 0.0, true, r.maxCoastal, kCoastalSoftMargin);
   if (!r.pred.lithologies.empty())
   {
     bool hit = false;

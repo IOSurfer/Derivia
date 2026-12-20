@@ -10,8 +10,32 @@
 
 namespace Derivia::WorldGen
 {
-HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface)
+namespace
 {
+/// Deterministic salt channels separating per-cell geochemistry and placement draws.
+constexpr int kSaltFe = 11;
+constexpr int kSaltCu = 22;
+constexpr int kSaltS = 33;
+constexpr int kSaltMn = 44;
+constexpr int kSaltAu = 55;
+constexpr int kSaltAltBase = 100;
+constexpr int kSaltWonderScore = 901;
+constexpr int kSaltWonderFallback = 902;
+
+/// Default planetary reference values when a cell has no computed history.
+constexpr double kDefaultWeathering = 0.45;
+constexpr double kDefaultFePpm = 35000.0;
+constexpr double kDefaultCuPpm = 45.0;
+constexpr double kDefaultSPpm = 280.0;
+constexpr double kDefaultMnPpm = 650.0;
+constexpr double kDefaultAuPpm = 0.004;
+constexpr double kMinRadiusMeters = 1000.0;
+} // namespace
+
+HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const HydrologyTuning* tuning)
+{
+  static const HydrologyTuning kDefaultHydro{};
+  const HydrologyTuning& ht = tuning ? *tuning : kDefaultHydro;
   HydrologyNetwork hydro{};
   const auto& sc = surface.cells;
   const int nCells = grid.Size();
@@ -54,7 +78,7 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
         continue;
       visited[nb] = true;
       flowDown[nb] = u;
-      const double fe = std::max(sc[nb].elevationMeters, e + 0.05);
+      const double fe = std::max(sc[nb].elevationMeters, e + ht.breachStepM);
       filledElev[nb] = fe;
       pq.push({ fe, nb });
     }
@@ -72,7 +96,7 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
   for (int i = 0; i < nCells; ++i)
   {
     if (sc[i].waterDepthMeters <= 0.0 && sc[i].elevationMeters > 0.0)
-      accumQ[i] = std::max(12.0, sc[i].precipitationMetersYr * 185.0);
+      accumQ[i] = std::max(ht.minCellRunoffM3S, sc[i].precipitationMetersYr * ht.precipToRunoffScale);
   }
 
   for (int k = static_cast<int>(floodOrder.size()) - 1; k >= 0; --k)
@@ -112,12 +136,12 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
     const int to = flowDown[i];
     if (c.waterDepthMeters > 0.0 || c.elevationMeters <= 0.0 || to < 0 || to == i)
       continue;
-    const int ord = std::clamp(strahler[i], 1, 6);
+    const int ord = std::clamp(strahler[i], 1, ht.maxStrahlerOrder);
     const bool toOcean = (sc[to].waterDepthMeters > 0.0 || sc[to].elevationMeters <= 0.0);
-    const bool isDelta = (ord >= 3 && (toOcean || c.elevationMeters < 220.0));
-    if (accumQ[i] < 40.0 && ord < 2)
+    const bool isDelta = (ord >= ht.deltaMinOrder && (toOcean || c.elevationMeters < ht.deltaMaxElevM));
+    if (accumQ[i] < ht.minKeepDischargeM3S && ord < 2)
       continue;
-    if (ord == 1 && chainLen[i] < 2)
+    if (ord == 1 && chainLen[i] < ht.minOrder1ChainCells)
       continue;
 
     RiverLink rl{};
@@ -147,7 +171,7 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
         hydro.trunkSampleCell = i;
       }
     }
-    else if (hydro.continentalTrunks == 0 && ord >= 2 && c.elevationMeters > 80.0 && accumQ[i] > bestTrunkQ)
+    else if (hydro.continentalTrunks == 0 && ord >= 2 && c.elevationMeters > ht.trunkMinFallbackElevM && accumQ[i] > bestTrunkQ)
     {
       bestTrunkQ = accumQ[i];
       hydro.trunkSampleCell = i;
@@ -171,14 +195,14 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
                 return a.strahlerOrder > b.strahlerOrder;
               return a.discharge > b.discharge;
             });
-  if (rawRivers.size() > 2400)
-    rawRivers.resize(2400);
+  if (static_cast<int>(rawRivers.size()) > ht.maxTerrainRivers)
+    rawRivers.resize(static_cast<size_t>(ht.maxTerrainRivers));
   hydro.terrainRivers = rawRivers;
 
-  hydro.rivers.reserve(std::min<size_t>(550, rawRivers.size()));
+  hydro.rivers.reserve(std::min<size_t>(static_cast<size_t>(ht.maxDisplayRivers), rawRivers.size()));
   for (const auto& rv : rawRivers)
   {
-    if ((rv.strahlerOrder >= 2 || rv.discharge >= 140.0) && hydro.rivers.size() < 550)
+    if ((rv.strahlerOrder >= 2 || rv.discharge >= ht.displayMinDischargeM3S) && static_cast<int>(hydro.rivers.size()) < ht.maxDisplayRivers)
       hydro.rivers.push_back(rv);
   }
 
@@ -328,18 +352,23 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   if (nCells <= 0 || static_cast<int>(surface.cells.size()) < nCells)
     return;
 
-  derived.cellWeathering.assign(nCells, 0.45);
+  static const WorldGenTuning kDefaultTuning{};
+  const WorldGenTuning& tn = wg ? wg->tuning : kDefaultTuning;
+  const auto& geo = tn.geochemistry;
+  const auto& sp = tn.settlementPads;
+
+  derived.cellWeathering.assign(nCells, kDefaultWeathering);
   std::vector<RiverCellLink> riverLinks;
   riverLinks.reserve(derived.hydro.terrainRivers.size());
   for (const auto& rv : derived.hydro.terrainRivers)
     riverLinks.push_back({ rv.fromCell, rv.toCell, rv.strahlerOrder, rv.discharge });
   derived.topology = ComputePlanetTopology(grid, surface, riverLinks);
 
-  derived.cellFePpm.assign(nCells, 35000.0);
-  derived.cellCuPpm.assign(nCells, 45.0);
-  derived.cellSPpm.assign(nCells, 280.0);
-  derived.cellMnPpm.assign(nCells, 650.0);
-  derived.cellAuPpm.assign(nCells, 0.004);
+  derived.cellFePpm.assign(nCells, kDefaultFePpm);
+  derived.cellCuPpm.assign(nCells, kDefaultCuPpm);
+  derived.cellSPpm.assign(nCells, kDefaultSPpm);
+  derived.cellMnPpm.assign(nCells, kDefaultMnPpm);
+  derived.cellAuPpm.assign(nCells, kDefaultAuPpm);
   derived.cellAltId.assign(nCells, 0);
   derived.cellAltStrength.assign(nCells, 0.0f);
   derived.cellVeinId.assign(nCells, 0);
@@ -349,21 +378,22 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   for (int i = 0; i < nCells; ++i)
   {
     const auto& cs = surface.cells[i];
-    derived.cellSourceLith[i] = CellLithologyGuess(cs);
-    const double w = 0.15 + std::clamp(cs.precipitationMetersYr / 3.0, 0.0, 1.0) * 0.30 + std::clamp((cs.temperatureC + 5.0) / 48.0, 0.0, 1.0) * 0.25
-                     + std::clamp(cs.crustalAgeMyr / 1200.0, 0.0, 1.0) * 0.30;
+    derived.cellSourceLith[i] = CellLithologyGuess(cs, &geo);
+    const double w = geo.weatheringBase + std::clamp(cs.precipitationMetersYr / geo.weatheringPrecipNormM, 0.0, 1.0) * geo.weatheringPrecipWeight
+                     + std::clamp((cs.temperatureC + geo.weatheringTempOffsetC) / geo.weatheringTempNormC, 0.0, 1.0) * geo.weatheringTempWeight
+                     + std::clamp(cs.crustalAgeMyr / geo.weatheringAgeNormMyr, 0.0, 1.0) * geo.weatheringAgeWeight;
     derived.cellWeathering[i] = std::clamp(w, 0.05, 1.0);
 
     // Lightweight deterministic geochemistry estimate augmented by actual crust chunk masses on land.
     if (cs.waterDepthMeters <= 0.0)
     {
       const double elevN = std::clamp(cs.elevationMeters / 4000.0, 0.0, 1.2);
-      derived.cellFePpm[i] = 32000.0 + (derived.cellSourceLith[i] == "Basaltic" ? 36000.0 : 12000.0) * (0.4 + 0.6 * Hash01(seed, i, 11));
-      derived.cellCuPpm[i] = 30.0 + 130.0 * elevN * Hash01(seed, i, 22);
-      derived.cellSPpm[i] = 180.0 + 1100.0 * (cs.crustalAgeMyr < 180.0 ? 1.0 : 0.3) * Hash01(seed, i, 33);
-      derived.cellMnPpm[i] = 550.0 + 1400.0 * Hash01(seed, i, 44);
-      derived.cellAuPpm[i] = (cs.elevationMeters > 1200.0 ? 0.04 : 0.006) * Hash01(seed, i, 55);
-      if (derived.cellCuPpm[i] > 105.0 || derived.cellAuPpm[i] > 0.028)
+      derived.cellFePpm[i] = geo.feBasePpm + (derived.cellSourceLith[i] == "Basaltic" ? 36000.0 : 12000.0) * (0.4 + 0.6 * Hash01(seed, i, kSaltFe));
+      derived.cellCuPpm[i] = 30.0 + 130.0 * elevN * Hash01(seed, i, kSaltCu);
+      derived.cellSPpm[i] = 180.0 + 1100.0 * (cs.crustalAgeMyr < 180.0 ? 1.0 : 0.3) * Hash01(seed, i, kSaltS);
+      derived.cellMnPpm[i] = 550.0 + 1400.0 * Hash01(seed, i, kSaltMn);
+      derived.cellAuPpm[i] = (cs.elevationMeters > 1200.0 ? 0.04 : 0.006) * Hash01(seed, i, kSaltAu);
+      if (derived.cellCuPpm[i] > geo.hydroCuThresholdPpm || derived.cellAuPpm[i] > geo.hydroAuThresholdPpm)
         derived.cellSourceLith[i] = "HydrothermalVein";
 
       // Top-2 extended alteration / vein signatures (ID 1..8) for shader encoding.
@@ -373,14 +403,14 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
       const bool felsic = (lth == "Granitic" || lth == "Gneiss");
       const bool sed = (lth == "Sedimentary" || lth == "Limestone");
       const bool hydro = (lth == "HydrothermalVein" || lth == "Breccia");
-      scores[1] = (mafic ? 0.62 : 0.14) * Hash01(seed, i, 101);                                            // Ni/Cr/Co serpentinite
-      scores[2] = (felsic ? 0.56 : 0.08) * (cs.crustalAgeMyr > 350.0 ? 1.0 : 0.45) * Hash01(seed, i, 102); // U/Th autunite
-      scores[3] = (sed ? 0.60 : 0.06) * Hash01(seed, i, 103);                                              // C coal/graphite
-      scores[4] = (lth == "Limestone" ? 0.72 : (sed ? 0.38 : 0.18)) * Hash01(seed, i, 104);                // Ca/Sr/Ba calcite-barite
-      scores[5] = (hydro ? 0.68 : 0.10) * (cs.crustalAgeMyr < 220.0 ? 1.0 : 0.4) * Hash01(seed, i, 105);   // Hg/As/Sb cinnabar
-      scores[6] = (felsic ? 0.58 : 0.10) * elevN * Hash01(seed, i, 106);                                   // Li/Be/B pegmatite
-      scores[7] = (hydro || sed ? 0.62 : 0.14) * Hash01(seed, i, 107);                                     // Pb/Zn/Ag galena
-      scores[8] = (mafic ? 0.64 : 0.18) * Hash01(seed, i, 108);                                            // Ti/V/Fe-Ox magnetite
+      scores[1] = (mafic ? 0.62 : 0.14) * Hash01(seed, i, kSaltAltBase + 1);
+      scores[2] = (felsic ? 0.56 : 0.08) * (cs.crustalAgeMyr > 350.0 ? 1.0 : 0.45) * Hash01(seed, i, kSaltAltBase + 2);
+      scores[3] = (sed ? 0.60 : 0.06) * Hash01(seed, i, kSaltAltBase + 3);
+      scores[4] = (lth == "Limestone" ? 0.72 : (sed ? 0.38 : 0.18)) * Hash01(seed, i, kSaltAltBase + 4);
+      scores[5] = (hydro ? 0.68 : 0.10) * (cs.crustalAgeMyr < 220.0 ? 1.0 : 0.4) * Hash01(seed, i, kSaltAltBase + 5);
+      scores[6] = (felsic ? 0.58 : 0.10) * elevN * Hash01(seed, i, kSaltAltBase + 6);
+      scores[7] = (hydro || sed ? 0.62 : 0.14) * Hash01(seed, i, kSaltAltBase + 7);
+      scores[8] = (mafic ? 0.64 : 0.18) * Hash01(seed, i, kSaltAltBase + 8);
 
       int best1 = 0, best2 = 0;
       for (int k = 1; k <= 8; ++k)
@@ -437,7 +467,7 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
         continue;
       if (!wd.requiredLithologies.empty() && std::find(wd.requiredLithologies.begin(), wd.requiredLithologies.end(), derived.cellSourceLith[i]) == wd.requiredLithologies.end())
         continue;
-      const double score = cs.elevationMeters * 0.001 + cs.dischargeM3S * 0.0005 + Hash01(seed ^ wdHash, i, 901) * 2.5;
+      const double score = cs.elevationMeters * 0.001 + cs.dischargeM3S * 0.0005 + Hash01(seed ^ wdHash, i, kSaltWonderScore) * 2.5;
       cands.push_back({ score, i });
     }
     derived.wonderCandidateCounts[wd.id] = static_cast<int>(cands.size());
@@ -452,14 +482,14 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
         const auto& cs = surface.cells[i];
         if (cs.waterDepthMeters > 0.0)
           continue;
-        const double score = std::clamp(cs.elevationMeters / 3000.0, 0.0, 2.0) + Hash01(seed ^ wdHash, i, 902) * 1.5;
+        const double score = std::clamp(cs.elevationMeters / 3000.0, 0.0, 2.0) + Hash01(seed ^ wdHash, i, kSaltWonderFallback) * 1.5;
         cands.push_back({ score, i });
       }
     }
 
     std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     int placed = 0;
-    const double minAng = (wd.minSpacingKm * 1000.0) / std::max(1000.0, radiusMeters);
+    const double minAng = (wd.minSpacingKm * 1000.0) / std::max(kMinRadiusMeters, radiusMeters);
     for (const auto& [score, cid] : cands)
     {
       if (placed >= wd.maxInstances)
@@ -557,12 +587,12 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
               return a.isCoastal && !b.isCoastal;
             });
 
-  if (raws.size() < 6)
+  if (static_cast<int>(raws.size()) < sp.minFallbackCandidates)
   {
-    for (int i = 0; i < nCells && raws.size() < 12; i += std::max(1, nCells / 24))
+    for (int i = 0; i < nCells && static_cast<int>(raws.size()) < sp.maxFallbackCandidates; i += std::max(1, nCells / 24))
     {
       const auto& cs = surface.cells[i];
-      if (cs.waterDepthMeters > 0.0 || cs.elevationMeters > 2200.0)
+      if (cs.waterDepthMeters > 0.0 || cs.elevationMeters > sp.fallbackMaxElevM)
         continue;
       bool dup = false;
       for (const auto& ex : raws)
@@ -596,17 +626,15 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   };
 
   bool hasPort = false, hasTown = false, hasOutpost = false, hasTribe = false;
-  constexpr double kMinSettleAng = 0.14;
-  constexpr double kMinWonderAng = 0.05;
   int idxSeq = 0;
   for (const auto& rs : raws)
   {
-    if (derived.placedSettlements.size() >= 32)
+    if (static_cast<int>(derived.placedSettlements.size()) >= sp.maxPlacedSettlements)
       break;
     const auto dir = grid.Center(rs.cellId).normalized();
     bool bad = false;
     for (const auto& pw : derived.placedWonders)
-      if (std::acos(std::clamp(dir.dot(pw.sphereDir), -1.0, 1.0)) < kMinWonderAng)
+      if (std::acos(std::clamp(dir.dot(pw.sphereDir), -1.0, 1.0)) < sp.minWonderAngleRad)
       {
         bad = true;
         break;
@@ -614,7 +642,7 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
     if (bad)
       continue;
     for (const auto& prev : derived.placedSettlements)
-      if (std::acos(std::clamp(dir.dot(prev.sphereDir), -1.0, 1.0)) < kMinSettleAng)
+      if (std::acos(std::clamp(dir.dot(prev.sphereDir), -1.0, 1.0)) < sp.minSettlementAngleRad)
       {
         bad = true;
         break;
@@ -632,36 +660,36 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
     else if (stype == "tribe")
       hasTribe = true;
 
-    double padR = 96.0, skirtR = 46.0;
+    double padR = sp.villagePadRadiusM, skirtR = sp.villageSkirtM;
     if (stype == "port_city")
     {
-      padR = 148.0;
-      skirtR = 68.0;
+      padR = sp.portPadRadiusM;
+      skirtR = sp.portSkirtM;
     }
     else if (stype == "town")
     {
-      padR = 126.0;
-      skirtR = 58.0;
+      padR = sp.townPadRadiusM;
+      skirtR = sp.townSkirtM;
     }
     else if (stype == "village")
     {
-      padR = 104.0;
-      skirtR = 48.0;
+      padR = sp.villagePadRadiusM;
+      skirtR = sp.villageSkirtM;
     }
     else if (stype == "outpost")
     {
-      padR = 84.0;
-      skirtR = 42.0;
+      padR = sp.outpostPadRadiusM;
+      skirtR = sp.outpostSkirtM;
     }
     else if (stype == "tribe")
     {
-      padR = 72.0;
-      skirtR = 38.0;
+      padR = sp.tribePadRadiusM;
+      skirtR = sp.tribeSkirtM;
     }
 
     const auto& cs = surface.cells[rs.cellId];
     const double rawPlayY = cs.elevationMeters / vScaleSafe;
-    const double targetY = std::clamp(rawPlayY, 3.6, 520.0);
+    const double targetY = std::clamp(rawPlayY, sp.minPlayableHeightM, sp.maxPlayableHeightM);
 
     std::string bId = "temperate_forest";
     if (wg)

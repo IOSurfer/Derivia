@@ -8,7 +8,26 @@ namespace Derivia::WorldGen
 {
 namespace
 {
-constexpr double kMercatorMaxLatRad = 80.0 * std::numbers::pi / 180.0;
+/// SplitMix64 mixing constants (Steele et al. 2014).
+constexpr int kSplitMixShift = 33;
+constexpr std::uint64_t kSplitMixMul1 = 0xff51afd7ed558ccdULL;
+constexpr std::uint64_t kSplitMixMul2 = 0xc4ceb9fe1a85ec53ULL;
+
+/// Teschner et al. (2003) 2D integer spatial hash primes.
+constexpr std::uint64_t kHashPrimeX = 73856093ULL;
+constexpr std::uint64_t kHashPrimeZ = 19349663ULL;
+constexpr double kUint32ToUnitDivisor = 4294967296.0;
+
+/// Standard 64-bit FNV-1a offset basis and prime.
+constexpr std::uint64_t kFnv1aOffsetBasis64 = 0xcbf29ce484222325ULL;
+constexpr std::uint64_t kFnv1aPrime64 = 0x100000001b3ULL;
+
+/// Mercator latitude clamp (deg), pole fallback threshold, and gnomonic projection floor.
+constexpr double kMercatorMaxLatDeg = 80.0;
+constexpr double kMercatorMaxLatRad = kMercatorMaxLatDeg * std::numbers::pi / 180.0;
+constexpr double kPolarSwitchAbsZ = 0.9;
+constexpr double kMinGnomonicCos = 0.25;
+constexpr double kMinDirectionNorm = 1.0e-12;
 
 double MaxMercatorY()
 {
@@ -18,27 +37,27 @@ double MaxMercatorY()
 
 std::uint64_t HashU64(std::uint64_t x)
 {
-  x ^= x >> 33;
-  x *= 0xff51afd7ed558ccdULL;
-  x ^= x >> 33;
-  x *= 0xc4ceb9fe1a85ec53ULL;
-  x ^= x >> 33;
+  x ^= x >> kSplitMixShift;
+  x *= kSplitMixMul1;
+  x ^= x >> kSplitMixShift;
+  x *= kSplitMixMul2;
+  x ^= x >> kSplitMixShift;
   return x;
 }
 
 double Hash01(std::uint64_t seed, int a, int b)
 {
-  const std::uint64_t h = HashU64(seed ^ (static_cast<std::uint64_t>(a) * 73856093ULL) ^ (static_cast<std::uint64_t>(b) * 19349663ULL));
-  return static_cast<double>(h & 0xFFFFFFFFULL) / 4294967296.0;
+  const std::uint64_t h = HashU64(seed ^ (static_cast<std::uint64_t>(a) * kHashPrimeX) ^ (static_cast<std::uint64_t>(b) * kHashPrimeZ));
+  return static_cast<double>(h & 0xFFFFFFFFULL) / kUint32ToUnitDivisor;
 }
 
 std::uint64_t HashString64(std::string_view text)
 {
-  std::uint64_t h = 0xcbf29ce484222325ULL;
+  std::uint64_t h = kFnv1aOffsetBasis64;
   for (unsigned char c : text)
   {
     h ^= static_cast<std::uint64_t>(c);
-    h *= 0x100000001b3ULL;
+    h *= kFnv1aPrime64;
   }
   return h;
 }
@@ -49,7 +68,7 @@ TangentFrame BuildTangentFrame(const Math::SurfaceGrid& grid, int originCellId, 
   const int nCells = grid.Size();
   const int safeOrigin = (nCells > 0) ? std::clamp(originCellId, 0, nCells - 1) : 0;
   frame.originDir = (nCells > 0) ? grid.Center(safeOrigin).normalized() : Math::Vec(0.0, 0.0, 1.0);
-  const Math::Vec refUp = std::abs(frame.originDir.z()) < 0.9 ? Math::Vec(0.0, 0.0, 1.0) : Math::Vec(1.0, 0.0, 0.0);
+  const Math::Vec refUp = std::abs(frame.originDir.z()) < kPolarSwitchAbsZ ? Math::Vec(0.0, 0.0, 1.0) : Math::Vec(1.0, 0.0, 0.0);
   frame.eastAxis = refUp.cross(frame.originDir).normalized();
   frame.northAxis = frame.originDir.cross(frame.eastAxis).normalized();
   frame.playableRadiusM = std::max(1.0, planetRadiusMeters) / std::max(1.0, horizontalScale);
@@ -64,14 +83,14 @@ Math::Vec LocalToSphereDir(const TangentFrame& frame, double wx, double wz)
 
 void ProjectSphereToLocal(const TangentFrame& frame, const Math::Vec& dirUnit, double& outX, double& outZ)
 {
-  const double denom = std::max(0.25, dirUnit.dot(frame.originDir));
+  const double denom = std::max(kMinGnomonicCos, dirUnit.dot(frame.originDir));
   outX = (dirUnit.dot(frame.eastAxis) / denom) * frame.playableRadiusM;
   outZ = -(dirUnit.dot(frame.northAxis) / denom) * frame.playableRadiusM;
 }
 
 std::pair<double, double> SphereDirToMercatorUv(const Math::Vec& dir)
 {
-  if (dir.norm() < 1e-12)
+  if (dir.norm() < kMinDirectionNorm)
     return { 0.5, 0.5 };
   const Math::Vec nd = dir.normalized();
   const double maxMercY = MaxMercatorY();

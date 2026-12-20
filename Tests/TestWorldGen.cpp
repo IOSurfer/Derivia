@@ -3,6 +3,7 @@
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+#include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
 #include "DeriviaCore/WorldGen/WorldProjection.hpp"
 
 #include <catch2/catch_approx.hpp>
@@ -427,4 +428,28 @@ TEST_CASE("ChunkSampler builds deterministic seamless chunks and spawns")
     const double hWest = c1.heights[iz * 17 + 0];
     CHECK(hEast == Catch::Approx(hWest).margin(1e-9));
   }
+}
+
+TEST_CASE("WorldGenTuning loads Data/worldgen_tuning.json and propagates overrides")
+{
+  const WorldGenTuning canonical = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  CHECK(canonical.hydrology.maxStrahlerOrder == 6);
+  CHECK(canonical.hydrology.maxTerrainRivers == 2400);
+  CHECK(canonical.geochemistry.hydroCuThresholdPpm == Catch::Approx(105.0).margin(1e-6));
+  CHECK(canonical.terrainSynthesis.troposphericLapseRateCPerM == Catch::Approx(0.0065).margin(1e-7));
+  CHECK(canonical.chunkSpawns.maxFloraPerChunk == 240);
+  CHECK(canonical.chunkSpawns.maxOutcropsPerChunk == 6);
+  CHECK(canonical.chunkSpawns.selfThinningGridRes == 16);
+  CHECK_FALSE(canonical.chunkSpawns.clutteredPropSubstrings.empty());
+
+  const auto tmpPath = std::filesystem::temp_directory_path() / "derivia_tuning_override_test.json";
+  std::ofstream(tmpPath) << R"json({
+    "hydrology": { "max_terrain_rivers": 128 },
+    "chunk_spawns": { "max_outcrops_per_chunk": 3 }
+  })json";
+  const WorldGenTuning overridden = LoadWorldGenTuningFile(tmpPath.string());
+  CHECK(overridden.hydrology.maxTerrainRivers == 128);
+  CHECK(overridden.chunkSpawns.maxOutcropsPerChunk == 3);
+  CHECK(overridden.chunkSpawns.maxFloraPerChunk == 240);
+  std::filesystem::remove(tmpPath);
 }

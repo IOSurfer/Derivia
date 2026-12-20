@@ -119,7 +119,7 @@ struct PlanetDerivedData
 };
 
 /// Extract Barnes (2014) Priority-Flood hydrology, Strahler orders (1..6), and 2-ring incident index.
-HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface);
+HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const HydrologyTuning* tuning = nullptr);
 
 /// Build a deduplicated 1-ring incident cell index for non-maritime road links.
 std::vector<std::vector<int>> BuildRoadCellIndex(const Math::SurfaceGrid& grid, const std::vector<Geo::RoadLink>& roads);
