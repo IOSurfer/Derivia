@@ -141,6 +141,19 @@ struct ChunkSpawnInstance
   double weathering = 0.45;
 };
 
+/// Compact far-field woody canopy impostor instance for GPU-instanced LOD0/LOD1/LOD2 forests.
+struct ChunkImpostorInstance
+{
+  std::string speciesId;
+  float lx = 0.0f;      ///< Chunk-local X (m).
+  float y = 0.0f;       ///< World Y grounded with slope sink (m).
+  float lz = 0.0f;      ///< Chunk-local Z (m).
+  float heightM = 6.0f; ///< Rendered canopy height (m).
+  float radiusM = 3.0f; ///< Rendered canopy half-width (m).
+  float yaw = 0.0f;     ///< World heading around vertical axis (rad).
+  float tint = 0.5f;    ///< Per-instance variation seed in [0, 1].
+};
+
 /// Engine-agnostic chunk heightfield, per-vertex attributes, and deterministic spawn list.
 struct ChunkData
 {
@@ -190,6 +203,7 @@ struct ChunkData
   int midCell = 0;
   SampleDetail midDetail{};
   std::vector<ChunkSpawnInstance> spawns;
+  std::vector<ChunkImpostorInstance> impostors;
 };
 
 /// Interpolate legacy terrain rule parameters around dirUnit using inverse-cube weights.
@@ -219,7 +233,7 @@ double SampleWorldHeight(const WorldTerrainContext& ctx,
 /// Build a MacroSampleFn binding RuleGraphEngine evaluation to the authoritative planetary surface.
 MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const TangentFrame& frame, std::uint64_t regionSeed);
 
-/// Generate deterministic chunk heightfield, seamless border normals, attributes, and spawn instances.
+/// Generate deterministic chunk heightfield, seamless border normals, attributes, and spawn/impostor instances.
 ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          const TangentFrame& frame,
                          int cx,
@@ -228,5 +242,6 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          int resolution,
                          double reliefScale,
                          std::uint64_t regionSeed,
-                         bool includeSpawns);
+                         bool includeSpawns,
+                         bool includeImpostors = false);
 } // namespace Derivia::WorldGen

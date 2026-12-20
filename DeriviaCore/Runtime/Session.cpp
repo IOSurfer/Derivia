@@ -127,6 +127,11 @@ void Session::Tick(double duration, const Observer& afterCommit)
   if (sink && scenario.verbosity == Level::Debug)
     sink({ Level::Debug, "advanced", Read().timeMyr, events.size() });
 }
+void Session::RestoreSnapshot(Geo::State restored, std::vector<Geo::Event> events)
+{
+  evolution.RestoreState(std::move(restored));
+  history = std::move(events);
+}
 std::vector<std::uint64_t> Session::Trace(std::uint64_t id) const
 {
   if (!id || id >= Read().nextId)

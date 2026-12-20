@@ -57,6 +57,8 @@ public:
   explicit Session(Scenario scenario, LogSink sink = {}, SessionOptions options = {});
   void Tick();
   void Tick(double durationMyr, const Observer& afterCommit);
+  /// Restore a previously simulated geological state and optional event journal without re-running ticks.
+  void RestoreSnapshot(Geo::State restored, std::vector<Geo::Event> events = {});
   /// Return the event chain from newest deposit back to an initial layer.
   std::vector<std::uint64_t> Trace(std::uint64_t id) const;
   /// Element kilograms in a layer, including selective extraction.

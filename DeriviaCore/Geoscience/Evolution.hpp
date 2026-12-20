@@ -141,6 +141,8 @@ public:
   explicit Evolution(Parameters parameters, Catalog catalog = {});
   /// Rotate, gather independent requests, and commit only after mass validation.
   std::vector<Event> Advance(double dtMyr, std::span<const Operator> processes);
+  /// Replace live parcel state from a verified snapshot matching this grid's cell count.
+  void RestoreState(State restored);
   const State& Read() const { return state; }
   const Math::SurfaceGrid& Grid() const { return grid; }
   double Radius() const { return radius; }

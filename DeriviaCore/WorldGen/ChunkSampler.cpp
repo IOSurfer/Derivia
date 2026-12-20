@@ -873,7 +873,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          int resolution,
                          double reliefScale,
                          std::uint64_t regionSeed,
-                         bool includeSpawns)
+                         bool includeSpawns,
+                         bool includeImpostors)
 {
   const auto& grid = *ctx.grid;
   const auto& surface = *ctx.surface;
@@ -1750,6 +1751,202 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   }
 
   cd.midDetail = SampleWorldSurface(ctx, frame, x0 + chunkSize * 0.5, z0 + chunkSize * 0.5, reliefScale, regionSeed);
+
+  if (includeImpostors && ctx.worldgen)
+  {
+    const auto& wg = *ctx.worldgen;
+    const auto& midCsI = surface.cells[cd.midCell];
+    const bool viableClimate = (midCsI.precipitationMetersYr > 0.25 && midCsI.temperatureC > -8.0 && midCsI.elevationMeters > -50.0);
+    if (viableClimate)
+    {
+      auto isWoodyCanopy = [](const FloraDef& fl) -> bool
+      {
+        if (fl.heightM < 2.8)
+          return false;
+        static constexpr const char* kRejectTags[] = { "deadwood", "grass", "herb", "moss", "mushroom", "aquatic", "kelp", "coral" };
+        for (const char* rt : kRejectTags)
+          if (HasTag(fl.tags, rt))
+            return false;
+        return true;
+      };
+
+      const auto* midBiome = MatchWorldgenBiome(wg, midCsI);
+      const std::string midBiomeId = midBiome ? midBiome->id : "";
+      std::vector<std::string> suppressed;
+      for (const auto& ov : wg.biomeFloraOverrides)
+      {
+        if (ov.biomeId == midBiomeId)
+        {
+          suppressed = ov.suppressTags;
+          break;
+        }
+      }
+
+      std::vector<const FloraDef*> candidates;
+      for (const auto& rule : wg.floraRules)
+      {
+        if (rule.pred.hasMinPrecip && midCsI.precipitationMetersYr < rule.pred.minPrecipM)
+          continue;
+        if (rule.pred.hasMaxPrecip && midCsI.precipitationMetersYr > rule.pred.maxPrecipM)
+          continue;
+        if (rule.pred.hasMinTemp && midCsI.temperatureC + 14.0 < rule.pred.minTempC)
+          continue;
+        if (rule.pred.hasMaxTemp && midCsI.temperatureC - 18.0 > rule.pred.maxTempC)
+          continue;
+        for (const auto& fl : wg.flora)
+        {
+          if (!isWoodyCanopy(fl))
+            continue;
+          bool ok = true;
+          for (const auto& t : rule.targetTagsAll)
+            if (!HasTag(fl.tags, t))
+            {
+              ok = false;
+              break;
+            }
+          if (!ok)
+            continue;
+          if (!rule.targetTagsAny.empty())
+          {
+            bool anyOk = false;
+            for (const auto& t : rule.targetTagsAny)
+              if (HasTag(fl.tags, t))
+              {
+                anyOk = true;
+                break;
+              }
+            if (!anyOk)
+              continue;
+          }
+          for (const auto& t : rule.excludeTags)
+            if (HasTag(fl.tags, t))
+            {
+              ok = false;
+              break;
+            }
+          for (const auto& t : suppressed)
+            if (HasTag(fl.tags, t))
+            {
+              ok = false;
+              break;
+            }
+          if (ok && std::find(candidates.begin(), candidates.end(), &fl) == candidates.end())
+            candidates.push_back(&fl);
+        }
+      }
+
+      if (candidates.empty() && midCsI.precipitationMetersYr > 0.35 && midCsI.temperatureC > -4.0 && midCsI.elevationMeters > 2.0)
+      {
+        for (const auto& fl : wg.flora)
+        {
+          if (!isWoodyCanopy(fl) || fl.heightM < 3.0)
+            continue;
+          bool sup = false;
+          for (const auto& t : suppressed)
+            if (HasTag(fl.tags, t))
+            {
+              sup = true;
+              break;
+            }
+          if (!sup)
+            candidates.push_back(&fl);
+        }
+      }
+
+      if (!candidates.empty())
+      {
+        const int gridN = (chunkSize <= 140.0) ? 11 : ((chunkSize <= 280.0) ? 17 : 21);
+        const double cellSz = chunkSize / static_cast<double>(gridN);
+        const double precipCover = std::clamp((midCsI.precipitationMetersYr - 0.18) / 1.15, 0.18, 0.96);
+        const double tempCover = std::clamp((midCsI.temperatureC + 8.0) / 18.0, 0.25, 1.0);
+        const double biomeCover = precipCover * tempCover;
+        const bool isMacroLod = (chunkSize > 140.0);
+        const float sizeBoost = isMacroLod ? 1.12f : 1.0f;
+        const std::uint64_t impSeed = HashU64(regionSeed ^ 0x494D504F53544F52ULL ^ (static_cast<std::uint64_t>(cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cz) * 19349663ULL)
+                                              ^ static_cast<std::uint64_t>(gridN * 83492791ULL));
+
+        Math::FractalParameters standFbm{};
+        standFbm.octaves = 2;
+        standFbm.lacunarity = 2.0;
+        standFbm.gain = 0.5;
+
+        cd.impostors.reserve(std::min<size_t>(360, static_cast<size_t>(gridN * gridN)));
+        for (int gz = 0; gz < gridN && cd.impostors.size() < 360; ++gz)
+        {
+          for (int gx = 0; gx < gridN && cd.impostors.size() < 360; ++gx)
+          {
+            const std::uint64_t cellSeed = HashU64(impSeed ^ static_cast<std::uint64_t>(gz * 131 + gx * 977));
+            const double jx = 0.12 + 0.76 * Hash01(cellSeed, gx, gz + 11);
+            const double jz = 0.12 + 0.76 * Hash01(cellSeed, gx + 17, gz);
+            const double lx = (gx + jx) * cellSz;
+            const double lz = (gz + jz) * cellSz;
+            if (lx < 2.0 || lz < 2.0 || lx > chunkSize - 2.0 || lz > chunkSize - 2.0)
+              continue;
+
+            const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
+            const double fz = std::clamp(lz / chunkSize, 0.0, 0.99999) * res;
+            const int ix = static_cast<int>(fx);
+            const int iz = static_cast<int>(fz);
+            const double tx = fx - ix;
+            const double tz = fz - iz;
+            const int i00 = iz * stride + ix;
+            const int i10 = i00 + 1;
+            const int i01 = i00 + stride;
+            const int i11 = i01 + 1;
+
+            const double py = (cd.heights[i00] * (1.0 - tx) + cd.heights[i10] * tx) * (1.0 - tz) + (cd.heights[i01] * (1.0 - tx) + cd.heights[i11] * tx) * tz;
+            const float rivM =
+              static_cast<float>((cd.riverMasks[i00] * (1.0 - tx) + cd.riverMasks[i10] * tx) * (1.0 - tz) + (cd.riverMasks[i01] * (1.0 - tx) + cd.riverMasks[i11] * tx) * tz);
+            const float roadM =
+              static_cast<float>((cd.roadMasks[i00] * (1.0 - tx) + cd.roadMasks[i10] * tx) * (1.0 - tz) + (cd.roadMasks[i01] * (1.0 - tx) + cd.roadMasks[i11] * tx) * tz);
+            const float padM = cd.settlePadBlends[i00];
+            const double snowY = (cd.snowlineYs[i00] * (1.0 - tx) + cd.snowlineYs[i10] * tx) * (1.0 - tz) + (cd.snowlineYs[i01] * (1.0 - tx) + cd.snowlineYs[i11] * tx) * tz;
+
+            if (py <= kGlobalWaterY + 1.2 || rivM > 0.22f || roadM > 0.25f || padM > 0.15f || py > snowY + 2.5)
+              continue;
+
+            const double dhdx = (cd.heights[i10] - cd.heights[i00]) / std::max(0.5, step);
+            const double dhdz = (cd.heights[i01] - cd.heights[i00]) / std::max(0.5, step);
+            const double tanSlope = std::hypot(dhdx, dhdz);
+            const double slopeDeg = std::atan(tanSlope) * kRadToDeg;
+            if (slopeDeg > 37.0)
+              continue;
+
+            const double wx = x0 + lx;
+            const double wz = z0 + lz;
+            const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * 0.007, wz * 0.007, regionSeed ^ 0x51A9DULL, standFbm);
+            const double prob = std::clamp(biomeCover * (0.35 + 1.05 * standN), 0.0, 0.96);
+            if (Hash01(cellSeed, gx + 31, gz + 7) > prob)
+              continue;
+
+            // Use a coarse stand noise to pick coherent groves of the same species across ridges.
+            const double spNoise = std::clamp(0.5 + 0.5 * Math::Fbm2D(wx * 0.0045 + 19.3, wz * 0.0045 - 7.1, regionSeed ^ 0x77EEULL, standFbm), 0.0, 0.9999);
+            const size_t spIdx = std::min(candidates.size() - 1, static_cast<size_t>(spNoise * candidates.size()));
+            const FloraDef& fl = *candidates[spIdx];
+
+            const double matSpan = std::max(0.05, fl.maxMaturity - fl.minMaturity);
+            const double maturity = fl.minMaturity + Hash01(cellSeed, gx + 5, gz + 23) * matSpan;
+            const float hM = static_cast<float>(std::clamp(fl.heightM * maturity * sizeBoost, 2.6, 36.0));
+            const bool isConifer = HasTag(fl.tags, "conifer") || HasTag(fl.tags, "pine") || HasTag(fl.tags, "spruce") || HasTag(fl.tags, "fir");
+            const float rM = hM * (isConifer ? 0.34f : 0.44f);
+            const float sink = rM * static_cast<float>(std::clamp(tanSlope * 0.48, 0.08, 0.55));
+
+            ChunkImpostorInstance inst{};
+            inst.speciesId = fl.id;
+            inst.lx = static_cast<float>(lx);
+            inst.y = static_cast<float>(py) - sink;
+            inst.lz = static_cast<float>(lz);
+            inst.heightM = hM;
+            inst.radiusM = rM;
+            inst.yaw = static_cast<float>(Hash01(cellSeed, gx + 43, gz + 19) * kTwoPi);
+            inst.tint = static_cast<float>(Hash01(cellSeed, gx + 61, gz + 29));
+            cd.impostors.push_back(std::move(inst));
+          }
+        }
+      }
+    }
+  }
+
   return cd;
 }
 } // namespace Derivia::WorldGen

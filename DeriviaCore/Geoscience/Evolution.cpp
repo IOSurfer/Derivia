@@ -381,4 +381,11 @@ Evolution::Evolution(Parameters p, Catalog input)
   }
 }
 
+void Evolution::RestoreState(State restored)
+{
+  if (restored.parcels.size() != static_cast<size_t>(grid.Size()))
+    throw std::invalid_argument("RestoreState parcel count does not match grid size");
+  state = std::move(restored);
+}
+
 } // namespace Derivia::Geo

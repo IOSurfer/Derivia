@@ -47,6 +47,8 @@ add_library(DeriviaWorldGen STATIC
   ../WorldGen/WorldCatalog.cpp
   ../WorldGen/PlanetPostProcess.cpp
   ../WorldGen/ChunkSampler.cpp
+  ../WorldGen/PlanetSnapshotIO.cpp
+  ../WorldGen/ChunkDiskCache.cpp
 )
 target_link_libraries(DeriviaWorldGen PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 

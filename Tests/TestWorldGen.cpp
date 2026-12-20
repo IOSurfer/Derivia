@@ -1,6 +1,9 @@
+#include "DeriviaCore/Runtime/Session.hpp"
+#include "DeriviaCore/WorldGen/ChunkDiskCache.hpp"
 #include "DeriviaCore/WorldGen/ChunkSampler.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
+#include "DeriviaCore/WorldGen/PlanetSnapshotIO.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
 #include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
@@ -598,4 +601,174 @@ TEST_CASE("ComputeWorldGenContentHash is deterministic and reacts to tuning and 
 
   wg.landforms[0].terrainGraphJson = R"json({"nodes":[]})json";
   CHECK(ComputeWorldGenContentHash(wg) != h1);
+}
+
+TEST_CASE("PlanetSnapshotIO round-trips full L3 planet state and rejects corrupted files")
+{
+  auto readAll = [](const std::string& p)
+  {
+    std::ifstream f(p);
+    REQUIRE(f.good());
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+  const std::string cfg = Runtime::Configure(readAll("Data/example.json"), R"({"seed":777,"mesh_level":3,"steps":3,"step_myr":5.0})");
+  auto scenario = Runtime::Parse(cfg, readAll("Data/compositions.json"), readAll("Data/igrf14-2025.json"));
+  const double radiusM = scenario.parameters.radiusKm * 1000.0;
+  Runtime::Session sess(scenario);
+  for (int i = 0; i < 3; ++i)
+    sess.Tick();
+
+  Geo::ChunkIndex chunks(sess.Grid(), sess.Read(), radiusM);
+  auto surf = Geo::ComputeSurface(sess.Grid(), chunks, Geo::SurfaceParameters::GeologicalCoarse());
+  auto bio = Geo::RunBiosphereEra(sess.Grid(), surf, radiusM, {}, 4, 5.0, 777ULL);
+  auto civ = Geo::RunCivilizationEra(sess.Grid(), chunks, surf, bio, 6, 777ULL);
+
+  PlanetDerivedData derived{};
+  derived.hydro = BuildHydrologyNetwork(sess.Grid(), surf);
+  derived.cellRoads = BuildRoadCellIndex(sess.Grid(), civ.roads);
+  PopulatePlanetDerivedData(sess.Grid(), surf, &civ, true, 0, radiusM, 5.0, 777ULL, nullptr, derived);
+
+  PlanetSnapshotArchive src{};
+  src.subdivision = 3;
+  src.seed = 777ULL;
+  src.radiusMeters = radiusM;
+  src.generationMs = 42.5;
+  src.hasEras = true;
+  src.capitalCell = civ.settlements.empty() ? 0 : civ.settlements.front().cell;
+  src.capitalName = civ.settlements.empty() ? "Capital" : civ.settlements.front().name;
+  src.worldgenContentHash = "0123456789abcdef";
+  src.geoState = sess.Read();
+  src.surface = surf;
+  src.biosphere = bio;
+  src.civilization = civ;
+  src.derived = derived;
+
+  const std::filesystem::path snapPath = "Workspace/test_planet_snap.bin";
+  std::string err;
+  REQUIRE(SavePlanetSnapshotFile(snapPath, src, &err));
+  INFO(err);
+
+  PlanetSnapshotArchive dst{};
+  REQUIRE(LoadPlanetSnapshotFile(snapPath, dst, &err));
+  INFO(err);
+  CHECK(dst.subdivision == 3);
+  CHECK(dst.seed == 777ULL);
+  CHECK(dst.hasEras == true);
+  CHECK(dst.worldgenContentHash == "0123456789abcdef");
+  CHECK(dst.surface.cells.size() == src.surface.cells.size());
+  CHECK(dst.surface.cells[10].elevationMeters == Catch::Approx(src.surface.cells[10].elevationMeters));
+  CHECK(dst.surface.cells[10].temperatureC == Catch::Approx(src.surface.cells[10].temperatureC));
+  CHECK(dst.surface.cells[10].precipitationMetersYr == Catch::Approx(src.surface.cells[10].precipitationMetersYr));
+  CHECK(dst.biosphere.cells.size() == src.biosphere.cells.size());
+  CHECK(dst.civilization.settlements.size() == src.civilization.settlements.size());
+  CHECK(dst.civilization.roads.size() == src.civilization.roads.size());
+  CHECK(dst.derived.hydro.rivers.size() == src.derived.hydro.rivers.size());
+  CHECK(dst.derived.placedSettlements.size() == src.derived.placedSettlements.size());
+  CHECK(dst.derived.placedWonders.size() == src.derived.placedWonders.size());
+  CHECK(dst.derived.settlementIndex.PointCount() == static_cast<int>(dst.derived.placedSettlements.size()));
+  CHECK(dst.geoState.parcels.size() == src.geoState.parcels.size());
+  CHECK(dst.geoState.Inventory().isApprox(src.geoState.Inventory(), 1e-12));
+
+  // Verify Session::RestoreSnapshot accepts the deserialized state without running ticks.
+  const std::string cfg0 = Runtime::Configure(readAll("Data/example.json"), R"({"seed":777,"mesh_level":3,"steps":0,"step_myr":5.0})");
+  Runtime::Session restored(Runtime::Parse(cfg0, readAll("Data/compositions.json"), readAll("Data/igrf14-2025.json")));
+  restored.RestoreSnapshot(dst.geoState);
+  CHECK(restored.Read().timeMyr == Catch::Approx(src.geoState.timeMyr));
+  CHECK(restored.Read().Inventory().isApprox(src.geoState.Inventory(), 1e-12));
+
+  // Flip one byte and verify checksum rejection.
+  {
+    std::fstream corrupt(snapPath, std::ios::in | std::ios::out | std::ios::binary);
+    REQUIRE(corrupt.good());
+    corrupt.seekp(24, std::ios::beg);
+    char b = 0;
+    corrupt.read(&b, 1);
+    corrupt.seekp(24, std::ios::beg);
+    b ^= 0x55;
+    corrupt.write(&b, 1);
+  }
+  PlanetSnapshotArchive bad{};
+  CHECK(!LoadPlanetSnapshotFile(snapPath, bad, &err));
+  std::error_code ec;
+  std::filesystem::remove(snapPath, ec);
+}
+
+TEST_CASE("ChunkDiskCache stores blobs per region bucket, rejects stale content hash, and clears cleanly")
+{
+  const std::filesystem::path dir = "Workspace/test_chunk_disk_cache";
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+
+  ChunkDiskCache cache;
+  cache.Configure(dir, 16ULL * 1024 * 1024);
+  REQUIRE(cache.IsEnabled());
+
+  const std::vector<std::uint8_t> blob0 = { 1, 2, 3, 4, 5, 6, 7, 8 };
+  const std::vector<std::uint8_t> blob2 = { 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 42 };
+  REQUIRE(cache.Write(0, -1, 3, 1001ULL, 999ULL, blob0.data(), blob0.size()));
+  REQUIRE(cache.Write(2, 12, -9, 2002ULL, 999ULL, blob2.data(), blob2.size()));
+
+  std::vector<std::uint8_t> out;
+  CHECK(cache.TryRead(0, -1, 3, 1001ULL, 999ULL, out));
+  CHECK(out == blob0);
+  CHECK(cache.TryRead(2, 12, -9, 2002ULL, 999ULL, out));
+  CHECK(out == blob2);
+  // Stale content hash must miss.
+  CHECK(!cache.TryRead(0, -1, 3, 1001ULL, 1111ULL, out));
+
+  const auto st = cache.GetStats();
+  CHECK(st.hits == 2);
+  CHECK(st.misses == 1);
+  CHECK(st.writes == 2);
+  CHECK(st.bytesOnDisk > 0);
+
+  cache.Clear();
+  CHECK(!cache.TryRead(0, -1, 3, 1001ULL, 999ULL, out));
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("BuildChunkData emits grounded macro canopy impostors on forested land and none in ocean")
+{
+  Math::Icosphere grid(2);
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    auto& c = surf.cells[i];
+    c.elevationMeters = (i == 0) ? 450.0 : -2500.0;
+    c.temperatureC = 16.0;
+    c.precipitationMetersYr = 1.6;
+    c.waterDepthMeters = (i == 0) ? 0.0 : 2500.0;
+  }
+  WorldGenCatalogs wg{};
+  FloraDef pine{};
+  pine.id = "alpine_larch";
+  pine.name = "Alpine Larch";
+  pine.heightM = 12.0;
+  pine.minMaturity = 0.7;
+  pine.maxMaturity = 1.3;
+  pine.tags = { "conifer", "tree" };
+  wg.flora.push_back(pine);
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+
+  WorldTerrainContext ctx{};
+  ctx.grid = &grid;
+  ctx.surface = &surf;
+  ctx.worldgen = &wg;
+  ctx.horizontalScale = 50.0;
+  ctx.verticalScale = 5.0;
+
+  const TangentFrame landFrame = BuildTangentFrame(grid, 0, 6371200.0, 50.0);
+  const ChunkData landChunk = BuildChunkData(ctx, landFrame, 0, 0, 256.0, 16, 1.0, 4242ULL, false, true);
+  REQUIRE(!landChunk.impostors.empty());
+  for (const auto& imp : landChunk.impostors)
+  {
+    CHECK(imp.speciesId == "alpine_larch");
+    CHECK(imp.heightM > 2.0f);
+    CHECK(imp.radiusM > 0.5f);
+  }
+
+  const TangentFrame oceanFrame = BuildTangentFrame(grid, 5, 6371200.0, 50.0);
+  const ChunkData oceanChunk = BuildChunkData(ctx, oceanFrame, 0, 0, 256.0, 16, 1.0, 4242ULL, false, true);
+  CHECK(oceanChunk.impostors.empty());
 }
