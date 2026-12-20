@@ -71,5 +71,6 @@ if(DOXYGEN_FOUND)
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Math"
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Geoscience"
     "${DERIVIA_ROOT_DIR}/DeriviaCore/Runtime"
+    "${DERIVIA_ROOT_DIR}/DeriviaCore/WorldGen"
     ${doc_options})
 endif()

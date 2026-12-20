@@ -5,6 +5,7 @@
 | DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`) | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes, multi-era drivers (`Orbital`, `Biosphere`, `Civilization`, `Equilibrium`), regional generation (`Terrain`, `SubsurfaceMesh`, `Specimen`) | DeriviaMath |
 | DeriviaRuntime | JSON validation, unified `DataRegistry`, hybrid binary `ChunkStore` &amp; delta log (`Persistence`), sparse-set `WorldECS`, session lifetime | DeriviaGeo, nlohmann/json |
+| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, global topology fields &amp; 2-pass Potts/MRF Softmax landform competition (`LandformCompetition`) | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
@@ -177,6 +178,23 @@ to the main thread. Route the log callback through a queue. Keep scene
 nodes, engine types, file paths and render coordinates in the adapter.
 Use double precision in the kernel and convert to local space before
 rendering. No Godot binary or stable C ABI is shipped yet.
+
+### Engine-agnostic procedural worldgen boundary
+
+`DeriviaWorldGen` (`DeriviaCore/WorldGen/`) isolates procedural rule graphs,
+custom math expressions, macro subgraphs, spherical neighborhood/BFS distance
+fields, global topology indices (`tpi_1ring`, `tpi_3ring`, `relief_1ring`,
+`basin_enclosure`, `rain_shadow`, `river_order`), and multi-pass Potts/MRF
+landform competition from any rendering engine or network transport so CLI tools,
+dedicated servers, and game client adapters share identical deterministic
+generation logic.
+
+```mermaid
+flowchart LR
+  WG["DeriviaWorldGen (pure C++20)"] --> CLI["DeriviaSim / Offline Audits"]
+  WG --> SRV["Dedicated Server World Generator"]
+  WG --> GDE["Godot GDExtension Adapter (ArrayMesh & UI)"]
+```
 
 ## Numerical choices
 
