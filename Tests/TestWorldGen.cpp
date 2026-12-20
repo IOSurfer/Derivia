@@ -1020,3 +1020,155 @@ TEST_CASE("Orthogonal geomorphic operators (AeolianDune2D, KarstTower2D, Glacial
     CHECK(maxDiff < 1.0e-9);
   }
 }
+
+TEST_CASE("Multi-landform Voronoi transitions and cross-chunk boundaries are C1-smooth and seam-exact")
+{
+  auto readAll = [](const std::string& p)
+  {
+    std::ifstream f(p);
+    REQUIRE(f.good());
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+  const std::string cfg = Runtime::Configure(readAll("Data/example.json"), R"({"seed":4242,"mesh_level":3,"steps":2,"step_myr":5.0})");
+  auto scenario = Runtime::Parse(cfg, readAll("Data/compositions.json"), readAll("Data/igrf14-2025.json"));
+  const double radiusM = scenario.parameters.radiusKm * 1000.0;
+  Runtime::Session sess(scenario);
+  sess.Tick();
+
+  const auto& grid = sess.Grid();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    surf.cells[i].elevationMeters = 420.0;
+    surf.cells[i].waterDepthMeters = 0.0;
+    surf.cells[i].temperatureC = 16.0;
+    surf.cells[i].precipitationMetersYr = 0.95;
+  }
+
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+
+  // Landform A: low flat graph-driven plain (~84 m playable height).
+  LandformDef lfPlain{};
+  lfPlain.id = "test_plain";
+  lfPlain.reliefAmpM = 12.0;
+  lfPlain.flatness = 0.92;
+  lfPlain.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"e","type":"CustomExpr","params":{"expr":"a"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[{"from_node":"m","from_pin":"elev","to_node":"e","to_pin":"a"},{"from_node":"e","from_pin":"out","to_node":"o","to_pin":"height"}]
+  })json";
+
+  // Landform B: high graph-driven plateau (+65 m above macro -> ~149 m playable height).
+  LandformDef lfPlateau{};
+  lfPlateau.id = "test_plateau";
+  lfPlateau.reliefAmpM = 95.0;
+  lfPlateau.flatness = 0.40;
+  lfPlateau.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"e","type":"CustomExpr","params":{"expr":"a + 65.0"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[{"from_node":"m","from_pin":"elev","to_node":"e","to_pin":"a"},{"from_node":"e","from_pin":"out","to_node":"o","to_pin":"height"}]
+  })json";
+
+  // Landform C: ungraphed high-relief hill strategy (exercises graph <-> non-graph transition).
+  LandformDef lfHills{};
+  lfHills.id = "test_hills";
+  lfHills.ridgeWeight = 0.85;
+  lfHills.reliefAmpM = 120.0;
+
+  wg.landforms = { lfPlain, lfPlateau, lfHills };
+  LandformRuleSpec r0{};
+  r0.id = "r0";
+  r0.landformId = "test_plain";
+  LandformRuleSpec r1{};
+  r1.id = "r1";
+  r1.landformId = "test_plateau";
+  LandformRuleSpec r2{};
+  r2.id = "r2";
+  r2.landformId = "test_hills";
+  wg.competition.rules = { r0, r1, r2 };
+
+  PlanetDerivedData drv{};
+  PopulatePlanetDerivedData(grid, surf, nullptr, false, 0, radiusM, 5.0, 4242ULL, &wg, drv);
+
+  // Assign cell 0 -> test_plain, its first neighbor -> test_plateau, remaining neighbors -> test_hills.
+  const int cellA = 0;
+  REQUIRE(!grid.Neighbors(cellA).empty());
+  const int cellB = grid.Neighbors(cellA).front();
+  drv.cellLandformPrimary.assign(grid.Size(), 2);
+  drv.cellLandformSecondary.assign(grid.Size(), 2);
+  drv.cellLandformPrimaryWeight.assign(grid.Size(), 1.0);
+  drv.cellLandformPrimary[cellA] = 0;
+  drv.cellLandformPrimary[cellB] = 1;
+
+  WorldTerrainContext ctx{};
+  ctx.grid = &grid;
+  ctx.surface = &surf;
+  ctx.radiusMeters = radiusM;
+  ctx.horizontalScale = 50.0;
+  ctx.verticalScale = 5.0;
+  ctx.worldgen = &wg;
+  ctx.derived = &drv;
+  ctx.enableWonders = false;
+  ctx.enableSettlements = false;
+  ctx.enableRoads = false;
+  ctx.enableFloraProps = false;
+
+  const TangentFrame frame = BuildTangentFrame(grid, cellA, radiusM, 50.0);
+  double bx = 0.0, bz = 0.0;
+  ProjectSphereToLocal(frame, grid.Center(cellB).normalized(), bx, bz);
+  // Midpoint (0.5 * bx, 0.5 * bz) lies directly on the Voronoi bisector between cellA (84m plain) and cellB (149m plateau)!
+  const int midCx = static_cast<int>(std::floor((0.5 * bx) / 128.0));
+  const int midCz = static_cast<int>(std::floor((0.5 * bz) / 128.0));
+
+  double maxSeamH = 0.0;
+  double maxNormalErr = 0.0;
+  double maxStepDeltaH = 0.0;
+  for (int dz = -1; dz <= 1; ++dz)
+  {
+    ChunkData prevChunk{};
+    bool hasPrev = false;
+    for (int dx = -3; dx <= 3; ++dx)
+    {
+      const ChunkData cur = BuildChunkData(ctx, frame, midCx + dx, midCz + dz, 128.0, 16, 1.0, 4242ULL, false, false);
+      // Verify no sliced-cake vertical cliff inside any chunk (65 m jump spread smoothly over ~700 m -> < 3.5 m per 8 m step).
+      for (int iz = 0; iz <= 16; ++iz)
+      {
+        for (int ix = 0; ix < 16; ++ix)
+        {
+          const double dH = std::abs(cur.heights[iz * 17 + ix + 1] - cur.heights[iz * 17 + ix]);
+          maxStepDeltaH = std::max(maxStepDeltaH, dH);
+        }
+      }
+      if (hasPrev)
+      {
+        for (int iz = 0; iz <= 16; ++iz)
+        {
+          const int iL = iz * 17 + 16;
+          const int iR = iz * 17 + 0;
+          maxSeamH = std::max(maxSeamH, std::abs(prevChunk.heights[iL] - cur.heights[iR]));
+          maxNormalErr = std::max(maxNormalErr, static_cast<double>((prevChunk.smoothNormals[iL] - cur.smoothNormals[iR]).norm()));
+        }
+      }
+      prevChunk = cur;
+      hasPrev = true;
+    }
+  }
+  // Exact 0.000000 m height seam & exact 0.000000 normal match across multi-landform chunk borders!
+  CHECK(maxSeamH < 1.0e-9);
+  CHECK(maxNormalErr < 1.0e-5);
+  // 65 m plateau-to-plain step transitions smoothly (< 4.5 m per 8 m vertex step instead of a 65 m vertical cliff!).
+  CHECK(maxStepDeltaH < 4.5);
+
+  // SampleAuthoritativeSurface matches BuildChunkData right inside the multi-landform transition belt.
+  const ChunkData cMid = BuildChunkData(ctx, frame, midCx, midCz, 128.0, 16, 1.0, 4242ULL, false, false);
+  const SampleDetail authMid = SampleAuthoritativeSurface(ctx, frame, cMid.x0 + 64.0, cMid.z0 + 64.0, 1.0, 4242ULL);
+  CHECK(authMid.height == Catch::Approx(cMid.heights[8 * 17 + 8]).margin(0.15));
+}

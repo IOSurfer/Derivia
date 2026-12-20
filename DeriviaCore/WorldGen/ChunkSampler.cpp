@@ -181,6 +181,181 @@ double ComputeBlendedSnowlineM(const WorldTerrainContext& ctx, const Math::Vec& 
   return sumW > 0.0 ? (sumSnow / sumW) : ts.snowlineFallbackM;
 }
 
+namespace
+{
+struct SmoothCellWeight
+{
+  int cell = 0;
+  double weight = 0.0;
+};
+
+struct SmoothCellBlendSet
+{
+  int dominantCell = 0;
+  int count = 0;
+  std::array<SmoothCellWeight, 24> entries{};
+};
+
+/// Compute C1-smooth, compactly supported 2-ring spherical Soft-Voronoi weights with subtle organic 3D ecotone warp.
+SmoothCellBlendSet ComputeSmoothCellWeights(const Math::SurfaceGrid& grid, const Math::Vec& dirUnit, double playableRadiusM, std::uint64_t seed)
+{
+  SmoothCellBlendSet out{};
+  const int nCells = grid.Size();
+  if (nCells <= 0)
+    return out;
+
+  const double safeR = std::max(1000.0, playableRadiusM);
+  const double meanSpacingRad = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(nCells));
+  // Characteristic Soft-Voronoi decay scale (~165 m on playable world -> ~680 m smooth foothill/ecotone transition belt).
+  const double tauRad = std::clamp(165.0 / safeR, meanSpacingRad * 0.014, meanSpacingRad * 0.11);
+
+  // Continuous 3D spherical FBM domain warp (~90 m) so landform/biome borders follow organic terrain contours instead of straight polygons.
+  Math::FractalParameters warpFp{};
+  warpFp.octaves = 2;
+  warpFp.frequency = 1.0;
+  warpFp.lacunarity = 2.05;
+  warpFp.gain = 0.5;
+  const double warpAmp = tauRad * 0.55;
+  const Math::Vec p3 = dirUnit * 34.0;
+  const Math::Vec warpVec(Math::Fbm3D(p3 + Math::Vec(11.3, -7.1, 5.9), seed ^ 0x51A7ULL, warpFp),
+                          Math::Fbm3D(p3 + Math::Vec(-19.7, 13.4, -8.3), seed ^ 0x73B9ULL, warpFp),
+                          Math::Fbm3D(p3 + Math::Vec(6.1, 23.8, -15.2), seed ^ 0x95C3ULL, warpFp));
+  const Math::Vec uWarp = (dirUnit + warpVec * warpAmp).normalized();
+
+  const int home = std::clamp(grid.Locate(uWarp), 0, nCells - 1);
+  out.dominantCell = home;
+
+  std::array<int, 32> cands{};
+  int nCands = 0;
+  auto pushCand = [&](int c)
+  {
+    if (c < 0 || c >= nCells || nCands >= static_cast<int>(cands.size()))
+      return;
+    for (int i = 0; i < nCands; ++i)
+      if (cands[i] == c)
+        return;
+    cands[nCands++] = c;
+  };
+  pushCand(home);
+  for (int nb1 : grid.Neighbors(home))
+    pushCand(nb1);
+  const int oneRingEnd = nCands;
+  for (int i = 1; i < oneRingEnd; ++i)
+    for (int nb2 : grid.Neighbors(cands[i]))
+      pushCand(nb2);
+
+  std::array<double, 32> arcs{};
+  double minArc = 1.0e9;
+  for (int i = 0; i < nCands; ++i)
+  {
+    const double d = std::acos(std::clamp(uWarp.dot(grid.Center(cands[i]).normalized()), -1.0, 1.0));
+    arcs[i] = d;
+    if (d < minArc)
+      minArc = d;
+  }
+
+  std::array<double, 32> rawExp{};
+  double expSum = 0.0;
+  for (int i = 0; i < nCands; ++i)
+  {
+    const double rel = (arcs[i] - minArc) / std::max(1.0e-7, tauRad);
+    const double e = (rel < 14.0) ? std::exp(-rel) : 0.0;
+    rawExp[i] = e;
+    expSum += e;
+  }
+  if (expSum <= 1.0e-12)
+  {
+    out.count = 1;
+    out.entries[0] = { home, 1.0 };
+    return out;
+  }
+
+  // Smooth C1 cubic truncation on [0.015, 0.985]: exact 0 outside transition belt, exact 1 in cell interiors, C1 everywhere.
+  constexpr double kCut = 0.015;
+  constexpr double kSpan = 1.0 - 2.0 * kCut;
+  double smoothSum = 0.0;
+  int bestCell = home;
+  double bestW = -1.0;
+  for (int i = 0; i < nCands; ++i)
+  {
+    const double p = rawExp[i] / expSum;
+    if (p <= kCut)
+      continue;
+    const double t = std::clamp((p - kCut) / kSpan, 0.0, 1.0);
+    const double g = t * t * (3.0 - 2.0 * t);
+    if (g <= 1.0e-6 || out.count >= static_cast<int>(out.entries.size()))
+      continue;
+    out.entries[out.count++] = { cands[i], g };
+    smoothSum += g;
+    if (g > bestW)
+    {
+      bestW = g;
+      bestCell = cands[i];
+    }
+  }
+  if (out.count == 0 || smoothSum <= 1.0e-12)
+  {
+    out.count = 1;
+    out.entries[0] = { home, 1.0 };
+    out.dominantCell = home;
+    return out;
+  }
+  for (int i = 0; i < out.count; ++i)
+    out.entries[i].weight /= smoothSum;
+  out.dominantCell = bestCell;
+  return out;
+}
+
+int ResolveCellPrimaryLandformRule(const Math::SurfaceGrid& grid,
+                                   const Geo::PlanetarySurface& surface,
+                                   const WorldGenCatalogs& wg,
+                                   const PlanetDerivedData* drv,
+                                   const Geo::CellSurface& cs,
+                                   const std::string& srcLith,
+                                   double cellWeathering01,
+                                   double coastalDist01,
+                                   int cell,
+                                   const Math::Vec& dirUnit,
+                                   std::uint64_t regionSeed)
+{
+  const int nRules = static_cast<int>(wg.competition.rules.size());
+  if (nRules <= 0)
+    return -1;
+  int pIdx = -1;
+  if (drv && cell >= 0 && cell < static_cast<int>(drv->cellLandformPrimary.size()))
+  {
+    pIdx = drv->cellLandformPrimary[cell];
+    if (pIdx < 0)
+    {
+      // Nearshore ocean cell: inherit closest 1-ring coastal land neighbor's landform so shoreline/stacks stay continuous.
+      double bestDot = -2.0;
+      int bestLandNb = -1;
+      for (int nb : grid.Neighbors(cell))
+      {
+        if (nb >= 0 && nb < static_cast<int>(drv->cellLandformPrimary.size()) && drv->cellLandformPrimary[nb] >= 0)
+        {
+          const double dDot = dirUnit.dot(grid.Center(nb).normalized());
+          if (dDot > bestDot)
+          {
+            bestDot = dDot;
+            bestLandNb = nb;
+          }
+        }
+      }
+      if (bestLandNb >= 0)
+        pIdx = drv->cellLandformPrimary[bestLandNb];
+    }
+  }
+  if (pIdx < 0 || pIdx >= nRules)
+  {
+    const auto comp = ComputeSingleCellCompetition(
+      wg.competition, cs.temperatureC, cs.precipitationMetersYr, cs.elevationMeters, srcLith, cellWeathering01, coastalDist01, dirUnit, regionSeed, false);
+    pIdx = comp.primaryRuleIdx;
+  }
+  return (pIdx >= 0 && pIdx < nRules) ? pIdx : -1;
+}
+} // namespace
+
 SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed)
 {
   const auto& grid = *ctx.grid;
@@ -199,30 +374,53 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
   SampleDetail out{};
   const Math::Vec dirUnit = LocalToSphereDir(frame, wx, wz);
-  int cell = 0;
-  const BlendedStrategy baseSt = EvaluateBlendedStrategy(grid, surface, ctx.bioCells, rules, dirUnit, &cell);
+  int rawCell = 0;
+  const BlendedStrategy baseSt = EvaluateBlendedStrategy(grid, surface, ctx.bioCells, rules, dirUnit, &rawCell);
+  const SmoothCellBlendSet cellBlend = ComputeSmoothCellWeights(grid, dirUnit, frame.playableRadiusM, regionSeed);
+  const int cell = (cellBlend.count > 0) ? cellBlend.dominantCell : rawCell;
   out.cell = cell;
   out.strategy = baseSt;
 
-  const auto& cs = surface.cells[cell];
-  std::string srcLith = (drv && cell < static_cast<int>(drv->cellSourceLith.size())) ? drv->cellSourceLith[cell] : CellLithologyGuess(cs, &geoT);
-  double cellW = (drv && cell < static_cast<int>(drv->cellWeathering.size()))
-                   ? drv->cellWeathering[cell]
-                   : std::clamp(geoT.weatheringBase + std::clamp(cs.precipitationMetersYr / geoT.weatheringPrecipNormM, 0.0, 1.0) * geoT.weatheringPrecipWeight
-                                  + std::clamp((cs.temperatureC + geoT.weatheringTempOffsetC) / geoT.weatheringTempNormC, 0.0, 1.0) * geoT.weatheringTempWeight
-                                  + std::clamp(cs.crustalAgeMyr / geoT.weatheringAgeNormMyr, 0.0, 1.0) * geoT.weatheringAgeWeight,
-                                0.0,
-                                1.0);
-  out.weathering01 = static_cast<float>(cellW);
-
-  if (drv && cell < static_cast<int>(drv->cellFePpm.size()))
+  auto computeCellWeathering = [&](int cid, const Geo::CellSurface& cSurf) -> double
   {
-    out.feFactor = static_cast<float>(std::clamp((drv->cellFePpm[cell] - geoT.feBasePpm) / geoT.feSpanPpm, 0.0, 1.0));
-    out.cuFactor = static_cast<float>(std::clamp((drv->cellCuPpm[cell] - geoT.cuBasePpm) / geoT.cuSpanPpm, 0.0, 1.0));
-    out.sFactor = static_cast<float>(std::clamp((drv->cellSPpm[cell] - geoT.sBasePpm) / geoT.sSpanPpm, 0.0, 1.0));
-    out.mnFactor = static_cast<float>(std::clamp((drv->cellMnPpm[cell] - geoT.mnBasePpm) / geoT.mnSpanPpm, 0.0, 1.0));
-    out.auFactor = static_cast<float>(std::clamp(drv->cellAuPpm[cell] / geoT.auNormPpm, 0.0, 1.0));
+    if (drv && cid >= 0 && cid < static_cast<int>(drv->cellWeathering.size()))
+      return drv->cellWeathering[cid];
+    return std::clamp(geoT.weatheringBase + std::clamp(cSurf.precipitationMetersYr / geoT.weatheringPrecipNormM, 0.0, 1.0) * geoT.weatheringPrecipWeight
+                        + std::clamp((cSurf.temperatureC + geoT.weatheringTempOffsetC) / geoT.weatheringTempNormC, 0.0, 1.0) * geoT.weatheringTempWeight
+                        + std::clamp(cSurf.crustalAgeMyr / geoT.weatheringAgeNormMyr, 0.0, 1.0) * geoT.weatheringAgeWeight,
+                      0.0,
+                      1.0);
+  };
+
+  double blendWeath = 0.0, blendFe = 0.0, blendCu = 0.0, blendS = 0.0, blendMn = 0.0, blendAu = 0.0;
+  double blendCoastal = 0.0, blendAge = 0.0, blendWindX = 0.0, blendWindZ = 0.0, blendWindSpd = 0.0;
+  for (int bi = 0; bi < cellBlend.count; ++bi)
+  {
+    const int cid = cellBlend.entries[bi].cell;
+    const double wc = cellBlend.entries[bi].weight;
+    const auto& cSurf = surface.cells[cid];
+    blendWeath += wc * computeCellWeathering(cid, cSurf);
+    if (drv && cid < static_cast<int>(drv->cellFePpm.size()))
+    {
+      blendFe += wc * std::clamp((drv->cellFePpm[cid] - geoT.feBasePpm) / geoT.feSpanPpm, 0.0, 1.0);
+      blendCu += wc * std::clamp((drv->cellCuPpm[cid] - geoT.cuBasePpm) / geoT.cuSpanPpm, 0.0, 1.0);
+      blendS += wc * std::clamp((drv->cellSPpm[cid] - geoT.sBasePpm) / geoT.sSpanPpm, 0.0, 1.0);
+      blendMn += wc * std::clamp((drv->cellMnPpm[cid] - geoT.mnBasePpm) / geoT.mnSpanPpm, 0.0, 1.0);
+      blendAu += wc * std::clamp(drv->cellAuPpm[cid] / geoT.auNormPpm, 0.0, 1.0);
+    }
+    const double cDist = (drv && cid < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[cid] : 0.50;
+    blendCoastal += wc * cDist;
+    blendAge += wc * std::clamp(cSurf.crustalAgeMyr / geoT.weatheringAgeNormMyr, 0.0, 1.0);
+    blendWindX += wc * cSurf.surfaceWindMS.dot(frame.eastAxis);
+    blendWindZ += wc * (-cSurf.surfaceWindMS.dot(frame.northAxis));
+    blendWindSpd += wc * cSurf.surfaceWindMS.norm();
   }
+  out.weathering01 = static_cast<float>(blendWeath);
+  out.feFactor = static_cast<float>(blendFe);
+  out.cuFactor = static_cast<float>(blendCu);
+  out.sFactor = static_cast<float>(blendS);
+  out.mnFactor = static_cast<float>(blendMn);
+  out.auFactor = static_cast<float>(blendAu);
   if (drv && cell < static_cast<int>(drv->cellAltId.size()))
   {
     out.altId = drv->cellAltId[cell];
@@ -230,111 +428,203 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
     out.veinId = drv->cellVeinId[cell];
     out.veinStrength = drv->cellVeinStrength[cell];
   }
-
-  const double coastalDist01 = (drv && cell < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[cell] : 0.50;
-  out.coastalDistNorm = static_cast<float>(coastalDist01);
-  out.crustAgeNorm = static_cast<float>(std::clamp(cs.crustalAgeMyr / geoT.weatheringAgeNormMyr, 0.0, 1.0));
+  out.coastalDistNorm = static_cast<float>(blendCoastal);
+  out.crustAgeNorm = static_cast<float>(blendAge);
+  out.windSpeedMS = static_cast<float>(blendWindSpd);
   {
-    const double wxProj = cs.surfaceWindMS.dot(frame.eastAxis);
-    const double wzProj = -cs.surfaceWindMS.dot(frame.northAxis);
-    const double wLen = std::hypot(wxProj, wzProj);
-    out.windSpeedMS = static_cast<float>(cs.surfaceWindMS.norm());
+    const double wLen = std::hypot(blendWindX, blendWindZ);
     if (wLen > 1e-4)
     {
-      out.windX = static_cast<float>(wxProj / wLen);
-      out.windZ = static_cast<float>(wzProj / wLen);
+      out.windX = static_cast<float>(blendWindX / wLen);
+      out.windZ = static_cast<float>(blendWindZ / wLen);
     }
   }
 
-  // Layer 2/3 decoupled overrides when 4-layer worldgen catalogs are loaded.
+  double blendGrain = 0.50, blendFoldSusc = 0.45, blendFaultSusc = 0.55, blendDiffus = 0.45;
+
+  // Layer 2/3 decoupled overrides smoothly interpolated across 2-ring Soft-Voronoi cells (zero cross-cell cliffs!).
   if (ctx.worldgen)
   {
-    if (const auto* ld = FindLithologyForCell(*ctx.worldgen, srcLith, cell))
+    const auto& wg = *ctx.worldgen;
+    const auto& lRules = wg.competition.rules;
+    double sSurfR = 0.0, sSurfG = 0.0, sSurfB = 0.0;
+    double sShoreR = 0.0, sShoreG = 0.0, sShoreB = 0.0;
+    double sSnowR = 0.0, sSnowG = 0.0, sSnowB = 0.0;
+    double sRockR = 0.0, sRockG = 0.0, sRockB = 0.0;
+    double sCliffR = 0.0, sCliffG = 0.0, sCliffB = 0.0;
+    double sWeath = 0.0;
+    double sRidgeW = 0.0, sRidgeP = 0.0, sTerrS = 0.0, sTerrStep = 0.0, sMesaP = 0.0;
+    double sCanyonD = 0.0, sKarstW = 0.0, sGlacC = 0.0, sFlat = 0.0, sReliefA = 0.0;
+    double sGrain = 0.0, sFold = 0.0, sFault = 0.0, sDiff = 0.0;
+
+    struct RawLfAcc
     {
-      out.lithologyId = ld->id;
-      out.shaderPattern = ld->shaderPattern;
-      out.strategy.rockR = ld->baseR;
-      out.strategy.rockG = ld->baseG;
-      out.strategy.rockB = ld->baseB;
-      out.strategy.cliffR = ld->cliffR;
-      out.strategy.cliffG = ld->cliffG;
-      out.strategy.cliffB = ld->cliffB;
-      out.weathering01 = static_cast<float>(std::clamp(cellW * (0.4 + 0.8 * ld->weatheringSens), 0.0, 1.0));
-    }
-    if (const auto* bm = MatchWorldgenBiome(*ctx.worldgen, cs))
+      std::string id;
+      double w = 0.0;
+    };
+    std::array<RawLfAcc, 16> lfAcc{};
+    int nLfAcc = 0;
+
+    for (int bi = 0; bi < cellBlend.count; ++bi)
     {
-      out.biomeId = bm->id;
-      out.strategy.surfaceR = bm->surfaceR;
-      out.strategy.surfaceG = bm->surfaceG;
-      out.strategy.surfaceB = bm->surfaceB;
-      out.strategy.shoreR = bm->shoreR;
-      out.strategy.shoreG = bm->shoreG;
-      out.strategy.shoreB = bm->shoreB;
-      out.strategy.snowR = bm->snowR;
-      out.strategy.snowG = bm->snowG;
-      out.strategy.snowB = bm->snowB;
-    }
-    int pIdx1 = -1;
-    int pIdx2 = -1;
-    double pBlendW = 1.0;
-    if (drv && cell >= 0 && cell < static_cast<int>(drv->cellLandformPrimary.size()))
-    {
-      pIdx1 = drv->cellLandformPrimary[cell];
-      pIdx2 = (cell < static_cast<int>(drv->cellLandformSecondary.size())) ? drv->cellLandformSecondary[cell] : pIdx1;
-      pBlendW = (cell < static_cast<int>(drv->cellLandformPrimaryWeight.size())) ? drv->cellLandformPrimaryWeight[cell] : 1.0;
-      if (pIdx1 < 0)
+      const int cid = cellBlend.entries[bi].cell;
+      const double wc = cellBlend.entries[bi].weight;
+      const auto& cSurf = surface.cells[cid];
+      const std::string cSrcLith = (drv && cid < static_cast<int>(drv->cellSourceLith.size())) ? drv->cellSourceLith[cid] : CellLithologyGuess(cSurf, &geoT);
+      const double cWeathRaw = computeCellWeathering(cid, cSurf);
+      const double cCoast = (drv && cid < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[cid] : 0.50;
+
+      float rockR = baseSt.rockR, rockG = baseSt.rockG, rockB = baseSt.rockB;
+      float cliffR = baseSt.cliffR, cliffG = baseSt.cliffG, cliffB = baseSt.cliffB;
+      double locWeath = cWeathRaw;
+      double gScale = 0.50, foldS = 0.45, faultS = 0.55, diffS = 0.45;
+      if (const auto* ld = FindLithologyForCell(wg, cSrcLith, cid))
       {
-        // Nearshore ocean cell: inherit closest 1-ring coastal land neighbor's landform so shoreline/stacks are continuous across Voronoi edges.
-        double bestDot = -2.0;
-        int bestLandNb = -1;
-        for (int nb : grid.Neighbors(cell))
+        if (cid == cell)
         {
-          if (nb >= 0 && nb < static_cast<int>(drv->cellLandformPrimary.size()) && drv->cellLandformPrimary[nb] >= 0)
+          out.lithologyId = ld->id;
+          out.shaderPattern = ld->shaderPattern;
+        }
+        rockR = ld->baseR;
+        rockG = ld->baseG;
+        rockB = ld->baseB;
+        cliffR = ld->cliffR;
+        cliffG = ld->cliffG;
+        cliffB = ld->cliffB;
+        locWeath = std::clamp(cWeathRaw * (0.4 + 0.8 * ld->weatheringSens), 0.0, 1.0);
+        gScale = ld->grainScale;
+        foldS = ld->foldSusceptibility;
+        faultS = ld->faultSusceptibility;
+        diffS = ld->porosityDiffusivity;
+      }
+
+      float surfR = baseSt.surfaceR, surfG = baseSt.surfaceG, surfB = baseSt.surfaceB;
+      float shoreR = baseSt.shoreR, shoreG = baseSt.shoreG, shoreB = baseSt.shoreB;
+      float snowR = baseSt.snowR, snowG = baseSt.snowG, snowB = baseSt.snowB;
+      if (const auto* bm = MatchWorldgenBiome(wg, cSurf))
+      {
+        if (cid == cell)
+          out.biomeId = bm->id;
+        surfR = bm->surfaceR;
+        surfG = bm->surfaceG;
+        surfB = bm->surfaceB;
+        shoreR = bm->shoreR;
+        shoreG = bm->shoreG;
+        shoreB = bm->shoreB;
+        snowR = bm->snowR;
+        snowG = bm->snowG;
+        snowB = bm->snowB;
+      }
+
+      sSurfR += wc * surfR;
+      sSurfG += wc * surfG;
+      sSurfB += wc * surfB;
+      sShoreR += wc * shoreR;
+      sShoreG += wc * shoreG;
+      sShoreB += wc * shoreB;
+      sSnowR += wc * snowR;
+      sSnowG += wc * snowG;
+      sSnowB += wc * snowB;
+      sRockR += wc * rockR;
+      sRockG += wc * rockG;
+      sRockB += wc * rockB;
+      sCliffR += wc * cliffR;
+      sCliffG += wc * cliffG;
+      sCliffB += wc * cliffB;
+      sWeath += wc * locWeath;
+      sGrain += wc * gScale;
+      sFold += wc * foldS;
+      sFault += wc * faultS;
+      sDiff += wc * diffS;
+
+      const int pIdx = ResolveCellPrimaryLandformRule(grid, surface, wg, drv, cSurf, cSrcLith, locWeath, cCoast, cid, dirUnit, regionSeed);
+      const LandformDef* lf = (pIdx >= 0 && pIdx < static_cast<int>(lRules.size())) ? FindLandformById(wg, lRules[pIdx].landformId) : nullptr;
+      if (lf)
+      {
+        sRidgeW += wc * lf->ridgeWeight;
+        sRidgeP += wc * lf->ridgePower;
+        sTerrS += wc * lf->terraceStrength;
+        sTerrStep += wc * lf->terraceStepM;
+        sMesaP += wc * lf->mesaPower;
+        sCanyonD += wc * lf->canyonDepthM;
+        sKarstW += wc * lf->karstWeight;
+        sGlacC += wc * lf->glacierCarve;
+        sFlat += wc * lf->flatness;
+        sReliefA += wc * lf->reliefAmpM;
+
+        bool merged = false;
+        for (int m = 0; m < nLfAcc; ++m)
+        {
+          if (lfAcc[m].id == lf->id)
           {
-            const double dDot = dirUnit.dot(grid.Center(nb).normalized());
-            if (dDot > bestDot)
-            {
-              bestDot = dDot;
-              bestLandNb = nb;
-            }
+            lfAcc[m].w += wc;
+            merged = true;
+            break;
           }
         }
-        if (bestLandNb >= 0)
-        {
-          pIdx1 = drv->cellLandformPrimary[bestLandNb];
-          pIdx2 = (bestLandNb < static_cast<int>(drv->cellLandformSecondary.size())) ? drv->cellLandformSecondary[bestLandNb] : pIdx1;
-          pBlendW = (bestLandNb < static_cast<int>(drv->cellLandformPrimaryWeight.size())) ? drv->cellLandformPrimaryWeight[bestLandNb] : 1.0;
-        }
+        if (!merged && nLfAcc < static_cast<int>(lfAcc.size()))
+          lfAcc[nLfAcc++] = { lf->id, wc };
+      }
+      else
+      {
+        sRidgeW += wc * baseSt.ridgeWeight;
+        sRidgeP += wc * baseSt.ridgePower;
+        sTerrS += wc * baseSt.terraceStrength;
+        sTerrStep += wc * baseSt.terraceStepM;
+        sMesaP += wc * baseSt.mesaPower;
+        sCanyonD += wc * baseSt.canyonDepthM;
+        sKarstW += wc * baseSt.karstWeight;
+        sGlacC += wc * baseSt.glacierCarve;
+        sFlat += wc * baseSt.valleyFlatness;
+        sReliefA += wc * baseSt.reliefAmpM;
       }
     }
-    const auto& lRules = ctx.worldgen->competition.rules;
-    if (pIdx1 < 0 || pIdx1 >= static_cast<int>(lRules.size()))
+
+    out.strategy.surfaceR = static_cast<float>(sSurfR);
+    out.strategy.surfaceG = static_cast<float>(sSurfG);
+    out.strategy.surfaceB = static_cast<float>(sSurfB);
+    out.strategy.shoreR = static_cast<float>(sShoreR);
+    out.strategy.shoreG = static_cast<float>(sShoreG);
+    out.strategy.shoreB = static_cast<float>(sShoreB);
+    out.strategy.snowR = static_cast<float>(sSnowR);
+    out.strategy.snowG = static_cast<float>(sSnowG);
+    out.strategy.snowB = static_cast<float>(sSnowB);
+    out.strategy.rockR = static_cast<float>(sRockR);
+    out.strategy.rockG = static_cast<float>(sRockG);
+    out.strategy.rockB = static_cast<float>(sRockB);
+    out.strategy.cliffR = static_cast<float>(sCliffR);
+    out.strategy.cliffG = static_cast<float>(sCliffG);
+    out.strategy.cliffB = static_cast<float>(sCliffB);
+    out.weathering01 = static_cast<float>(std::clamp(sWeath, 0.0, 1.0));
+    out.strategy.ridgeWeight = sRidgeW;
+    out.strategy.ridgePower = sRidgeP;
+    out.strategy.terraceStrength = sTerrS;
+    out.strategy.terraceStepM = sTerrStep;
+    out.strategy.mesaPower = sMesaP;
+    out.strategy.canyonDepthM = sCanyonD;
+    out.strategy.karstWeight = sKarstW;
+    out.strategy.glacierCarve = sGlacC;
+    out.strategy.valleyFlatness = sFlat;
+    out.strategy.reliefAmpM = sReliefA;
+    blendGrain = sGrain;
+    blendFoldSusc = sFold;
+    blendFaultSusc = sFault;
+    blendDiffus = sDiff;
+
+    std::sort(lfAcc.begin(), lfAcc.begin() + nLfAcc, [](const RawLfAcc& a, const RawLfAcc& b) { return a.w > b.w; });
+    out.landformBlendCount = std::min(nLfAcc, static_cast<int>(out.landformBlends.size()));
+    double lfKeepSum = 0.0;
+    for (int m = 0; m < out.landformBlendCount; ++m)
     {
-      const auto comp = ComputeSingleCellCompetition(
-        ctx.worldgen->competition, cs.temperatureC, cs.precipitationMetersYr, cs.elevationMeters, srcLith, out.weathering01, coastalDist01, dirUnit, regionSeed, false);
-      pIdx1 = comp.primaryRuleIdx;
-      pIdx2 = comp.secondaryRuleIdx;
-      pBlendW = comp.primaryBlendWeight;
+      out.landformBlends[m] = { lfAcc[m].id, lfAcc[m].w };
+      lfKeepSum += lfAcc[m].w;
     }
-    const auto* lf1 = (pIdx1 >= 0 && pIdx1 < static_cast<int>(lRules.size())) ? FindLandformById(*ctx.worldgen, lRules[pIdx1].landformId) : nullptr;
-    const auto* lf2 = (pIdx2 >= 0 && pIdx2 < static_cast<int>(lRules.size())) ? FindLandformById(*ctx.worldgen, lRules[pIdx2].landformId) : lf1;
-    if (lf1)
+    if (lfKeepSum > 1.0e-9)
     {
-      const double w1 = lf2 ? pBlendW : 1.0;
-      const double w2 = 1.0 - w1;
-      const auto& b = lf2 ? *lf2 : *lf1;
-      out.landformId = lf1->id;
-      out.landformPrimaryWeight = w1;
-      out.strategy.ridgeWeight = lf1->ridgeWeight * w1 + b.ridgeWeight * w2;
-      out.strategy.ridgePower = lf1->ridgePower * w1 + b.ridgePower * w2;
-      out.strategy.terraceStrength = lf1->terraceStrength * w1 + b.terraceStrength * w2;
-      out.strategy.terraceStepM = lf1->terraceStepM * w1 + b.terraceStepM * w2;
-      out.strategy.mesaPower = lf1->mesaPower * w1 + b.mesaPower * w2;
-      out.strategy.canyonDepthM = lf1->canyonDepthM * w1 + b.canyonDepthM * w2;
-      out.strategy.karstWeight = lf1->karstWeight * w1 + b.karstWeight * w2;
-      out.strategy.glacierCarve = lf1->glacierCarve * w1 + b.glacierCarve * w2;
-      out.strategy.valleyFlatness = lf1->flatness * w1 + b.flatness * w2;
-      out.strategy.reliefAmpM = lf1->reliefAmpM * w1 + b.reliefAmpM * w2;
+      for (int m = 0; m < out.landformBlendCount; ++m)
+        out.landformBlends[m].weight /= lfKeepSum;
+      out.landformId = out.landformBlends[0].landformId;
+      out.landformPrimaryWeight = out.landformBlends[0].weight;
     }
   }
   const BlendedStrategy& st = out.strategy;
@@ -365,21 +655,10 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   out.macroElevM = macroElevM;
   const float tectonicStrain = static_cast<float>(std::clamp((macroElevM / 3200.0) * 0.55 + ridge * 0.45, 0.18, 1.0));
   out.tectonicStrain = tectonicStrain;
-  if (ctx.worldgen)
-  {
-    if (const auto* ld = FindLithologyForCell(*ctx.worldgen, srcLith, cell))
-    {
-      out.grainScale = ld->grainScale;
-      out.foldIntensity = std::clamp(ld->foldSusceptibility * (0.35f + 0.85f * tectonicStrain), 0.0f, 1.0f);
-      out.faultIntensity = std::clamp(ld->faultSusceptibility * (0.30f + 0.90f * tectonicStrain), 0.0f, 1.0f);
-      out.diffusivity = ld->porosityDiffusivity;
-    }
-  }
-  else
-  {
-    out.foldIntensity = std::clamp(0.45f * (0.35f + 0.85f * tectonicStrain), 0.0f, 1.0f);
-    out.faultIntensity = std::clamp(0.55f * (0.30f + 0.90f * tectonicStrain), 0.0f, 1.0f);
-  }
+  out.grainScale = static_cast<float>(blendGrain);
+  out.foldIntensity = std::clamp(static_cast<float>(blendFoldSusc) * (0.35f + 0.85f * tectonicStrain), 0.0f, 1.0f);
+  out.faultIntensity = std::clamp(static_cast<float>(blendFaultSusc) * (0.30f + 0.90f * tectonicStrain), 0.0f, 1.0f);
+  out.diffusivity = static_cast<float>(blendDiffus);
   const double rScale = std::clamp(reliefScale, 0.25, 3.0);
 
   const double seaBlend = std::clamp((macroElevM + tsT.seaBlendHalfWidthM) / (2.0 * tsT.seaBlendHalfWidthM), 0.0, 1.0);
@@ -396,18 +675,43 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   double bestFlowX = 1.0;
   double bestFlowZ = 0.0;
   double bestAxisQ = 0.0;
-  if (macroElevM > 5.0 && landMask > 0.35 && drv && cell >= 0 && cell < static_cast<int>(drv->hydro.cellRivers.size()))
+  if (macroElevM > 5.0 && landMask > 0.35 && drv && !drv->hydro.cellRivers.empty())
   {
-    const auto& inc = drv->hydro.cellRivers[cell];
-    if (!inc.empty())
+    std::array<int, 96> incBuf{};
+    int nInc = 0;
+    auto pushRiversFromCell = [&](int cid)
+    {
+      if (cid < 0 || cid >= static_cast<int>(drv->hydro.cellRivers.size()))
+        return;
+      for (int ri : drv->hydro.cellRivers[cid])
+      {
+        if (nInc >= static_cast<int>(incBuf.size()))
+          break;
+        bool seen = false;
+        for (int k = 0; k < nInc; ++k)
+          if (incBuf[k] == ri)
+          {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          incBuf[nInc++] = ri;
+      }
+    };
+    pushRiversFromCell(rawCell);
+    for (int bi = 0; bi < cellBlend.count; ++bi)
+      pushRiversFromCell(cellBlend.entries[bi].cell);
+
+    if (nInc > 0)
     {
       const double warpScale = hydroT.domainWarpFreqPerM;
       const double warpAmp = hydroT.domainWarpAmpM;
       const double qx = wx + Math::Fbm2D(wx * warpScale + 13.7, wz * warpScale - 9.1, regionSeed ^ kSaltRiverWarpX, broadParams) * warpAmp;
       const double qz = wz + Math::Fbm2D(wx * warpScale - 27.3, wz * warpScale + 19.4, regionSeed ^ kSaltRiverWarpZ, broadParams) * warpAmp;
 
-      for (int ri : inc)
+      for (int ii = 0; ii < nInc; ++ii)
       {
+        const int ri = incBuf[ii];
         if (ri < 0 || ri >= static_cast<int>(drv->hydro.terrainRivers.size()))
           continue;
         const auto& rv = drv->hydro.terrainRivers[ri];
@@ -498,21 +802,35 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   }
 
   double mountain = std::pow(std::clamp(ridge, 0.0, 1.0), st.ridgePower) * st.ridgeWeight;
-  if (st.mesaPower < 0.99)
+  if (st.mesaPower < 0.999)
   {
+    const double mesaBlend = std::clamp((1.0 - st.mesaPower) / 0.22, 0.0, 1.0);
     const double mesaBase = std::clamp(0.5 + broad * 0.72 + ridge * 0.35, 0.0, 1.0);
-    mountain = mountain * 0.45 + std::pow(std::min(mesaBase, 0.78) / 0.78, st.mesaPower) * 0.65;
+    const double mesaMtn = mountain * 0.45 + std::pow(std::min(mesaBase, 0.78) / 0.78, st.mesaPower) * 0.65;
+    mountain = mountain * (1.0 - mesaBlend) + mesaMtn * mesaBlend;
   }
   mountain += karst * st.karstWeight * 0.65;
-  if (out.landformId == "erg_dune_sea" || out.landformId == "barchan_dune_field")
+  double duneBlendW = 0.0;
+  double calderaBlendW = 0.0;
+  for (int m = 0; m < out.landformBlendCount; ++m)
+  {
+    const auto& lbe = out.landformBlends[m];
+    if (lbe.landformId == "erg_dune_sea" || lbe.landformId == "barchan_dune_field")
+      duneBlendW += lbe.weight;
+    else if (lbe.landformId == "volcanic_caldera")
+      calderaBlendW += lbe.weight;
+  }
+  if (duneBlendW > 1.0e-4)
   {
     const double dune = 0.5 + 0.5 * std::sin(wx * 0.032 + wz * 0.018 + broad * 2.8);
-    mountain = mountain * 0.25 + dune * 0.42;
+    const double duneMtn = mountain * 0.25 + dune * 0.42;
+    mountain = mountain * (1.0 - duneBlendW) + duneMtn * duneBlendW;
   }
-  else if (out.landformId == "volcanic_caldera")
+  if (calderaBlendW > 1.0e-4)
   {
     const double ring = std::abs(std::sin(broad * 3.14159));
-    mountain = mountain * 0.55 + ring * 0.50;
+    const double caldMtn = mountain * 0.55 + ring * 0.50;
+    mountain = mountain * (1.0 - calderaBlendW) + caldMtn * calderaBlendW;
   }
 
   const double shaped = std::pow(std::max(0.0, mountain), 1.0 + st.valleyFlatness * 0.55);
@@ -523,7 +841,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   double landH =
     macroLandY + broad * tsT.broadAmpM * rScale * elevRough * vNorm + shaped * st.reliefAmpM * tsT.shapedReliefWeight * rScale * elevRough * vNorm + micro * tsT.microAmpM * vNorm;
 
-  if (st.terraceStrength > 0.01)
+  if (st.terraceStrength > 1.0e-4)
   {
     const double step = std::max(6.0, st.terraceStepM * vNorm);
     const double posH = std::max(0.0, landH);
@@ -966,6 +1284,68 @@ MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const Ta
   };
 }
 
+SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed)
+{
+  SampleDetail det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
+  if (!ctx.worldgen || det.landformBlendCount <= 0)
+    return det;
+
+  const double vScale = std::max(1.0, ctx.verticalScale);
+  MacroSampleFn macroFn;
+  bool hasMacroFn = false;
+  double sumGraphW = 0.0;
+  double sumGraphH = 0.0;
+  double sumWaterW = 0.0;
+  double sumGraphWater = 0.0;
+
+  for (int m = 0; m < det.landformBlendCount; ++m)
+  {
+    const double alpha = det.landformBlends[m].weight;
+    if (alpha <= 1.0e-4)
+      continue;
+    const LandformDef* boundLf = FindLandformById(*ctx.worldgen, det.landformBlends[m].landformId);
+    if (!boundLf || boundLf->terrainGraphJson.empty())
+      continue;
+    if (!hasMacroFn)
+    {
+      macroFn = MakeRuleGraphMacroSampler(ctx, frame, regionSeed);
+      hasMacroFn = true;
+    }
+    std::vector<double> gh;
+    std::vector<double> gw;
+    if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, wx - 10.0, wz - 10.0, 20.0, 4, regionSeed, macroFn, vScale, gh, 2, &gw) && gh.size() == 25)
+    {
+      const bool isCoastalGraph = (boundLf->terrainGraphJson.find("signed_elev") != std::string::npos || boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos
+                                   || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord"));
+      const double seaBlend = isCoastalGraph ? std::clamp((det.macroElevM + 540.0) / 320.0, 0.0, 1.0) : std::clamp((det.macroElevM + 160.0) / 320.0, 0.0, 1.0);
+      const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
+      const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
+      const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
+      sumGraphW += wg;
+      sumGraphH += wg * gh[12];
+      if (gw.size() == 25 && det.wonderBlend < 0.65f)
+      {
+        sumWaterW += wg;
+        sumGraphWater += wg * std::clamp(gw[12], 0.0, 1.0);
+      }
+    }
+  }
+
+  if (sumGraphW > 1.0e-6)
+  {
+    const double wClamped = std::clamp(sumGraphW, 0.0, 1.0);
+    const double scale = (sumGraphW > 1.0) ? (1.0 / sumGraphW) : 1.0;
+    det.height = det.height * (1.0 - wClamped) + sumGraphH * scale;
+  }
+  if (sumWaterW > 1.0e-6)
+  {
+    const double wClamped = std::clamp(sumWaterW, 0.0, 1.0);
+    const double scale = (sumWaterW > 1.0) ? (1.0 / sumWaterW) : 1.0;
+    det.riverMask = static_cast<float>(det.riverMask * (1.0 - wClamped) + sumGraphWater * scale);
+  }
+  return det;
+}
+
 ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          const TangentFrame& frame,
                          int cx,
@@ -1042,15 +1422,196 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   cd.windZs.assign(nVerts, 0.47f);
   cd.windSpeeds.assign(nVerts, 6.5f);
 
+  // Sample a 1-cell-padded grid [x0 - step .. x0 + chunkSize + step] so multi-landform rule-graph blends
+  // AND central-difference border vertex normals are 100% chunk-independent and bit-exact across chunk seams.
+  const int pRes = res + 2;
+  const int pStride = pRes + 1;
+  const int pVerts = pStride * pStride;
+  const double pX0 = x0 - step;
+  const double pZ0 = z0 - step;
+  const double pSpan = chunkSize + 2.0 * step;
+
+  std::vector<SampleDetail> pDets(static_cast<size_t>(pVerts));
+  std::vector<double> pHeights(static_cast<size_t>(pVerts), 0.0);
+  std::vector<float> pRiverMasks(static_cast<size_t>(pVerts), 0.0f);
+  std::vector<std::string> activeGraphIds;
+  activeGraphIds.reserve(4);
+
+  for (int izP = 0; izP <= pRes; ++izP)
+  {
+    const double wz = pZ0 + izP * step;
+    for (int ixP = 0; ixP <= pRes; ++ixP)
+    {
+      const double wx = pX0 + ixP * step;
+      const int pIdx = izP * pStride + ixP;
+      SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+      det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
+      pHeights[static_cast<size_t>(pIdx)] = det.height;
+      pRiverMasks[static_cast<size_t>(pIdx)] = det.riverMask;
+      if (ctx.worldgen)
+      {
+        for (int m = 0; m < det.landformBlendCount; ++m)
+        {
+          if (det.landformBlends[m].weight <= 1.0e-4)
+            continue;
+          const std::string& lfId = det.landformBlends[m].landformId;
+          if (std::find(activeGraphIds.begin(), activeGraphIds.end(), lfId) == activeGraphIds.end())
+          {
+            const LandformDef* lfDef = FindLandformById(*ctx.worldgen, lfId);
+            if (lfDef && !lfDef->terrainGraphJson.empty())
+              activeGraphIds.push_back(lfId);
+          }
+        }
+      }
+    }
+  }
+
+  if (ctx.worldgen && !activeGraphIds.empty())
+  {
+    std::sort(activeGraphIds.begin(), activeGraphIds.end());
+    auto macroFn = [&](double wx, double wz) -> MacroCellSample
+    {
+      MacroCellSample ms{};
+      const int ixP = std::clamp(static_cast<int>(std::round((wx - pX0) / step)), 0, pRes);
+      const int izP = std::clamp(static_cast<int>(std::round((wz - pZ0) / step)), 0, pRes);
+      const SampleDetail& kd = pDets[static_cast<size_t>(izP * pStride + ixP)];
+      const Math::Vec dirU = LocalToSphereDir(frame, wx, wz);
+      const double mElev = Geo::SampleSeamlessSurfaceElevation(grid, surface, dirU, ctx.radiusMeters, 18.0, regionSeed);
+      ms.macroElevM = mElev;
+      ms.signedPlayableY = mElev / vScale;
+      ms.playableY = std::max(2.5, ms.signedPlayableY);
+      ms.riverMask = kd.riverMask;
+      ms.riverWaterY = kd.riverWaterY;
+      ms.snowlineM = kd.snowlinePlayableY * vScale;
+      ms.weathering01 = kd.weathering01;
+      ms.coastalDistNorm = (drv && kd.cell >= 0 && kd.cell < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[kd.cell] : 0.50;
+      ms.tectonicStrain = std::clamp((mElev / 3200.0) * 0.55 + 0.30, 0.15, 1.0);
+      ms.riverFlowX = kd.riverFlowX;
+      ms.riverFlowZ = kd.riverFlowZ;
+      ms.riverDischargeM3S = kd.riverDischargeM3S;
+      ms.windX = kd.windX;
+      ms.windZ = kd.windZ;
+      ms.windSpeedMS = kd.windSpeedMS;
+      constexpr double kMacroGradStepM = 96.0;
+      const double ePx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
+      const double eMx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
+      const double ePz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
+      const double eMz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
+      const double downX = eMx - ePx;
+      const double downZ = eMz - ePz;
+      const double dLen = std::hypot(downX, downZ);
+      if (dLen > 1e-4)
+      {
+        ms.slopeDirX = downX / dLen;
+        ms.slopeDirZ = downZ / dLen;
+        ms.strikeX = -ms.slopeDirZ;
+        ms.strikeZ = ms.slopeDirX;
+      }
+      if (std::abs(kd.riverSignedDistM) < 5.0e4f)
+      {
+        const double clampedWx = pX0 + ixP * step;
+        const double clampedWz = pZ0 + izP * step;
+        ms.riverSignedDistM = static_cast<double>(kd.riverSignedDistM) + (wx - clampedWx) * (-ms.riverFlowZ) + (wz - clampedWz) * ms.riverFlowX;
+      }
+      if (kd.cell >= 0 && kd.cell < static_cast<int>(surface.cells.size()))
+      {
+        const auto& cCell = surface.cells[kd.cell];
+        ms.crustAgeNorm = std::clamp(cCell.crustalAgeMyr / 1200.0, 0.0, 1.0);
+        ms.tempC = cCell.temperatureC;
+        ms.precipM = cCell.precipitationMetersYr;
+        const double drainSupply = std::clamp(std::log10(1.0 + std::max(0.0, cCell.drainageAreaM2) / 1.0e8) / 4.0, 0.0, 1.0);
+        ms.sedimentIndex = std::clamp(0.55 * drainSupply + 0.45 * ms.weathering01, 0.0, 1.0);
+      }
+      return ms;
+    };
+
+    struct EvalGraphLayer
+    {
+      std::string lfId;
+      bool isCoastal = false;
+      bool hasWater = false;
+      std::vector<double> heights;
+      std::vector<double> water;
+    };
+    std::vector<EvalGraphLayer> layers;
+    layers.reserve(activeGraphIds.size());
+
+    for (const auto& lfId : activeGraphIds)
+    {
+      const LandformDef* boundLf = FindLandformById(*ctx.worldgen, lfId);
+      if (!boundLf || boundLf->terrainGraphJson.empty())
+        continue;
+      EvalGraphLayer lay;
+      lay.lfId = lfId;
+      lay.isCoastal = (boundLf->terrainGraphJson.find("signed_elev") != std::string::npos || boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos
+                       || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord"));
+      if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, pX0, pZ0, pSpan, pRes, regionSeed, macroFn, vScale, lay.heights, 3, &lay.water, nullptr)
+          && static_cast<int>(lay.heights.size()) == pVerts)
+      {
+        lay.hasWater = (static_cast<int>(lay.water.size()) == pVerts);
+        layers.push_back(std::move(lay));
+      }
+    }
+
+    if (!layers.empty())
+    {
+      for (int pIdx = 0; pIdx < pVerts; ++pIdx)
+      {
+        const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+        double sumGraphW = 0.0;
+        double sumGraphH = 0.0;
+        double sumWaterW = 0.0;
+        double sumGraphWater = 0.0;
+        for (const auto& lay : layers)
+        {
+          double alpha = 0.0;
+          for (int m = 0; m < det.landformBlendCount; ++m)
+          {
+            if (det.landformBlends[m].landformId == lay.lfId)
+            {
+              alpha = det.landformBlends[m].weight;
+              break;
+            }
+          }
+          if (alpha <= 1.0e-5)
+            continue;
+          const double seaBlend = lay.isCoastal ? std::clamp((det.macroElevM + 540.0) / 320.0, 0.0, 1.0) : std::clamp((det.macroElevM + 160.0) / 320.0, 0.0, 1.0);
+          const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
+          const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
+          const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
+          sumGraphW += wg;
+          sumGraphH += wg * lay.heights[static_cast<size_t>(pIdx)];
+          if (lay.hasWater && det.wonderBlend < 0.65f)
+          {
+            sumWaterW += wg;
+            sumGraphWater += wg * std::clamp(lay.water[static_cast<size_t>(pIdx)], 0.0, 1.0);
+          }
+        }
+        if (sumGraphW > 1.0e-6)
+        {
+          const double wClamped = std::clamp(sumGraphW, 0.0, 1.0);
+          const double scale = (sumGraphW > 1.0) ? (1.0 / sumGraphW) : 1.0;
+          pHeights[static_cast<size_t>(pIdx)] = pHeights[static_cast<size_t>(pIdx)] * (1.0 - wClamped) + sumGraphH * scale;
+        }
+        if (sumWaterW > 1.0e-6)
+        {
+          const double wClamped = std::clamp(sumWaterW, 0.0, 1.0);
+          const double scale = (sumWaterW > 1.0) ? (1.0 / sumWaterW) : 1.0;
+          pRiverMasks[static_cast<size_t>(pIdx)] = static_cast<float>(pRiverMasks[static_cast<size_t>(pIdx)] * (1.0 - wClamped) + sumGraphWater * scale);
+        }
+      }
+    }
+  }
+
   for (int iz = 0; iz <= res; ++iz)
   {
-    const double wz = z0 + iz * step;
     for (int ix = 0; ix <= res; ++ix)
     {
-      const double wx = x0 + ix * step;
-      const SampleDetail det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
       const int idx = iz * stride + ix;
-      cd.heights[idx] = det.height;
+      const int pIdx = (iz + 1) * pStride + (ix + 1);
+      const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+      cd.heights[idx] = pHeights[static_cast<size_t>(pIdx)];
+      cd.riverMasks[idx] = pRiverMasks[static_cast<size_t>(pIdx)];
       cd.cellIds[idx] = det.cell;
       cd.lfIds[idx] = det.landformId;
       cd.lfPrimaryWeights[idx] = det.landformPrimaryWeight;
@@ -1063,7 +1624,6 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       cd.windXs[idx] = det.windX;
       cd.windZs[idx] = det.windZ;
       cd.windSpeeds[idx] = det.windSpeedMS;
-      cd.riverMasks[idx] = det.riverMask;
       cd.roadMasks[idx] = det.roadMask;
       cd.settlePadBlends[idx] = det.settlementPadBlend;
       cd.riverWaterYs[idx] = det.riverWaterY;
@@ -1090,152 +1650,23 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       cd.faultVals[idx] = det.faultIntensity;
       cd.diffVals[idx] = det.diffusivity;
       cd.strats[idx] = det.strategy;
-    }
-  }
 
-  // Optional landform-bound pure terrain DAG override (cached, 3-cell halo for seamless borders & normals).
-  const int centerIdx = (res / 2) * stride + (res / 2);
-  const std::string& centerLfId = cd.lfIds[centerIdx];
-  const LandformDef* boundLf = (ctx.worldgen && !centerLfId.empty()) ? FindLandformById(*ctx.worldgen, centerLfId) : nullptr;
-  std::vector<double> graphGradXZ;
-  std::vector<double> graphBlendW(nVerts, 0.0);
-  bool hasGraphGrad = false;
-  if (boundLf && !boundLf->terrainGraphJson.empty())
-  {
-    const bool isCoastalGraph = (boundLf->terrainGraphJson.find("signed_elev") != std::string::npos || boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos
-                                 || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord"));
-    auto macroFn = [&](double wx, double wz) -> MacroCellSample
-    {
-      MacroCellSample ms{};
-      const int ix = std::clamp(static_cast<int>(std::round((wx - x0) / step)), 0, res);
-      const int iz = std::clamp(static_cast<int>(std::round((wz - z0) / step)), 0, res);
-      const int k = iz * stride + ix;
-      const Math::Vec dirU = LocalToSphereDir(frame, wx, wz);
-      const double mElev = Geo::SampleSeamlessSurfaceElevation(grid, surface, dirU, ctx.radiusMeters, 18.0, regionSeed);
-      ms.macroElevM = mElev;
-      ms.signedPlayableY = mElev / vScale;
-      ms.playableY = std::max(2.5, ms.signedPlayableY);
-      ms.riverMask = cd.riverMasks[k];
-      ms.riverWaterY = cd.riverWaterYs[k];
-      ms.snowlineM = cd.snowlineYs[k] * vScale;
-      ms.weathering01 = cd.weatherVals[k];
-      ms.coastalDistNorm =
-        (drv && cd.cellIds[k] >= 0 && cd.cellIds[k] < static_cast<int>(drv->topology.coastalDistNorm.size())) ? drv->topology.coastalDistNorm[cd.cellIds[k]] : 0.50;
-      ms.tectonicStrain = std::clamp((mElev / 3200.0) * 0.55 + 0.30, 0.15, 1.0);
-      ms.riverFlowX = cd.riverFlowXs[k];
-      ms.riverFlowZ = cd.riverFlowZs[k];
-      ms.riverDischargeM3S = cd.riverDischarges[k];
-      ms.windX = cd.windXs[k];
-      ms.windZ = cd.windZs[k];
-      ms.windSpeedMS = cd.windSpeeds[k];
-      constexpr double kMacroGradStepM = 96.0;
-      const double ePx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double ePz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
-      const double downX = eMx - ePx;
-      const double downZ = eMz - ePz;
-      const double dLen = std::hypot(downX, downZ);
-      if (dLen > 1e-4)
-      {
-        ms.slopeDirX = downX / dLen;
-        ms.slopeDirZ = downZ / dLen;
-        ms.strikeX = -ms.slopeDirZ;
-        ms.strikeZ = ms.slopeDirX;
-      }
-      if (std::abs(cd.riverSignedDists[k]) < 5.0e4f)
-      {
-        const double clampedWx = x0 + ix * step;
-        const double clampedWz = z0 + iz * step;
-        ms.riverSignedDistM = static_cast<double>(cd.riverSignedDists[k]) + (wx - clampedWx) * (-ms.riverFlowZ) + (wz - clampedWz) * ms.riverFlowX;
-      }
-      if (cd.cellIds[k] >= 0 && cd.cellIds[k] < static_cast<int>(surface.cells.size()))
-      {
-        const auto& cCell = surface.cells[cd.cellIds[k]];
-        ms.crustAgeNorm = std::clamp(cCell.crustalAgeMyr / 1200.0, 0.0, 1.0);
-        ms.tempC = cCell.temperatureC;
-        ms.precipM = cCell.precipitationMetersYr;
-        const double drainSupply = std::clamp(std::log10(1.0 + std::max(0.0, cCell.drainageAreaM2) / 1.0e8) / 4.0, 0.0, 1.0);
-        ms.sedimentIndex = std::clamp(0.55 * drainSupply + 0.45 * ms.weathering01, 0.0, 1.0);
-      }
-      return ms;
-    };
-    std::vector<double> graphHeights;
-    std::vector<double> graphWater;
-    if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, x0, z0, chunkSize, res, regionSeed, macroFn, vScale, graphHeights, 3, &graphWater, &graphGradXZ))
-    {
-      const bool hasGraphWater = (static_cast<int>(graphWater.size()) == nVerts);
-      hasGraphGrad = (static_cast<int>(graphGradXZ.size()) == nVerts * 2);
-      for (int i = 0; i < nVerts; ++i)
-      {
-        if (cd.lfIds[i] != centerLfId)
-          continue;
-        const double seaBlend = isCoastalGraph ? std::clamp((cd.macroElevs[i] + 540.0) / 320.0, 0.0, 1.0) : std::clamp((cd.macroElevs[i] + 160.0) / 320.0, 0.0, 1.0);
-        const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
-        const double wonderKeep = 1.0 - std::clamp(static_cast<double>(cd.wonderBlends[i]), 0.0, 1.0);
-        const double w = landMask * (1.0 - static_cast<double>(cd.settlePadBlends[i])) * wonderKeep * cd.lfPrimaryWeights[i];
-        graphBlendW[i] = w;
-        cd.heights[i] = cd.heights[i] * (1.0 - w) + graphHeights[i] * w;
-        if (hasGraphWater && cd.wonderBlends[i] < 0.65f)
-        {
-          const float wf = static_cast<float>(std::clamp(w, 0.0, 1.0));
-          cd.riverMasks[i] = cd.riverMasks[i] * (1.0f - wf) + static_cast<float>(std::clamp(graphWater[i], 0.0, 1.0)) * wf;
-        }
-      }
-    }
-  }
-
-  // Seamless vertex normals: reuse interior heights, use halo graph gradients (when active) or neighbor heights at chunk borders.
-  for (int iz = 0; iz <= res; ++iz)
-  {
-    const double wz = z0 + iz * step;
-    for (int ix = 0; ix <= res; ++ix)
-    {
-      const double wx = x0 + ix * step;
-      const int idx = iz * stride + ix;
-      double dhX = 0.0;
-      double dhZ = 0.0;
-      if (ix > 0 && ix < res && iz > 0 && iz < res)
-      {
-        dhX = cd.heights[idx - 1] - cd.heights[idx + 1];
-        dhZ = cd.heights[idx - stride] - cd.heights[idx + stride];
-      }
-      else if (hasGraphGrad && graphBlendW[idx] > 1e-4)
-      {
-        const double gw = std::clamp(graphBlendW[idx], 0.0, 1.0);
-        if (gw > 0.999)
-        {
-          dhX = graphGradXZ[static_cast<size_t>(idx * 2)];
-          dhZ = graphGradXZ[static_cast<size_t>(idx * 2 + 1)];
-        }
-        else
-        {
-          const double baseDhX = SampleWorldHeight(ctx, frame, wx - step, wz, reliefScale, regionSeed) - SampleWorldHeight(ctx, frame, wx + step, wz, reliefScale, regionSeed);
-          const double baseDhZ = SampleWorldHeight(ctx, frame, wx, wz - step, reliefScale, regionSeed) - SampleWorldHeight(ctx, frame, wx, wz + step, reliefScale, regionSeed);
-          dhX = baseDhX * (1.0 - gw) + graphGradXZ[static_cast<size_t>(idx * 2)] * gw;
-          dhZ = baseDhZ * (1.0 - gw) + graphGradXZ[static_cast<size_t>(idx * 2 + 1)] * gw;
-        }
-      }
-      else
-      {
-        const double hxL = (ix > 0) ? cd.heights[idx - 1] : SampleWorldHeight(ctx, frame, wx - step, wz, reliefScale, regionSeed);
-        const double hxR = (ix < res) ? cd.heights[idx + 1] : SampleWorldHeight(ctx, frame, wx + step, wz, reliefScale, regionSeed);
-        const double hzU = (iz > 0) ? cd.heights[idx - stride] : SampleWorldHeight(ctx, frame, wx, wz - step, reliefScale, regionSeed);
-        const double hzD = (iz < res) ? cd.heights[idx + stride] : SampleWorldHeight(ctx, frame, wx, wz + step, reliefScale, regionSeed);
-        dhX = hxL - hxR;
-        dhZ = hzU - hzD;
-      }
+      const double dhX = pHeights[static_cast<size_t>(pIdx - 1)] - pHeights[static_cast<size_t>(pIdx + 1)];
+      const double dhZ = pHeights[static_cast<size_t>(pIdx - pStride)] - pHeights[static_cast<size_t>(pIdx + pStride)];
       Eigen::Vector3f n(static_cast<float>(dhX), static_cast<float>(2.0 * step), static_cast<float>(dhZ));
       const float len = n.norm();
       cd.smoothNormals[idx] = (len > 1e-6f) ? (n / len) : Eigen::Vector3f(0.0f, 1.0f, 0.0f);
     }
   }
 
+  const int centerIdx = (res / 2) * stride + (res / 2);
   cd.midCell = cd.cellIds[centerIdx];
   if (includeSpawns && ctx.enableFloraProps)
     PopulateChunkSpawns(ctx, frame, cd, reliefScale, regionSeed);
 
-  cd.midDetail = SampleWorldSurface(ctx, frame, x0 + chunkSize * 0.5, z0 + chunkSize * 0.5, reliefScale, regionSeed);
+  cd.midDetail = pDets[static_cast<size_t>((res / 2 + 1) * pStride + (res / 2 + 1))];
+  cd.midDetail.height = cd.heights[centerIdx];
+  cd.midDetail.riverMask = cd.riverMasks[centerIdx];
 
   if (includeImpostors && ctx.enableFloraProps && ctx.worldgen)
   {

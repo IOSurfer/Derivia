@@ -101,6 +101,13 @@ struct SampleDetail
   float windZ = 0.47f;
   float windSpeedMS = 6.5f;
   double landformPrimaryWeight = 1.0;
+  struct LandformBlendWeight
+  {
+    std::string landformId;
+    double weight = 0.0;
+  };
+  int landformBlendCount = 0;
+  std::array<LandformBlendWeight, 4> landformBlends{};
   BlendedStrategy strategy{};
 };
 
@@ -238,6 +245,9 @@ double ComputeBlendedSnowlineM(const WorldTerrainContext& ctx, const Math::Vec& 
 
 /// Sample full surface height, biome/lithology, hydrology, roads, wonders, and settlement pads at (wx, wz).
 SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
+
+/// Sample authoritative surface detail including multi-landform rule-graph height and water-mask blending at (wx, wz).
+SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
 
 /// Convenience wrapper returning only playable surface height (m) and optional cell/strategy outputs.
 double SampleWorldHeight(const WorldTerrainContext& ctx,

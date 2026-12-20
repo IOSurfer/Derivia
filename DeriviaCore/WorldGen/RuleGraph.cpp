@@ -1972,8 +1972,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
 {
   const auto tStart = std::chrono::steady_clock::now();
   EvalState es;
-  res = std::clamp(res, 8, 96);
-  spanM = std::clamp(spanM, 32.0, 2560.0);
+  res = std::clamp(res, 4, 112);
+  spanM = std::clamp(spanM, 8.0, 32768.0);
   const int stride = res + 1;
   const int totalVerts = stride * stride;
   const double step = spanM / res;
@@ -4306,7 +4306,7 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
       neededHalo += 1;
   }
   const int halo = std::clamp(std::max(haloCells, neededHalo), 0, 16);
-  const int evalRes = std::clamp(res + 2 * halo, 8, 96);
+  const int evalRes = std::clamp(res + 2 * halo, 8, 112);
   const int effHalo = (evalRes - res) / 2;
   const double evalSpan = step * static_cast<double>(evalRes);
   const double cx = x0 + spanM * 0.5;

@@ -104,7 +104,9 @@ Use `--audit-only` during fast parameter tuning (~3 s/landform), then run full G
 1. **Static Lint Gate**: `VALIDATE terrain_ok=true errs=[] warns=[]` and `VALIDATE dist_ok=true errs=[] warns=[]`.
 2. **Planet Genesis Gate (`DIST_EVAL` & `<id>_lab_dist.png`)**: `winner_pct` within target abundance band (`1.5%–12%`); `SAMPLE_CELL` elevation, temperature, precipitation, and lithology match real-world genesis.
 3. **Multi-Seed Morphology Gate (`EVAL` across seeds `20261219, 1337, 9001` at `512m` & `1024m`)**: Relief, `flat(<15°)%`, `cliff(>42°)%`, and `p90` slope match target geomorphology and stay consistent (`< 25%` drift) across seeds.
-4. **Live Chunk Seam Gate (`LIVE_SEAM`)**: `matched == 72` and `max_edge_diff <= 0.05000 m` (target `0.00000 m – 0.03000 m`).
+4. **Live Chunk Seam & Cross-Landform Boundary Gate (`LIVE_SEAM` & `CROSS_LF_SEAM`)**:
+   - `LIVE_SEAM`: `matched == 72` and `max_edge_diff == 0.00000 m` (`<= 0.05000 m`).
+   - `CROSS_LF_SEAM`: `matched == 72` and `max_edge_diff == 0.00000 m` (`<= 0.05000 m`) right on the chunk border straddling the transition between `<id>` and its neighboring landform (`ChunkSampler` automatically blends all active landforms' `.terrain.json` graphs via 2-ring $C^1$ Soft-Voronoi weights over a `~680 m` ecotone belt on a 1-cell-padded `(res+3)^2` grid).
 5. **Pure-Terrain Visual Gate (`read_file` on all 7 PNGs)**:
    - `<id>_lab_{material,clay,contour,slope}.png`: unmistakable textbook 3D silhouette in clay & contour views; no corrugated 1D sine stripes, no needle spikes, no floating water.
    - `<id>_world_{aerial,eye}.png`: seamless bare terrain to the horizon, flat water surfaces (`normal.y > 0.94`), and clear human-scale geological readability.
