@@ -249,8 +249,12 @@ struct WorldGenCatalogs
   std::vector<PropVibeRule> propRules;
   std::vector<OutcropRule> outcropRules;
   WorldGenTuning tuning{};
+  std::string contentHash; ///< Deterministic 64-bit FNV-1a hex digest across catalogs, graphs, rules, and tuning.
   std::string sourceDir;
 };
+
+/// Compute a deterministic 16-character lowercase hex FNV-1a content hash for worldgen synchronization checks.
+std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg);
 
 /// Parse legacy terrain_rules.json sorted descending by priority.
 std::vector<TerrainRule> LoadTerrainRulesFile(const std::string& rulesPath);

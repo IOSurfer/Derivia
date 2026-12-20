@@ -452,4 +452,150 @@ TEST_CASE("WorldGenTuning loads Data/worldgen_tuning.json and propagates overrid
   CHECK(overridden.chunkSpawns.maxOutcropsPerChunk == 3);
   CHECK(overridden.chunkSpawns.maxFloraPerChunk == 240);
   std::filesystem::remove(tmpPath);
+
+  // Serialization round-trip
+  const std::string serialized = SerializeWorldGenTuningJson(overridden);
+  const WorldGenTuning roundTripped = ParseWorldGenTuningJson(serialized);
+  CHECK(roundTripped.hydrology.maxTerrainRivers == 128);
+  CHECK(roundTripped.chunkSpawns.maxOutcropsPerChunk == 3);
+  CHECK(roundTripped.geochemistry.hydroCuThresholdPpm == Catch::Approx(overridden.geochemistry.hydroCuThresholdPpm).margin(1e-6));
+  CHECK(roundTripped.terrainSynthesis.roadMaxMeanderM == Catch::Approx(overridden.terrainSynthesis.roadMaxMeanderM).margin(1e-6));
+  CHECK(roundTripped.settlementPads.portPadRadiusM == Catch::Approx(overridden.settlementPads.portPadRadiusM).margin(1e-6));
+}
+
+TEST_CASE("KdTree3 wonder and settlement indices match linear sampling exactly")
+{
+  Math::Icosphere grid(2);
+  const int n = grid.Size();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(n);
+  int landCell = 0;
+  for (int i = 0; i < n; ++i)
+  {
+    const Math::Vec c = grid.Center(i).normalized();
+    auto& cs = surf.cells[i];
+    cs.elevationMeters = (c.z() > -0.1) ? (350.0 + 900.0 * std::max(0.0, c.z())) : -900.0;
+    cs.waterDepthMeters = cs.elevationMeters > 0.0 ? 0.0 : 900.0;
+    cs.oceanFraction = cs.elevationMeters > 0.0 ? 0.0 : 1.0;
+    cs.temperatureC = 14.0;
+    cs.precipitationMetersYr = 1.2;
+    if (cs.elevationMeters > 400.0 && landCell == 0)
+      landCell = i;
+  }
+
+  WorldGenCatalogs wg{};
+  WonderDef wd{};
+  wd.id = "kdtree_test_mesa";
+  wd.name = "KDTree Mesa";
+  wd.sdfStamp = "monolith_arch_plateau";
+  wd.radiusM = 640.0;
+  wd.reliefM = 120.0;
+  wd.maxInstances = 2;
+  wg.wonders.push_back(wd);
+
+  PlanetDerivedData indexed{};
+  indexed.hydro = BuildHydrologyNetwork(grid, surf);
+  PopulatePlanetDerivedData(grid, surf, nullptr, false, landCell, 6371200.0, 5.0, 1234ULL, &wg, indexed);
+  REQUIRE(!indexed.placedWonders.empty());
+  REQUIRE(!indexed.wonderIndex.Empty());
+  REQUIRE(!indexed.settlementIndex.Empty());
+
+  // Copy without spatial indices to compare directly against linear scan fallback.
+  PlanetDerivedData linearOnly = indexed;
+  linearOnly.wonderIndex.Clear();
+  linearOnly.settlementIndex.Clear();
+
+  const auto& pw = indexed.placedWonders.front();
+  const TangentFrame frameW = BuildTangentFrame(grid, pw.cellId, 6371200.0, 50.0);
+  std::vector<TerrainRule> rules{ TerrainRule{} };
+
+  WorldTerrainContext ctxIdx{};
+  ctxIdx.grid = &grid;
+  ctxIdx.surface = &surf;
+  ctxIdx.rules = &rules;
+  ctxIdx.derived = &indexed;
+  ctxIdx.horizontalScale = 50.0;
+  ctxIdx.verticalScale = 5.0;
+
+  WorldTerrainContext ctxLin = ctxIdx;
+  ctxLin.derived = &linearOnly;
+
+  for (double ox : { -400.0, -120.0, 0.0, 180.0, 520.0 })
+  {
+    for (double oz : { -320.0, 0.0, 240.0 })
+    {
+      const SampleDetail a = SampleWorldSurface(ctxIdx, frameW, ox, oz, 1.0, 1234ULL);
+      const SampleDetail b = SampleWorldSurface(ctxLin, frameW, ox, oz, 1.0, 1234ULL);
+      CHECK(a.height == Catch::Approx(b.height).margin(1e-9));
+      CHECK(a.wonderId == b.wonderId);
+      CHECK(a.settlementId == b.settlementId);
+    }
+  }
+
+  const auto& ps = indexed.placedSettlements.front();
+  const TangentFrame frameS = BuildTangentFrame(grid, ps.cellId, 6371200.0, 50.0);
+  for (double ox : { -140.0, -40.0, 0.0, 80.0 })
+  {
+    const SampleDetail a = SampleWorldSurface(ctxIdx, frameS, ox, 20.0, 1.0, 1234ULL);
+    const SampleDetail b = SampleWorldSurface(ctxLin, frameS, ox, 20.0, 1.0, 1234ULL);
+    CHECK(a.height == Catch::Approx(b.height).margin(1e-9));
+    CHECK(a.settlementId == b.settlementId);
+  }
+}
+
+TEST_CASE("RuleGraphEngine PoissonPrune enforces exact min_radius clearance via DynamicHashGrid2")
+{
+  const std::string g = R"json({
+    "nodes": [
+      {"id":"h","type":"NoiseFbm2D","params":{"freq":0.01,"octaves":2,"amp":12.0}},
+      {"id":"d","type":"CustomExpr","params":{"expr":"1.0"}},
+      {"id":"s","type":"SurfaceSampler","params":{"spacing_m":6.0,"jitter":0.8,"min_density":0.0,"species_id":"pine"}},
+      {"id":"p","type":"PoissonPrune","params":{"rule_name":"clearance","min_radius_m":14.0,"scale_min":0.8,"scale_max":1.2}},
+      {"id":"out","type":"OutputScatter"}
+    ],
+    "edges": [
+      {"from_node":"h","from_pin":"value","to_node":"s","to_pin":"height"},
+      {"from_node":"d","from_pin":"out","to_node":"s","to_pin":"density"},
+      {"from_node":"s","from_pin":"points","to_node":"p","to_pin":"points"},
+      {"from_node":"p","from_pin":"points","to_node":"out","to_pin":"a"}
+    ]
+  })json";
+  const auto ev = RuleGraphEngine::EvaluateGraph(g, 0, 0.0, 0.0, 192.0, 24, 999, "p", nullptr, 5.0);
+  REQUIRE(ev.ok);
+  REQUIRE(ev.finalPoints.size() >= 20);
+  const double minR = 14.0 - 1e-6;
+  for (size_t i = 0; i < ev.finalPoints.size(); ++i)
+  {
+    for (size_t j = i + 1; j < ev.finalPoints.size(); ++j)
+    {
+      const double dx = ev.finalPoints[i].wx - ev.finalPoints[j].wx;
+      const double dz = ev.finalPoints[i].wz - ev.finalPoints[j].wz;
+      CHECK(std::hypot(dx, dz) >= minR);
+    }
+  }
+}
+
+TEST_CASE("ComputeWorldGenContentHash is deterministic and reacts to tuning and graph changes")
+{
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  LandformDef lf{};
+  lf.id = "test_mesa";
+  lf.terrainGraphJson = "{}";
+  wg.landforms.push_back(lf);
+
+  const std::string h1 = ComputeWorldGenContentHash(wg);
+  const std::string h2 = ComputeWorldGenContentHash(wg);
+  REQUIRE(h1.size() == 16);
+  CHECK(h1 == h2);
+
+  wg.tuning.chunkSpawns.maxFloraPerChunk += 1;
+  const std::string h3 = ComputeWorldGenContentHash(wg);
+  CHECK(h3 != h1);
+
+  wg.tuning.chunkSpawns.maxFloraPerChunk -= 1;
+  CHECK(ComputeWorldGenContentHash(wg) == h1);
+
+  wg.landforms[0].terrainGraphJson = R"json({"nodes":[]})json";
+  CHECK(ComputeWorldGenContentHash(wg) != h1);
 }

@@ -4,6 +4,7 @@
 #include "DeriviaCore/Math/Spatial/SpatialHashGrid.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <numbers>
@@ -492,10 +493,10 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
   double h = oceanBathymetry * (1.0 - landMask) + landH * landMask;
 
-  // Layer 4: Scale-aware multi-zone wonder SDF and shader override stack.
+  // Layer 4: Scale-aware multi-zone wonder SDF and shader override stack (KD-tree accelerated).
   if (drv && !drv->placedWonders.empty())
   {
-    for (const auto& pw : drv->placedWonders)
+    auto applyWonder = [&](const PlacedWonder& pw)
     {
       double wpx = 0.0, wpz = 0.0;
       ProjectSphereToLocal(frame, pw.sphereDir, wpx, wpz);
@@ -504,7 +505,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
       const double d = std::hypot(rx, rz);
       const double outerR = pw.radiusM * 1.35;
       if (d > outerR)
-        continue;
+        return;
       const double rn = std::clamp(d / std::max(1.0, pw.radiusM), 0.0, 1.35);
       const double w = std::clamp(1.0 - (rn - 0.58) / 0.77, 0.0, 1.0);
       const double blend = w * w * (3.0 - 2.0 * w);
@@ -643,13 +644,50 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         out.wonderCliffG = pw.cliffG;
         out.wonderCliffB = pw.cliffB;
       }
+    };
+
+    if (!drv->wonderIndex.Empty() && drv->wonderIndex.PointCount() == static_cast<int>(drv->placedWonders.size()))
+    {
+      const double searchChordR = (drv->maxWonderRadiusM * 1.35) / std::max(1.0, frame.playableRadiusM) + 1.0e-4;
+      std::array<int, 16> stackHits{};
+      int stackCount = 0;
+      std::vector<int> overflowHits;
+      drv->wonderIndex.RadiusSearch(dirUnit,
+                                    searchChordR,
+                                    [&](int idx, double)
+                                    {
+                                      if (stackCount < static_cast<int>(stackHits.size()))
+                                        stackHits[stackCount++] = idx;
+                                      else
+                                        overflowHits.push_back(idx);
+                                      return true;
+                                    });
+      if (overflowHits.empty())
+      {
+        if (stackCount > 1)
+          std::sort(stackHits.begin(), stackHits.begin() + stackCount);
+        for (int i = 0; i < stackCount; ++i)
+          applyWonder(drv->placedWonders[stackHits[i]]);
+      }
+      else
+      {
+        overflowHits.insert(overflowHits.begin(), stackHits.begin(), stackHits.begin() + stackCount);
+        std::sort(overflowHits.begin(), overflowHits.end());
+        for (int idx : overflowHits)
+          applyWonder(drv->placedWonders[idx]);
+      }
+    }
+    else
+    {
+      for (const auto& pw : drv->placedWonders)
+        applyWonder(pw);
     }
   }
 
-  // Layer 5: C1 Hermite settlement plateau flattening.
+  // Layer 5: C1 Hermite settlement plateau flattening (KD-tree accelerated).
   if (drv && !drv->placedSettlements.empty())
   {
-    for (const auto& ps : drv->placedSettlements)
+    auto applySettlement = [&](const PlacedSettlementPad& ps)
     {
       double spx = 0.0, spz = 0.0;
       ProjectSphereToLocal(frame, ps.sphereDir, spx, spz);
@@ -658,7 +696,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
       const double d = std::hypot(rx, rz);
       const double outerR = ps.padRadiusM + ps.blendSkirtM;
       if (d >= outerR)
-        continue;
+        return;
       double padBlend = 1.0;
       if (d > ps.padRadiusM)
       {
@@ -678,6 +716,43 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         out.strategy.surfaceG = out.strategy.surfaceG * (1.0f - 0.58f * gradeMix) + 0.58f * 0.58f * gradeMix;
         out.strategy.surfaceB = out.strategy.surfaceB * (1.0f - 0.58f * gradeMix) + 0.50f * 0.58f * gradeMix;
       }
+    };
+
+    if (!drv->settlementIndex.Empty() && drv->settlementIndex.PointCount() == static_cast<int>(drv->placedSettlements.size()))
+    {
+      const double searchChordR = drv->maxSettlementOuterRadiusM / std::max(1.0, frame.playableRadiusM) + 1.0e-4;
+      std::array<int, 16> stackHits{};
+      int stackCount = 0;
+      std::vector<int> overflowHits;
+      drv->settlementIndex.RadiusSearch(dirUnit,
+                                        searchChordR,
+                                        [&](int idx, double)
+                                        {
+                                          if (stackCount < static_cast<int>(stackHits.size()))
+                                            stackHits[stackCount++] = idx;
+                                          else
+                                            overflowHits.push_back(idx);
+                                          return true;
+                                        });
+      if (overflowHits.empty())
+      {
+        if (stackCount > 1)
+          std::sort(stackHits.begin(), stackHits.begin() + stackCount);
+        for (int i = 0; i < stackCount; ++i)
+          applySettlement(drv->placedSettlements[stackHits[i]]);
+      }
+      else
+      {
+        overflowHits.insert(overflowHits.begin(), stackHits.begin(), stackHits.begin() + stackCount);
+        std::sort(overflowHits.begin(), overflowHits.end());
+        for (int idx : overflowHits)
+          applySettlement(drv->placedSettlements[idx]);
+      }
+    }
+    else
+    {
+      for (const auto& ps : drv->placedSettlements)
+        applySettlement(ps);
     }
   }
 
@@ -1025,13 +1100,15 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       const PlacedWonder* activeWonder = nullptr;
       double wonderCenterDist = 1e9;
       double activeWonderWx = 0.0, activeWonderWz = 0.0;
-      if (drv)
+      if (drv && !drv->placedWonders.empty())
       {
-        for (const auto& pw : drv->placedWonders)
+        const double chunkCenterWx = x0 + chunkSize * 0.5;
+        const double chunkCenterWz = z0 + chunkSize * 0.5;
+        auto checkWonder = [&](const PlacedWonder& pw)
         {
           double wpx = 0.0, wpz = 0.0;
           ProjectSphereToLocal(frame, pw.sphereDir, wpx, wpz);
-          const double d = std::hypot((x0 + chunkSize * 0.5) - wpx, (z0 + chunkSize * 0.5) - wpz);
+          const double d = std::hypot(chunkCenterWx - wpx, chunkCenterWz - wpz);
           if (d < pw.radiusM * spT.wonderSearchRadiusMult && d < wonderCenterDist)
           {
             wonderCenterDist = d;
@@ -1039,6 +1116,23 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
             activeWonderWx = wpx;
             activeWonderWz = wpz;
           }
+        };
+        if (!drv->wonderIndex.Empty() && drv->wonderIndex.PointCount() == static_cast<int>(drv->placedWonders.size()))
+        {
+          const Math::Vec chunkCenterDir = LocalToSphereDir(frame, chunkCenterWx, chunkCenterWz);
+          const double searchChordR = (drv->maxWonderRadiusM * spT.wonderSearchRadiusMult + chunkSize * 0.75) / std::max(1.0, frame.playableRadiusM) + 1.0e-4;
+          drv->wonderIndex.RadiusSearch(chunkCenterDir,
+                                        searchChordR,
+                                        [&](int idx, double)
+                                        {
+                                          checkWonder(drv->placedWonders[idx]);
+                                          return true;
+                                        });
+        }
+        else
+        {
+          for (const auto& pw : drv->placedWonders)
+            checkWonder(pw);
         }
       }
       const double wMicroTemp = activeWonder ? activeWonder->microTempOffsetC : 0.0;

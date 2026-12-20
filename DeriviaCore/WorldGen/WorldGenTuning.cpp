@@ -37,16 +37,10 @@ void ReadInt(const Json& j, const char* key, int& dst, int lo, int hi)
 }
 } // namespace
 
-WorldGenTuning LoadWorldGenTuningFile(const std::string& jsonPath)
+WorldGenTuning ParseWorldGenTuningJson(const std::string& jsonText)
 {
   WorldGenTuning t{};
-  const fs::path p(jsonPath);
-  if (!fs::exists(p))
-    return t;
-  const std::string text = ReadTuningText(p);
-  if (text.empty())
-    return t;
-  const auto doc = Json::parse(text);
+  const auto doc = Json::parse(jsonText);
 
   if (doc.contains("hydrology") && doc["hydrology"].is_object())
   {
@@ -189,5 +183,142 @@ WorldGenTuning LoadWorldGenTuningFile(const std::string& jsonPath)
     }
   }
   return t;
+}
+
+WorldGenTuning LoadWorldGenTuningFile(const std::string& jsonPath)
+{
+  const fs::path p(jsonPath);
+  if (!fs::exists(p))
+    return WorldGenTuning{};
+  const std::string text = ReadTuningText(p);
+  if (text.empty())
+    return WorldGenTuning{};
+  return ParseWorldGenTuningJson(text);
+}
+
+std::string SerializeWorldGenTuningJson(const WorldGenTuning& t)
+{
+  Json doc = Json::object();
+  const auto& h = t.hydrology;
+  doc["hydrology"] = {
+    { "breach_step_m", h.breachStepM },
+    { "min_cell_runoff_m3s", h.minCellRunoffM3S },
+    { "precip_to_runoff_scale", h.precipToRunoffScale },
+    { "min_keep_discharge_m3s", h.minKeepDischargeM3S },
+    { "min_order1_chain_cells", h.minOrder1ChainCells },
+    { "delta_min_order", h.deltaMinOrder },
+    { "delta_max_elev_m", h.deltaMaxElevM },
+    { "max_terrain_rivers", h.maxTerrainRivers },
+    { "max_display_rivers", h.maxDisplayRivers },
+    { "display_min_discharge_m3s", h.displayMinDischargeM3S },
+    { "max_strahler_order", h.maxStrahlerOrder },
+    { "trunk_min_fallback_elev_m", h.trunkMinFallbackElevM },
+    { "domain_warp_freq_per_m", h.domainWarpFreqPerM },
+    { "domain_warp_amp_m", h.domainWarpAmpM },
+    { "headwater_taper_fraction", h.headwaterTaperFraction },
+    { "base_order_width_m", h.baseOrderWidthM },
+    { "order_width_scale_m", h.orderWidthScaleM },
+    { "order_width_exponent", h.orderWidthExponent },
+    { "discharge_width_scale_m", h.dischargeWidthScaleM },
+    { "min_river_half_width_m", h.minRiverHalfWidthM },
+    { "max_river_half_width_m", h.maxRiverHalfWidthM },
+    { "valley_width_multiplier", h.valleyWidthMultiplier },
+    { "min_valley_half_width_m", h.minValleyHalfWidthM },
+    { "channel_base_depth_m", h.channelBaseDepthM },
+    { "channel_discharge_depth_m", h.channelDischargeDepthM },
+    { "water_surface_below_land_m", h.waterSurfaceBelowLandM },
+  };
+  const auto& g = t.geochemistry;
+  doc["geochemistry"] = {
+    { "gneiss_min_elev_m", g.gneissMinElevM },
+    { "basalt_min_ocean_frac", g.basaltMinOceanFrac },
+    { "gabbro_min_elev_m", g.gabbroMinElevM },
+    { "gabbro_min_ocean_frac", g.gabbroMinOceanFrac },
+    { "limestone_max_elev_m", g.limestoneMaxElevM },
+    { "limestone_min_precip_m", g.limestoneMinPrecipM },
+    { "limestone_max_ocean_frac", g.limestoneMaxOceanFrac },
+    { "sed_max_precip_m", g.sedMaxPrecipM },
+    { "weathering_base", g.weatheringBase },
+    { "weathering_precip_weight", g.weatheringPrecipWeight },
+    { "weathering_temp_weight", g.weatheringTempWeight },
+    { "weathering_age_weight", g.weatheringAgeWeight },
+    { "weathering_precip_norm_m", g.weatheringPrecipNormM },
+    { "weathering_temp_offset_c", g.weatheringTempOffsetC },
+    { "weathering_temp_norm_c", g.weatheringTempNormC },
+    { "weathering_age_norm_myr", g.weatheringAgeNormMyr },
+    { "fe_base_ppm", g.feBasePpm },
+    { "fe_span_ppm", g.feSpanPpm },
+    { "cu_base_ppm", g.cuBasePpm },
+    { "cu_span_ppm", g.cuSpanPpm },
+    { "s_base_ppm", g.sBasePpm },
+    { "s_span_ppm", g.sSpanPpm },
+    { "mn_base_ppm", g.mnBasePpm },
+    { "mn_span_ppm", g.mnSpanPpm },
+    { "au_norm_ppm", g.auNormPpm },
+    { "hydro_cu_threshold_ppm", g.hydroCuThresholdPpm },
+    { "hydro_au_threshold_ppm", g.hydroAuThresholdPpm },
+  };
+  const auto& s = t.settlementPads;
+  doc["settlement_pads"] = {
+    { "max_placed_settlements", s.maxPlacedSettlements },
+    { "min_fallback_candidates", s.minFallbackCandidates },
+    { "max_fallback_candidates", s.maxFallbackCandidates },
+    { "fallback_max_elev_m", s.fallbackMaxElevM },
+    { "min_settlement_angle_rad", s.minSettlementAngleRad },
+    { "min_wonder_angle_rad", s.minWonderAngleRad },
+    { "min_playable_height_m", s.minPlayableHeightM },
+    { "max_playable_height_m", s.maxPlayableHeightM },
+    { "port_pad_radius_m", s.portPadRadiusM },
+    { "port_skirt_m", s.portSkirtM },
+    { "town_pad_radius_m", s.townPadRadiusM },
+    { "town_skirt_m", s.townSkirtM },
+    { "village_pad_radius_m", s.villagePadRadiusM },
+    { "village_skirt_m", s.villageSkirtM },
+    { "outpost_pad_radius_m", s.outpostPadRadiusM },
+    { "outpost_skirt_m", s.outpostSkirtM },
+    { "tribe_pad_radius_m", s.tribePadRadiusM },
+    { "tribe_skirt_m", s.tribeSkirtM },
+  };
+  const auto& ts = t.terrainSynthesis;
+  doc["terrain_synthesis"] = {
+    { "ridge_freq_per_m", ts.ridgeFreqPerM },
+    { "broad_freq_per_m", ts.broadFreqPerM },
+    { "karst_freq_per_m", ts.karstFreqPerM },
+    { "micro_freq_per_m", ts.microFreqPerM },
+    { "tropospheric_lapse_rate_c_per_m", ts.troposphericLapseRateCPerM },
+    { "snowline_fallback_m", ts.snowlineFallbackM },
+    { "snowline_max_m", ts.snowlineMaxM },
+    { "sea_blend_half_width_m", ts.seaBlendHalfWidthM },
+    { "broad_amp_m", ts.broadAmpM },
+    { "shaped_relief_weight", ts.shapedReliefWeight },
+    { "micro_amp_m", ts.microAmpM },
+    { "road_base_half_width_m", ts.roadBaseHalfWidthM },
+    { "road_traffic_half_width_bonus_m", ts.roadTrafficHalfWidthBonusM },
+    { "road_max_meander_m", ts.roadMaxMeanderM },
+    { "road_meander_frac", ts.roadMeanderFrac },
+  };
+  const auto& cs = t.chunkSpawns;
+  doc["chunk_spawns"] = {
+    { "max_flora_per_chunk", cs.maxFloraPerChunk },
+    { "max_outcrops_per_chunk", cs.maxOutcropsPerChunk },
+    { "max_vibe_props_per_chunk", cs.maxVibePropsPerChunk },
+    { "self_thinning_grid_res", cs.selfThinningGridRes },
+    { "wonder_search_radius_mult", cs.wonderSearchRadiusMult },
+    { "flora_min_above_water_m", cs.floraMinAboveWaterM },
+    { "flora_snowline_buffer_m", cs.floraSnowlineBufferM },
+    { "flora_stand_noise_riparian", cs.floraStandNoiseRiparian },
+    { "flora_stand_noise_monoculture", cs.floraStandNoiseMonoculture },
+    { "flora_stand_noise_understory", cs.floraStandNoiseUnderstory },
+    { "flora_stand_noise_sparse", cs.floraStandNoiseSparse },
+    { "flora_stand_noise_default", cs.floraStandNoiseDefault },
+    { "outcrop_cluster_elev_mid_m", cs.outcropClusterElevMidM },
+    { "outcrop_cluster_elev_high_m", cs.outcropClusterElevHighM },
+    { "outcrop_cluster_slope_mid_deg", cs.outcropClusterSlopeMidDeg },
+    { "outcrop_cluster_slope_high_deg", cs.outcropClusterSlopeHighDeg },
+    { "vibe_max_slope_deg", cs.vibeMaxSlopeDeg },
+    { "wonder_structure_chance", cs.wonderStructureChance },
+    { "cluttered_prop_substrings", cs.clutteredPropSubstrings },
+  };
+  return doc.dump(2) + "\n";
 }
 } // namespace Derivia::WorldGen

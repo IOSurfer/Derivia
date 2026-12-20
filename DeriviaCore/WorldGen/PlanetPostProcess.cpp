@@ -337,6 +337,46 @@ void RecomputePlanetLandforms(const Math::SurfaceGrid& grid, const Geo::Planetar
   derived.cellLandformPrimaryWeight = std::move(field.primaryBlendWeight);
 }
 
+void RebuildPlanetSpatialIndices(PlanetDerivedData& derived)
+{
+  derived.maxWonderRadiusM = 0.0;
+  if (derived.placedWonders.empty())
+  {
+    derived.wonderIndex.Clear();
+  }
+  else
+  {
+    std::vector<Eigen::Vector3d> pts;
+    pts.reserve(derived.placedWonders.size());
+    for (const auto& pw : derived.placedWonders)
+    {
+      pts.push_back(pw.sphereDir);
+      if (pw.radiusM > derived.maxWonderRadiusM)
+        derived.maxWonderRadiusM = pw.radiusM;
+    }
+    derived.wonderIndex.Build(pts, 4);
+  }
+
+  derived.maxSettlementOuterRadiusM = 0.0;
+  if (derived.placedSettlements.empty())
+  {
+    derived.settlementIndex.Clear();
+  }
+  else
+  {
+    std::vector<Eigen::Vector3d> pts;
+    pts.reserve(derived.placedSettlements.size());
+    for (const auto& ps : derived.placedSettlements)
+    {
+      pts.push_back(ps.sphereDir);
+      const double outerR = ps.padRadiusM + ps.blendSkirtM;
+      if (outerR > derived.maxSettlementOuterRadiusM)
+        derived.maxSettlementOuterRadiusM = outerR;
+    }
+    derived.settlementIndex.Build(pts, 4);
+  }
+}
+
 void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
                                const Geo::PlanetarySurface& surface,
                                const Geo::CivState* civ,
@@ -438,7 +478,10 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   derived.placedWonders.clear();
   derived.wonderCandidateCounts.clear();
   if (!wg || wg->wonders.empty())
+  {
+    RebuildPlanetSpatialIndices(derived);
     return;
+  }
 
   for (const auto& wd : wg->wonders)
   {
@@ -713,5 +756,7 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
     pad.lithologyId = lId;
     derived.placedSettlements.push_back(std::move(pad));
   }
+
+  RebuildPlanetSpatialIndices(derived);
 }
 } // namespace Derivia::WorldGen

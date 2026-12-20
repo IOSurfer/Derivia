@@ -5,8 +5,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
@@ -579,7 +584,240 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
   const fs::path tuningPath = root / "worldgen_tuning.json";
   if (fs::exists(tuningPath))
     wg.tuning = LoadWorldGenTuningFile(tuningPath.string());
+  wg.contentHash = ComputeWorldGenContentHash(wg);
   return wg;
+}
+
+namespace
+{
+void FnvBytes(std::uint64_t& h, const void* data, size_t len)
+{
+  const auto* p = static_cast<const unsigned char*>(data);
+  for (size_t i = 0; i < len; ++i)
+  {
+    h ^= static_cast<std::uint64_t>(p[i]);
+    h *= 0x100000001b3ULL;
+  }
+}
+
+void FnvStr(std::uint64_t& h, const std::string& s)
+{
+  const std::uint64_t len = s.size();
+  FnvBytes(h, &len, sizeof(len));
+  if (!s.empty())
+    FnvBytes(h, s.data(), s.size());
+}
+
+void FnvInt(std::uint64_t& h, int v)
+{
+  const std::int32_t x = static_cast<std::int32_t>(v);
+  FnvBytes(h, &x, sizeof(x));
+}
+
+void FnvBool(std::uint64_t& h, bool v)
+{
+  const unsigned char b = v ? 1 : 0;
+  FnvBytes(h, &b, sizeof(b));
+}
+
+void FnvDouble(std::uint64_t& h, double v)
+{
+  if (v == 0.0)
+    v = 0.0; // Canonicalize -0.0 to +0.0.
+  const std::int64_t q = static_cast<std::int64_t>(std::llround(v * 1.0e6));
+  FnvBytes(h, &q, sizeof(q));
+}
+
+void FnvStrVec(std::uint64_t& h, const std::vector<std::string>& vec)
+{
+  FnvInt(h, static_cast<int>(vec.size()));
+  for (const auto& s : vec)
+    FnvStr(h, s);
+}
+
+void FnvEnvPred(std::uint64_t& h, const EnvPredicate& p)
+{
+  FnvBool(h, p.hasMinTemp);
+  FnvDouble(h, p.minTempC);
+  FnvBool(h, p.hasMaxTemp);
+  FnvDouble(h, p.maxTempC);
+  FnvBool(h, p.hasMinPrecip);
+  FnvDouble(h, p.minPrecipM);
+  FnvBool(h, p.hasMaxPrecip);
+  FnvDouble(h, p.maxPrecipM);
+  FnvBool(h, p.hasMinElev);
+  FnvDouble(h, p.minElevM);
+  FnvBool(h, p.hasMaxElev);
+  FnvDouble(h, p.maxElevM);
+  FnvDouble(h, p.maxSlopeDeg);
+  FnvDouble(h, p.minSoilM);
+  FnvStrVec(h, p.lithologies);
+}
+} // namespace
+
+std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
+{
+  std::uint64_t h = 0xcbf29ce484222325ULL;
+  FnvStr(h, SerializeWorldGenTuningJson(wg.tuning));
+
+  FnvInt(h, static_cast<int>(wg.lithologies.size()));
+  for (const auto& l : wg.lithologies)
+  {
+    FnvStr(h, l.id);
+    FnvStr(h, l.sourceLithology);
+    FnvInt(h, l.shaderPattern);
+    FnvDouble(h, l.weatheringSens);
+    FnvDouble(h, l.grainScale);
+    FnvDouble(h, l.foldSusceptibility);
+    FnvDouble(h, l.faultSusceptibility);
+    FnvDouble(h, l.porosityDiffusivity);
+    FnvStrVec(h, l.tags);
+  }
+
+  FnvInt(h, static_cast<int>(wg.landforms.size()));
+  for (const auto& lf : wg.landforms)
+  {
+    FnvStr(h, lf.id);
+    FnvDouble(h, lf.ridgeWeight);
+    FnvDouble(h, lf.ridgePower);
+    FnvDouble(h, lf.terraceStrength);
+    FnvDouble(h, lf.terraceStepM);
+    FnvDouble(h, lf.mesaPower);
+    FnvDouble(h, lf.canyonDepthM);
+    FnvDouble(h, lf.karstWeight);
+    FnvDouble(h, lf.glacierCarve);
+    FnvDouble(h, lf.flatness);
+    FnvDouble(h, lf.reliefAmpM);
+    FnvStr(h, lf.terrainGraphJson);
+    FnvStrVec(h, lf.tags);
+  }
+
+  FnvInt(h, static_cast<int>(wg.biomes.size()));
+  for (const auto& b : wg.biomes)
+  {
+    FnvStr(h, b.id);
+    FnvInt(h, b.priority);
+    FnvBool(h, b.hasMinTemp);
+    FnvDouble(h, b.minTempC);
+    FnvBool(h, b.hasMaxTemp);
+    FnvDouble(h, b.maxTempC);
+    FnvBool(h, b.hasMinPrecip);
+    FnvDouble(h, b.minPrecipM);
+    FnvBool(h, b.hasMaxPrecip);
+    FnvDouble(h, b.maxPrecipM);
+    FnvDouble(h, b.soilDepthM);
+    FnvStrVec(h, b.tags);
+  }
+
+  FnvInt(h, static_cast<int>(wg.flora.size()));
+  for (const auto& f : wg.flora)
+  {
+    FnvStr(h, f.id);
+    FnvStr(h, f.grammar);
+    FnvDouble(h, f.heightM);
+    FnvDouble(h, f.minMaturity);
+    FnvDouble(h, f.maxMaturity);
+    FnvStrVec(h, f.tags);
+  }
+
+  FnvInt(h, static_cast<int>(wg.props.size()));
+  for (const auto& p : wg.props)
+  {
+    FnvStr(h, p.id);
+    FnvStr(h, p.archetype);
+    FnvDouble(h, p.minScale);
+    FnvDouble(h, p.maxScale);
+    FnvStrVec(h, p.tags);
+  }
+
+  FnvInt(h, static_cast<int>(wg.wonders.size()));
+  for (const auto& w : wg.wonders)
+  {
+    FnvStr(h, w.id);
+    FnvStr(h, w.sdfStamp);
+    FnvDouble(h, w.radiusM);
+    FnvDouble(h, w.reliefM);
+    FnvInt(h, w.maxInstances);
+    FnvDouble(h, w.minSpacingKm);
+    FnvDouble(h, w.oreDensity);
+    FnvDouble(h, w.floraDensityMult);
+    FnvStrVec(h, w.tags);
+  }
+
+  FnvDouble(h, wg.competition.competitionTemp);
+  FnvDouble(h, wg.competition.coherenceFreq);
+  FnvInt(h, wg.competition.mrfIterations);
+  FnvDouble(h, wg.competition.mrfCoherence);
+  FnvDouble(h, wg.competition.mrfAdjacencyStrength);
+  FnvInt(h, static_cast<int>(wg.competition.adjacencies.size()));
+  for (const auto& adj : wg.competition.adjacencies)
+  {
+    FnvStr(h, adj.fromId);
+    FnvStr(h, adj.toId);
+    FnvDouble(h, adj.bonus);
+  }
+  FnvInt(h, static_cast<int>(wg.competition.rules.size()));
+  for (const auto& r : wg.competition.rules)
+  {
+    FnvStr(h, r.landformId);
+    FnvDouble(h, r.weight);
+    FnvEnvPred(h, r.pred);
+    FnvBool(h, r.hasMaxCoastal);
+    FnvDouble(h, r.maxCoastal);
+    FnvStr(h, r.distGraphJson);
+  }
+
+  FnvInt(h, static_cast<int>(wg.floraRules.size()));
+  for (const auto& fr : wg.floraRules)
+  {
+    FnvStr(h, fr.id);
+    FnvStrVec(h, fr.targetTagsAll);
+    FnvStrVec(h, fr.targetTagsAny);
+    FnvStrVec(h, fr.excludeTags);
+    FnvEnvPred(h, fr.pred);
+    FnvDouble(h, fr.densityPerChunk);
+    FnvStr(h, fr.distributionMode);
+    FnvDouble(h, fr.minSpacingM);
+    FnvDouble(h, fr.patchScaleM);
+  }
+
+  FnvInt(h, static_cast<int>(wg.biomeFloraOverrides.size()));
+  for (const auto& ov : wg.biomeFloraOverrides)
+  {
+    FnvStr(h, ov.biomeId);
+    FnvStrVec(h, ov.suppressTags);
+    FnvInt(h, static_cast<int>(ov.speciesMultipliers.size()));
+    for (const auto& [k, v] : ov.speciesMultipliers)
+    {
+      FnvStr(h, k);
+      FnvDouble(h, v);
+    }
+  }
+
+  FnvInt(h, static_cast<int>(wg.propRules.size()));
+  for (const auto& pr : wg.propRules)
+  {
+    FnvStr(h, pr.id);
+    FnvStrVec(h, pr.targetTagsAll);
+    FnvStrVec(h, pr.targetTagsAny);
+    FnvEnvPred(h, pr.pred);
+    FnvDouble(h, pr.densityPerChunk);
+  }
+
+  FnvInt(h, static_cast<int>(wg.outcropRules.size()));
+  for (const auto& oru : wg.outcropRules)
+  {
+    FnvStr(h, oru.id);
+    FnvStr(h, oru.lithologyId);
+    FnvEnvPred(h, oru.pred);
+    FnvDouble(h, oru.densityPerChunk);
+    FnvDouble(h, oru.minWeathering);
+    FnvDouble(h, oru.maxWeathering);
+  }
+
+  std::ostringstream oss;
+  oss << std::hex << std::setfill('0') << std::setw(16) << h;
+  return oss.str();
 }
 
 bool HasTag(const std::vector<std::string>& tags, const std::string& tag)

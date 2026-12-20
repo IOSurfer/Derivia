@@ -1,6 +1,7 @@
 ﻿#include "DeriviaCore/WorldGen/RuleGraph.hpp"
 
 #include "DeriviaCore/Math/Noise.hpp"
+#include "DeriviaCore/Math/Spatial/SpatialHashGrid.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -2570,28 +2571,31 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double minR = std::max(1.0, GetDoubleParam(n, def, "min_radius_m", 10.0));
       const double sMin = GetDoubleParam(n, def, "scale_min", 0.72);
       const double sMax = std::max(sMin, GetDoubleParam(n, def, "scale_max", 1.28));
-      const double minR2 = minR * minR;
       std::vector<PointCandidate> outPts;
       const int inCnt = pIn ? static_cast<int>(pIn->size()) : 0;
-      if (pIn)
+      if (pIn && !pIn->empty())
       {
         std::vector<PointCandidate> sorted = *pIn;
         std::sort(sorted.begin(), sorted.end(), [](const PointCandidate& a, const PointCandidate& b) { return a.fitness > b.fitness; });
+        double minX = sorted.front().wx, maxX = sorted.front().wx;
+        double minZ = sorted.front().wz, maxZ = sorted.front().wz;
+        for (const auto& pc : sorted)
+        {
+          minX = std::min(minX, pc.wx);
+          maxX = std::max(maxX, pc.wx);
+          minZ = std::min(minZ, pc.wz);
+          maxZ = std::max(maxZ, pc.wz);
+        }
+        const double span = std::max({ 1.0, maxX - minX, maxZ - minZ });
+        Derivia::Math::Spatial::DynamicHashGrid2 hashGrid;
+        hashGrid.Reset(minX, minZ, span, std::max(1.0, minR));
         for (auto pc : sorted)
         {
-          bool clash = false;
-          for (const auto& kept : outPts)
-          {
-            const double dx = pc.wx - kept.wx;
-            const double dz = pc.wz - kept.wz;
-            if (dx * dx + dz * dz < minR2)
-            {
-              clash = true;
-              break;
-            }
-          }
+          // Exact parity with dist < minR: pairRadiusBlend=0.5 * (minR + minR) == minR.
+          const bool clash = hashGrid.HasConflict(pc.wx, pc.wz, minR, 0.5);
           if (!clash)
           {
+            hashGrid.Insert(pc.wx, pc.wz, minR);
             pc.scale = sMin + (sMax - sMin) * Hash01(pc.hashId ^ 0xCAFEULL);
             outPts.push_back(pc);
           }
@@ -3036,11 +3040,31 @@ ExplainResult RuleGraphEngine::ExplainPoint(const std::string& graphJson,
     PointCandidate pc;
   };
   std::vector<NearCand> cands;
-  for (const auto& pc : es.allCandidates)
+  constexpr double kExplainQueryRadiusM = 22.0;
+  if (es.allCandidates.size() > 64)
   {
-    const double d = std::hypot(pc.wx - queryWx, pc.wz - queryWz);
-    if (d <= 22.0)
-      cands.push_back({ d, pc });
+    std::vector<Eigen::Vector2d> pts;
+    pts.reserve(es.allCandidates.size());
+    for (const auto& pc : es.allCandidates)
+      pts.emplace_back(pc.wx, pc.wz);
+    Derivia::Math::Spatial::CompactHashGrid2 grid2;
+    grid2.Build(pts, kExplainQueryRadiusM);
+    grid2.QueryRadius(Eigen::Vector2d(queryWx, queryWz),
+                      kExplainQueryRadiusM,
+                      [&](int idx, double distSq)
+                      {
+                        cands.push_back({ std::sqrt(distSq), es.allCandidates[idx] });
+                        return true;
+                      });
+  }
+  else
+  {
+    for (const auto& pc : es.allCandidates)
+    {
+      const double d = std::hypot(pc.wx - queryWx, pc.wz - queryWz);
+      if (d <= kExplainQueryRadiusM)
+        cands.push_back({ d, pc });
+    }
   }
   std::sort(cands.begin(), cands.end(), [](const NearCand& a, const NearCand& b) { return a.dist < b.dist; });
   const int limit = std::min<int>(8, static_cast<int>(cands.size()));

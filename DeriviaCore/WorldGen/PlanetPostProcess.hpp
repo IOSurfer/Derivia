@@ -2,6 +2,7 @@
 
 #include "DeriviaCore/Geoscience/Civilization.hpp"
 #include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/Math/Spatial/KdTree.hpp"
 #include "DeriviaCore/Math/Sphere/Grid.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
@@ -116,7 +117,14 @@ struct PlanetDerivedData
   std::vector<PlacedWonder> placedWonders;
   std::vector<PlacedSettlementPad> placedSettlements;
   std::map<std::string, int> wonderCandidateCounts;
+  Math::Spatial::KdTree3 wonderIndex;     ///< Prebuilt 3D KD-tree over placedWonders sphere directions.
+  Math::Spatial::KdTree3 settlementIndex; ///< Prebuilt 3D KD-tree over placedSettlements sphere directions.
+  double maxWonderRadiusM = 0.0;          ///< Maximum wonder footprint radius for conservative sphere queries (m).
+  double maxSettlementOuterRadiusM = 0.0; ///< Maximum settlement plateau + skirt radius (m).
 };
+
+/// Rebuild wonder and settlement 3D KD-tree spatial indices on derived data.
+void RebuildPlanetSpatialIndices(PlanetDerivedData& derived);
 
 /// Extract Barnes (2014) Priority-Flood hydrology, Strahler orders (1..6), and 2-ring incident index.
 HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const HydrologyTuning* tuning = nullptr);

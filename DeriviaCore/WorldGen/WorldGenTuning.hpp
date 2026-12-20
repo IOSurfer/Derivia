@@ -149,4 +149,10 @@ struct WorldGenTuning
 
 /// Load WorldGenTuning from JSON (supports partial files; missing keys keep calibrated defaults).
 WorldGenTuning LoadWorldGenTuningFile(const std::string& jsonPath);
+
+/// Parse WorldGenTuning from a JSON string (throws std::exception on invalid JSON).
+WorldGenTuning ParseWorldGenTuningJson(const std::string& jsonText);
+
+/// Serialize WorldGenTuning to canonical pretty-printed JSON matching Data/worldgen_tuning.json.
+std::string SerializeWorldGenTuningJson(const WorldGenTuning& tuning);
 } // namespace Derivia::WorldGen
