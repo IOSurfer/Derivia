@@ -294,6 +294,11 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
   pi.latitudeAbs.resize(n);
   pi.rainShadow.resize(n);
   pi.sedimentIndex.resize(n);
+  pi.snowlineM.resize(n);
+  pi.snowlineExcessM.resize(n);
+  pi.iceThicknessM.resize(n);
+  pi.windSpeedMS.resize(n);
+  pi.subsidenceMS.resize(n);
   for (int i = 0; i < n; ++i)
   {
     const auto& nbs = grid.Neighbors(i);
@@ -321,6 +326,12 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
     pi.latitudeAbs[i] = (i < static_cast<int>(derived.topology.latitudeAbs.size())) ? derived.topology.latitudeAbs[i]
                                                                                     : std::abs(std::asin(std::clamp(d.z(), -1.0, 1.0)) * (180.0 / std::numbers::pi));
     pi.rainShadow[i] = (i < static_cast<int>(derived.topology.rainShadow.size())) ? derived.topology.rainShadow[i] : 0.0;
+    const double cellSnowM = std::clamp(cs.elevationMeters + cs.temperatureC / 0.0065, 0.0, 9000.0);
+    pi.snowlineM[i] = cellSnowM;
+    pi.snowlineExcessM[i] = cs.elevationMeters - cellSnowM;
+    pi.iceThicknessM[i] = std::max(0.0, cs.iceThicknessMeters);
+    pi.windSpeedMS[i] = cs.surfaceWindMS.norm();
+    pi.subsidenceMS[i] = std::max(0.0, -cs.verticalWindMS);
     if (pi.isLand[i] != 0)
     {
       const double drainSupply = std::clamp(std::log10(1.0 + std::max(0.0, cs.drainageAreaM2) / 1.0e8) / 4.0, 0.0, 1.0);

@@ -1,0 +1,130 @@
+---
+name: design-verify-landform
+description: >-
+  Design, author, tune, and verify realistic planetary landform distribution graphs (.dist.json)
+  and local terrain morphology graphs (.terrain.json) in Derivia + The Uncharted Earth using
+  physical geomorphology principles, pure-terrain isolation mode, and automated seam/visual audits.
+---
+
+# Landform Genesis, Rule-Graph Authoring & Pure-Terrain Verification
+
+Use this skill whenever creating, upgrading, or batch-producing a landform (`<landform_id>`).
+Every landform MUST pass **both** planetary genesis distribution validation (`.dist.json`) and
+local pure-terrain morphology & seam validation (`.terrain.json`) with Wonders, Flora, Settlements,
+and Roads disabled (`set_worldgen_layer_flags(false, false, false, false)`) before being committed.
+
+## 1. End-to-End Closed-Loop Workflow
+
+```mermaid
+flowchart LR
+    A["1. Physical Genesis & Scale Spec"] --> B["2. Planet Distribution DAG (.dist.json)"]
+    B --> C["3. Local Morphology DAG (.terrain.json)"]
+    C --> D["4. Missing Operator? Extend DeriviaCore C++"]
+    D --> E["5. 1-Command Audit & 7 Pure-Terrain Shots"]
+    E --> F{"6. Pass Quantitative & Visual Gates?"}
+    F -- "No (tune params / fix seam)" --> B
+    F -- "Yes" --> G["7. Bind in landforms.json & Commit"]
+```
+
+## 2. Six Empirical Laws (Mandatory Guardrails for All Models)
+
+These six laws were uncovered and verified across 6 mutually orthogonal geomorphology benchmarks
+(`alluvial_river_plain`, `barchan_dune_field`, `karst_tower_peaks`, `glacial_arete_uvalley`,
+`coastal_sea_cliffs`, `cuesta_ridge_valley`):
+
+1. **Discrete Coastal Hop Scaling (`coastal_dist = distHops / 6.0`)**:
+   - Ocean cells have `coastal_dist = 0.0`.
+   - **1st-ring coastal land cells ALWAYS have `coastal_dist = 1/6 = 0.1667`**; 2nd-ring `= 0.3333`; 3rd-ring `= 0.5000`; $\ge 6$ hops inland `= 1.0`.
+   - Never set `ramp_down` `max_val < 0.22` on coastal landforms or 100% of land cells will score `0`! For strict 1st-ring ocean margins (`coastal_sea_cliffs`, `fjord_trough`), use `ResponseCurve(mode="ramp_down", min_val=0.18, max_val=0.28..0.32)`.
+   - Also remember `glob.tpi_1ring` and `glob.relief_1ring` include `-4000 m` ocean neighbors; for land-only neighborhood relief/TPI on lowlands, use `SphereNeighborhood(field=cell.elev_m, op="diff_from_mean" | "max", land_only=true)`.
+2. **Continental Rain-Shadow Aridity–Elevation Coupling**:
+   - On Derivia's coupled ocean-advection L4 planet (~`861` land cells out of `2,562`), hyper-arid cells (`precip_m < 0.28 m/yr`) sit predominantly in continental rain-shadow interiors at `elev_m = 400..2250 m` and `temp_c = 0..24 °C` (analogous to Earth's Tarim/Taklamakan/Gobi).
+   - Never restrict general arid landforms (`erg_dune_sea`, `barchan_dune_field`, `yardang_ridges`, `badlands_gullies`) to `elev_m < 500 m` or `temp_c > 16 °C`; allow `temp_c` `ramp_up(-1.5 .. 11.0 °C)` and `elev_m` up to `2250 m` so only polar ice deserts are excluded.
+3. **Unified Planetary Elevation Datum (`InputMacroElev.relief_gain = 1.0`)**:
+   - Always set `"relief_gain": 1.0` on `InputMacroElev` in every live-world `.terrain.json`!
+   - Scaling `macro.elev` by `< 1.0` scales the entire altitude above sea level (`mElev / vScale`), dropping high-elevation cells hundreds of meters below adjacent landforms and misaligning `climate.snowline_m` and `riverWaterY`. Control local flatness via `AlluvialSmooth2D` and bounded local operator amplitudes.
+4. **Exogenous River Clearance & Downward Incision**:
+   - Any planet cell can be crossed by an exogenous macro river (`climate.river_mask > 0`, e.g., the Nile crossing a dune sea or the Li River crossing Guilin karst).
+   - Whenever a graph adds positive local relief $\Delta h > 0$ (`AeolianDune2D`, `KarstTower2D`, `TiltedStrata2D`, domes/cones), multiply $\Delta h$ by `1.0 - smoothstep(0.02, 0.45, climate.river_mask)`, pass the combined height through `ValleyCarve(depth_m=6..9, flat_bed_strength=0.92..0.95)` driven by `climate.river_mask`, and wire `OutputTerrain.water_mask` (`climate.river_mask` or `max(local_water, climate.river_mask)`). Otherwise water triangles will paint blue water climbing up dune or tower flanks!
+5. **Seam-Safety Invariant (`LIVE_SEAM max_edge_diff <= 0.05 m`)**:
+   - `RuleGraphEngine::EvaluateHeightGrid` automatically sizes its chunk halo (up to `16` cells) to cover the exact domain of dependence of `DomainWarp2D(warp_amp <= 36 m)`, `ThermalTalus2D(iterations <= 3)`, `AlluvialSmooth2D(iterations <= 3)`, and `InputSlope`, guaranteeing `0.00000 m` seam on single-landform borders (`<= 0.03 m` on partial-blend borders).
+   - **NEVER wire `StreamErosion2D.height` into `OutputTerrain.height`** (`StreamErosion2D` routes global D8 flow across the full grid width, causing `0.3–0.6 m` chunk steps; the static Linter emits a seam warning if detected). You MAY wire `height -> StreamErosion2D` and use `StreamErosion2D.flow_mask -> OutputTerrain.flow_mask` for rainwash gully shading.
+6. **Softmax Anti-Crush & Weight Calibration**:
+   - `CustomExpr` bytecode VM supports `clamp, min, max, abs, sqrt, pow, sin, cos, exp, log, floor, fract, step, smoothstep, mix` and variables `a, b, c, d, p1, p2, x, z, pi` — **never use ternary `?:`**.
+   - Keep hard physical zero-gates outside and take a fractional power of soft factors inside:
+     $$s = \operatorname{clamp}\!\left(g_{\text{hard}} \cdot \bigl(\max(f_1 f_2 f_3, 0)\bigr)^{0.72} \cdot \eta_{\text{noise}},\, 0,\, 1\right)$$
+   - Put `"weight"` (`1.3 .. 3.6`) and `"coherence"` (`1.1 .. 1.6`) inside `OutputSuitability.params` so `winner_pct` lands in its realistic abundance band (`2%–5%` specialized landforms; `5%–12%` major regional landforms).
+
+## 3. Complete Operator Pin & Parameter Reference
+
+### 3.1 Planetary Distribution Nodes (`.dist.json`)
+| Node `type` | Input Pins | Output Pins | Key `params` |
+| :--- | :--- | :--- | :--- |
+| `InputPlanetCell` | — | `elev_m`, `temp_c`, `precip_m`, `weathering`, `tectonic_strain`, `crust_age`, `coastal_dist`, `sediment_index`, `snowline_m`, `snowline_excess_m`, `ice_thickness_m`, `wind_speed`, `subsidence` | `{}` |
+| `InputPlanetGlobal` | — | `tpi_1ring`, `tpi_3ring`, `relief_1ring`, `basin_enclosure`, `river_order`, `latitude_abs`, `rain_shadow`, `river_discharge` | `{}` |
+| `InputLithologyMask` | — | `match` | `lithology` (`"Sedimentary"`, `"Limestone"`, `"Granitic"`, `"Basaltic"`, `"Gneiss"`, `"HydrothermalVein"`), `fallback_floor` (`0.05..0.68`) |
+| `SphereNeighborhood` | `field` | `out` | `op` (`"mean"`, `"max"`, `"min"`, `"diff_from_mean"`, `"diff_from_max"`, `"fraction_above"`), `radius_hops` (`1..4`), `threshold`, `land_only` (`true`/`false`) |
+| `SphereDistanceField` | `mask` | `dist_norm` | `threshold` (`0.3..0.6`), `max_hops` (`2..8`), `invert` (`false`) |
+| `SphereNoise3D` | `amp_mod`, `freq_mod` | `value` | `freq` (`1.5..4.0`), `octaves` (`2..4`), `amp` (`0.18..0.35`), `offset` (`0.88..0.94`), `seed_offset` |
+| `ResponseCurve` | `field` | `fitness` | `mode` (`"ramp_up"`, `"ramp_down"`, `"bell"`), `min_val`, `opt_low`, `opt_high`, `max_val` (`ramp_*` uses `min_val..max_val` only!) |
+| `OutputSuitability` | `suitability` | — | `weight` (`1.0..3.8`), `coherence` (`1.0..1.7`) |
+
+### 3.2 Local Pure-Terrain Morphology Nodes (`.terrain.json`)
+| Node `type` | Input Pins | Output Pins | Key `params` & Physical Role |
+| :--- | :--- | :--- | :--- |
+| `InputMacroElev` | — | `elev`, `signed_elev` | `relief_gain: 1.0` (`elev >= 2.5 m` for inland; `signed_elev < 0` offshore for coastal/fjord graphs) |
+| `InputClimate` | — | `temp_c`, `precip_m`, `river_mask`, `snowline_m`, `river_discharge`, `wind_x`, `wind_z`, `wind_speed` | Local projected prevailing wind `(wind_x, wind_z)` & routed macro river fields |
+| `InputGeology` | — | `weathering`, `tectonic_strain`, `crust_age`, `coastal_dist`, `slope_dir_x`, `slope_dir_z`, `strike_x`, `strike_z` | 96 m regional downhill vector `(slope_dir_x, slope_dir_z)` & orthogonal tectonic strike `(strike_x, strike_z)` |
+| `MeanderBelt2D` | `amp_mod`, `freq_mod` | `channel_mask`, `levee_mask`, `oxbow_mask`, `floodplain_mask`, `bank_asym` | `belt_freq`, `channel_width_m`, `floodplain_width_m`, `warp_amp_m`, `oxbow_strength`, `align_to_river` (`true`) — macro-river-coupled meandering trunk, asymmetrical cut-bank/point-bar, levee-detached crescent oxbows |
+| `AeolianDune2D` | `amp_mod` | `dune_height`, `slipface_mask`, `crest_mask`, `interdune_mask` | `wavelength_m` (`85..220`), `height_m` (`10..42`), `stoss_ratio` (`0.65..0.78`), `crescent_bow` (`0.0..0.75`), `interdune_flat` (`0.15..0.40`), `ripple_amp_m`, `align_to_wind` (`true`) — enforces $\le 33^\circ$ dry-sand angle of repose |
+| `KarstTower2D` | `amp_mod`, `density_mod` | `tower_height`, `doline_depth`, `joint_mask`, `cell_hash` | `cell_size_m` (`90..180`), `tower_height_m` (`45..110`), `doline_depth_m` (`6..18`), `tower_coverage` (`0.35..0.75`), `cone_steepness` (`1.6..2.8`), `warp_amp_m`, `jitter` |
+| `GlacialTrough2D` | `height`, `ice_mod` | `height`, `trough_mask`, `arete_mask`, `tarn_mask`, `moraine_mask` | `trough_spacing_m` (`260..460`), `trough_half_width_m` (`70..140`), `trough_depth_m` (`40..95`), `u_exponent` (`2.1..3.0`), `arete_height_m`, `arete_sharpness`, `cirque_strength` |
+| `CoastalProfile2D` | `signed_elev`, `rough_mod` | `height`, `cliff_mask`, `platform_mask`, `beach_mask`, `stack_mask` | `cliff_height_m` (`24..75`), `cliff_steepness` (`0.75..0.94`), `platform_width_m` (`24..65`), `bay_indent_m`, `bay_freq`, `stack_strength`, `beach_strength` — auto-centers Lab & verifier on `y = 0 m` shoreline |
+| `TiltedStrata2D` | `base_height`, `strain_mod` | `height`, `scarp_mask`, `dip_mask`, `vale_mask` | `bed_wavelength_m` (`120..260`), `relief_m` (`25..75`), `dip_ratio` (`0.70..0.86`), `fold_warp_m`, `bed_steps` (`3..6`), `align_to_strike` (`true`) |
+| `AlluvialSmooth2D` | `height`, `mask` | `height`, `deposition_mask` | `iterations` (`1..3`), `max_slope_deg` (`4..12`), `strength`, `fill_bias` — floodplain / playa / corrosion-plain leveling |
+| `ThermalTalus2D` | `height`, `strength_mod` | `height`, `talus_mask` | `iterations` (`1..3`), `talus_angle_deg` (`32..62`), `strength` (`0.08..0.40`) — basal scree aprons |
+| `Terrace` | `field`, `strength_mod` | `field` | `step_m` (`8..28`), `strength` (`0.4..0.92`), `hardness` (`0.5..0.9`), `jitter_m` — horizontal lava/limestone benches |
+| `ValleyCarve` | `height`, `river_mask`, `depth_mod` | `height` | `depth_m` (`5..16`), `flat_bed_strength` (`0.85..0.95`), `levee_height_m`, `floodplain_flatness` — downward-only river incision |
+| `NoiseFbm2D` / `NoiseRidged2D` / `VoronoiField2D` / `DomainWarp2D` | `amp_mod`, `freq_mod` / `field` | `value` / `field` | `freq`, `octaves`, `amp`, `warp_amp` (`<= 36 m`), `mode` (`"f1"`, `"edge"`, `"crater"`) |
+| `MathCombine` / `CustomExpr` / `ClampRemap` / `MaskBlend` | `a, b` / `a, b, c, d` / `field` / `a, b, mask` | `out` / `field` | `op` (`"add"`, `"sub"`, `"mul"`, `"min"`, `"max"`, `"lerp"`), `expr` |
+| `OutputTerrain` | `height`, `moisture`, `talus_mask`, `flow_mask`, `water_mask` | — | Terminal sink for `.terrain.json` |
+
+## 4. Verification Command & Quantitative Pass Gates
+
+Always run the turnkey verification harness (without `--headless` so Vulkan Forward+ renders all 7 pure-terrain screenshots with Wonders/Flora/Settlements/Roads automatically OFF):
+
+```powershell
+& "C:\Users\zzh\Downloads\Godot_v4.3-stable_win64.exe\Godot_v4.3-stable_win64_console.exe" `
+  --path "D:\CProject\TheUnchartedEarth\game" `
+  --script "D:\CProject\TheUnchartedEarth\tools\verify_landform.gd" `
+  -- "--landform=<id>" "--out=<absolute_output_dir>"
+```
+
+Use `--audit-only` during fast parameter tuning (~3 s/landform), then run full GPU capture and inspect all **7 PNGs** via `read_file`:
+1. **Static Lint Gate**: `VALIDATE terrain_ok=true errs=[] warns=[]` and `VALIDATE dist_ok=true errs=[] warns=[]`.
+2. **Planet Genesis Gate (`DIST_EVAL` & `<id>_lab_dist.png`)**: `winner_pct` within target abundance band (`1.5%–12%`); `SAMPLE_CELL` elevation, temperature, precipitation, and lithology match real-world genesis.
+3. **Multi-Seed Morphology Gate (`EVAL` across seeds `20261219, 1337, 9001` at `512m` & `1024m`)**: Relief, `flat(<15°)%`, `cliff(>42°)%`, and `p90` slope match target geomorphology and stay consistent (`< 25%` drift) across seeds.
+4. **Live Chunk Seam Gate (`LIVE_SEAM`)**: `matched == 72` and `max_edge_diff <= 0.05000 m` (target `0.00000 m – 0.03000 m`).
+5. **Pure-Terrain Visual Gate (`read_file` on all 7 PNGs)**:
+   - `<id>_lab_{material,clay,contour,slope}.png`: unmistakable textbook 3D silhouette in clay & contour views; no corrugated 1D sine stripes, no needle spikes, no floating water.
+   - `<id>_world_{aerial,eye}.png`: seamless bare terrain to the horizon, flat water surfaces (`normal.y > 0.94`), and clear human-scale geological readability.
+
+## 5. Batch Production Blueprint for Remaining Catalog Landforms
+
+Cheaper models (`flash` / `flash_lite`) can batch-produce all remaining landforms in `catalogs/landforms.json` (plus new classic Earth landforms) by following these verified operator blueprints:
+
+| `landform_id` | Branch & Real-World Archetype | `.dist.json` Key Genesis Gates | `.terrain.json` Primary Operator Composition | Target Metrics (`512m`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `erg_dune_sea` | Aeolian · Sahara / Rub' al Khali Star & Draa Erg | Hyper-arid `precip < 0.26 m`, `temp > 4 °C`, broad interior basin `coastal_dist > 0.25`, `sediment_index > 0.45` | Two cross-angled `AeolianDune2D` layers (`wavelength_m=210, height_m=36, crescent_bow=0.22` + secondary `110 m` oblique draa arms) + river clearance + `ValleyCarve` | Relief `28–48 m`, `cliff == 0%`, `max_slope <= 36°` |
+| `yardang_ridges` | Aeolian Erosional · Lop Nur / Lut Wind-Fluted Yardangs | Hyper-arid `precip < 0.22 m`, high `wind_speed > 3.5 m/s`, `Sedimentary`, `sediment_index < 0.65` | Wind-aligned `AeolianDune2D(stoss_ratio=0.28, crescent_bow=0.08, interdune_flat=0.46)` inverted/sculpted with `Terrace(step_m=7)` + `ThermalTalus2D` | Relief `18–38 m`, streamlined wind corridors `flat 45–65%` |
+| `salt_pan_basin` | Endorheic Playa · Salar de Uyuni / Bonneville | Closed basin `glob.basin_enclosure > 0.50`, `precip < 0.30 m`, `temp > 6 °C`, negative land TPI | `AlluvialSmooth2D(iterations=3, max_slope_deg=3.5, strength=0.92)` + `VoronoiField2D(mode="edge", freq=0.028, amp=0.55)` polygonal salt-crust ridges + shallow seasonal brine `water_mask` | Relief `2–10 m`, `flat >= 95%`, `cliff == 0%` |
+| `limestone_plateau` | Karst Pavement · Causse / Burren / Yunnan Shilin | `Limestone` (`fallback_floor=0.12`), `elev 450..2100 m`, temperate/subtropical `precip 0.65..1.65 m` | `Terrace(step_m=18, strength=0.82)` + `KarstTower2D(tower_height_m=16, doline_depth_m=14, tower_coverage=0.28)` sinkhole pavement + grike `joint_mask -> flow_mask` | Relief `24–55 m`, `flat 55–75%`, sinkhole bowls |
+| `fjord_trough` | Glacio-Marine · Geirangerfjord / Milford Sound | 1st-ring coast `coastal_dist <= 0.26`, cold `temp < 5.5 °C` or high `ice_thickness_m`, high `relief_1ring > 900 m` | `InputMacroElev.signed_elev` -> `GlacialTrough2D(trough_spacing_m=420, trough_depth_m=88, u_exponent=2.6)` + `CoastalProfile2D(cliff_height_m=64, cliff_steepness=0.92)` drowned below $y = 0\text{ m}$ | `min_h < -18 m`, sheer `60°–78°` fjord walls plunging into sea |
+| `rolling_moraine_hills` | Periglacial · Kettle-Kame & Drumlin Drift Plain | Cool `temp -6..10 °C`, `elev 120..1200 m`, within `SphereDistanceField(max_hops=4)` of glaciated `snowline_excess_m > -200` mountains | `AlluvialSmooth2D` + flow-aligned hummocky `NoiseFbm2D` + `KarstTower2D(tower_coverage=0.0, doline_depth_m=11)` kettle-hole lakes (`water_mask`) | Relief `16–36 m`, `flat 65–82%`, `cliff == 0%`, kettle ponds |
+| `basalt_flood_terrace` | Effusive Volcanic · Deccan / Columbia River Traps | `Basaltic` (`fallback_floor=0.14`), `elev 300..1900 m`, low-to-mid `crust_age < 0.35` | `DomainWarp2D(warp_amp=22)` + multi-tier `Terrace(step_m=16, strength=0.90, hardness=0.82)` + `ThermalTalus2D(iterations=2, talus_angle_deg=44)` + canyon `ValleyCarve(depth_m=14)` | Relief `45–85 m`, stepped flat trap benches + columnar scarps |
+| `volcanic_caldera` | Explosive Volcanic · Crater Lake / Ngorongoro | `HydrothermalVein` or `Basaltic`, young `crust_age < 0.22`, high `tectonic_strain > 0.55`, `elev > 900 m` | `VoronoiField2D(mode="crater", freq=0.0024, amp=78)` + radial `StreamErosion2D.flow_mask` parasitic gullies + central caldera lake `water_mask` + `ThermalTalus2D` | Relief `65–120 m`, annular rim + flat crater floor/lake |
+| `badlands_gullies` | Semi-Arid Fluvial · White River / Zhangye Badlands | Semi-arid `precip 0.16..0.52 m`, `Sedimentary`, `elev 350..1850 m`, moderate `relief_1ring` | High-frequency `NoiseRidged2D(freq=0.009, power=1.8, amp=38)` + `Terrace(step_m=9, strength=0.55)` + `ThermalTalus2D` + dense `StreamErosion2D.flow_mask` (`height` NOT wired!) | Relief `35–68 m`, dissected dendritic fin ridges |
+| `piedmont_fan` | Alluvial Bajada · Death Valley / Tian Shan Piedmont | `SphereNeighborhood(op="diff_from_max", land_only=true) > 450 m` mountain wall + `elev 80..1350 m` | Regional slope-aligned `GlacialTrough2D`/`CustomExpr` radial fan cone + braided distributary `MeanderBelt2D(channel_width_m=12, oxbow_strength=0.1)` + `ThermalTalus2D` | Relief `22–48 m`, gentle `4°–11°` braided gravel apron |
+| `folded_gneiss_range` | Orogenic Metamorphic · Alps / Appalachian Fold Belt | `Gneiss` (`fallback_floor=0.18`), `elev > 1350 m`, `tectonic_strain > 0.58` | `TiltedStrata2D(bed_wavelength_m=220, relief_m=62, dip_ratio=0.62, fold_warp_m=95)` + `NoiseRidged2D(amp=34)` + `ThermalTalus2D(talus_angle_deg=42)` | Relief `90–165 m`, high folded metamorphic ridges |
+| `granite_highlands` | Plutonic Exfoliation · Sierra Nevada / Yosemite Domes | `Granitic`, `elev 750..2800 m`, moderate `weathering` | Broad `KarstTower2D(cell_size_m=175, tower_height_m=58, cone_steepness=1.45, tower_coverage=0.68)` exfoliation bornhardt domes + `NoiseRidged2D` + `ValleyCarve` | Relief `60–115 m`, rounded granite domes & joint valleys |
+| `shield_peneplain` | Cratonic Shield · Canadian / Baltic Shield | Old `crust_age > 0.55`, `Granitic` / `Gneiss`, `elev < 780 m`, low `tectonic_strain < 0.48` | `AlluvialSmooth2D(iterations=3, max_slope_deg=7)` + low-amp `NoiseFbm2D(amp=11)` + glacial-scoured rock-basin lakes (`water_mask` in negative FBM hollows) | Relief `10–26 m`, `flat >= 82%`, shield lake network |

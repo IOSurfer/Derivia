@@ -97,6 +97,9 @@ struct SampleDetail
   float riverFlowZ = 0.0f;
   float riverSignedDistM = 1e5f;
   float riverDischargeM3S = 0.0f;
+  float windX = 0.88f;
+  float windZ = 0.47f;
+  float windSpeedMS = 6.5f;
   double landformPrimaryWeight = 1.0;
   BlendedStrategy strategy{};
 };
@@ -212,6 +215,9 @@ struct ChunkData
   std::vector<float> riverSignedDists;
   std::vector<float> riverDischarges;
   std::vector<float> wonderBlends;
+  std::vector<float> windXs;
+  std::vector<float> windZs;
+  std::vector<float> windSpeeds;
 
   int midCell = 0;
   SampleDetail midDetail{};

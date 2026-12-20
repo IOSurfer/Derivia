@@ -976,3 +976,47 @@ TEST_CASE("RuleGraphEngine MeanderBelt2D, AlluvialSmooth2D, Terrace and ValleyCa
   }
   CHECK(maxEdgeDiff < 0.05);
 }
+
+TEST_CASE("Orthogonal geomorphic operators (AeolianDune2D, KarstTower2D, GlacialTrough2D, CoastalProfile2D, TiltedStrata2D) are bounded and seam-exact")
+{
+  // 1. Seam-hazard static linter warning triggers when StreamErosion2D.height feeds OutputTerrain.height.
+  const std::string gSeamHazard = R"json({
+    "nodes": [
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"e","type":"StreamErosion2D"},
+      {"id":"out","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"m","from_pin":"elev","to_node":"e","to_pin":"height"},
+      {"from_node":"e","from_pin":"height","to_node":"out","to_pin":"height"}
+    ]
+  })json";
+  const auto vrHaz = RuleGraphEngine::ValidateGraph(gSeamHazard);
+  REQUIRE(vrHaz.ok);
+  REQUIRE(!vrHaz.warnings.empty());
+
+  // 2. Evaluate all 5 orthogonal operators and verify zero chunk-border seam across (0,0) and (128,0).
+  const std::vector<std::string> graphs = {
+    R"json({"nodes":[{"id":"d","type":"AeolianDune2D"},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"d","from_pin":"dune_height","to_node":"o","to_pin":"height"},{"from_node":"d","from_pin":"slipface_mask","to_node":"o","to_pin":"talus_mask"}]})json",
+    R"json({"nodes":[{"id":"k","type":"KarstTower2D"},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"k","from_pin":"tower_height","to_node":"o","to_pin":"height"},{"from_node":"k","from_pin":"joint_mask","to_node":"o","to_pin":"flow_mask"}]})json",
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"g","type":"GlacialTrough2D"},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"elev","to_node":"g","to_pin":"height"},{"from_node":"g","from_pin":"height","to_node":"o","to_pin":"height"},{"from_node":"g","from_pin":"tarn_mask","to_node":"o","to_pin":"water_mask"}]})json",
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"c","type":"CoastalProfile2D"},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"signed_elev","to_node":"c","to_pin":"signed_elev"},{"from_node":"c","from_pin":"height","to_node":"o","to_pin":"height"},{"from_node":"c","from_pin":"cliff_mask","to_node":"o","to_pin":"talus_mask"}]})json",
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"t","type":"TiltedStrata2D"},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"elev","to_node":"t","to_pin":"base_height"},{"from_node":"t","from_pin":"height","to_node":"o","to_pin":"height"},{"from_node":"t","from_pin":"scarp_mask","to_node":"o","to_pin":"talus_mask"}]})json",
+  };
+  for (const auto& g : graphs)
+  {
+    const auto vr = RuleGraphEngine::ValidateGraph(g);
+    REQUIRE(vr.ok);
+    CHECK(vr.warnings.empty());
+    const auto ev = RuleGraphEngine::EvaluateGraph(g, 0, 0.0, 0.0, 512.0, 32, 20261219, "", nullptr, 5.0);
+    REQUIRE(ev.ok);
+    CHECK(ev.reliefM > 5.0);
+    std::vector<double> h0, h1;
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(g, 0.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, h0, 3));
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(g, 128.0, 0.0, 128.0, 24, 20261219ULL, nullptr, 5.0, h1, 3));
+    double maxDiff = 0.0;
+    for (int iz = 0; iz <= 24; ++iz)
+      maxDiff = std::max(maxDiff, std::abs(h0[iz * 25 + 24] - h1[iz * 25 + 0]));
+    CHECK(maxDiff < 1.0e-9);
+  }
+}

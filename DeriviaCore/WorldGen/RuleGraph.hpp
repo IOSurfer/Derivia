@@ -57,7 +57,8 @@ struct MacroCellSample
   double precipM = 1.2;           ///< Mean annual precipitation (m / yr).
   double riverMask = 0.0;         ///< Normalized river proximity mask in [0, 1].
   double snowlineM = 1800.0;      ///< Local equilibrium snowline elevation (m).
-  double playableY = 90.0;        ///< Scaled playable elevation (m).
+  double playableY = 90.0;        ///< Scaled playable land elevation clamped >= 2.5 (m).
+  double signedPlayableY = 90.0;  ///< Unclamped signed playable elevation relative to sea level (m; < 0 in ocean).
   double riverWaterY = 85.0;      ///< Scaled river water surface height (m).
   double weathering01 = 0.45;     ///< Chemical/physical weathering index in [0, 1].
   double tectonicStrain = 0.45;   ///< Normalized tectonic strain index in [0, 1].
@@ -68,6 +69,13 @@ struct MacroCellSample
   double riverSignedDistM = 1e5;  ///< Signed cross-track distance to macro river spline (m; 1e5 if none).
   double riverDischargeM3S = 0.0; ///< Dominant incident river discharge (m^3 / s).
   double sedimentIndex = 0.35;    ///< Alluvial sediment / regolith accumulation index in [0, 1].
+  double windX = 0.88;            ///< Local unit horizontal prevailing wind vector X.
+  double windZ = 0.47;            ///< Local unit horizontal prevailing wind vector Z.
+  double windSpeedMS = 6.5;       ///< Horizontal surface wind speed (m / s).
+  double slopeDirX = 1.0;         ///< Regional downhill / seaward unit direction X.
+  double slopeDirZ = 0.0;         ///< Regional downhill / seaward unit direction Z.
+  double strikeX = 0.0;           ///< Regional contour / tectonic strike unit direction X.
+  double strikeZ = 1.0;           ///< Regional contour / tectonic strike unit direction Z.
   float surfR = 0.34f, surfG = 0.62f, surfB = 0.35f;
   float rockR = 0.48f, rockG = 0.46f, rockB = 0.44f;
   float cliffR = 0.38f, cliffG = 0.36f, cliffB = 0.37f;
@@ -211,15 +219,20 @@ struct PlanetCellInputs
   std::vector<double> crustAgeNorm;    ///< Normalized crustal age in [0, 1].
   std::vector<double> coastalDistNorm; ///< Normalized BFS coastal distance in [0, 1].
   std::vector<std::string> lithology;
-  std::vector<double> tpi1Ring;       ///< 1-ring Topographic Position Index (m).
-  std::vector<double> tpi3Ring;       ///< 3-ring Topographic Position Index (m).
-  std::vector<double> relief1Ring;    ///< 1-ring elevation range max - min (m).
-  std::vector<double> basinEnclosure; ///< Fraction of 1-ring neighbors above center cell.
-  std::vector<double> riverOrder;     ///< Maximum incident Strahler stream order.
-  std::vector<double> riverDischarge; ///< Maximum incident stream discharge (m^3 / s).
-  std::vector<double> latitudeAbs;    ///< Absolute geographic latitude (deg).
-  std::vector<double> rainShadow;     ///< Upwind barrier rain-shadow index in [0, 1].
-  std::vector<double> sedimentIndex;  ///< Alluvial sediment / regolith accumulation index in [0, 1].
+  std::vector<double> tpi1Ring;        ///< 1-ring Topographic Position Index (m).
+  std::vector<double> tpi3Ring;        ///< 3-ring Topographic Position Index (m).
+  std::vector<double> relief1Ring;     ///< 1-ring elevation range max - min (m).
+  std::vector<double> basinEnclosure;  ///< Fraction of 1-ring neighbors above center cell.
+  std::vector<double> riverOrder;      ///< Maximum incident Strahler stream order.
+  std::vector<double> riverDischarge;  ///< Maximum incident stream discharge (m^3 / s).
+  std::vector<double> latitudeAbs;     ///< Absolute geographic latitude (deg).
+  std::vector<double> rainShadow;      ///< Upwind barrier rain-shadow index in [0, 1].
+  std::vector<double> sedimentIndex;   ///< Alluvial sediment / regolith accumulation index in [0, 1].
+  std::vector<double> snowlineM;       ///< Equilibrium snowline elevation above sea level (m).
+  std::vector<double> snowlineExcessM; ///< Bedrock elevation minus equilibrium snowline (m; > 0 glaciated).
+  std::vector<double> iceThicknessM;   ///< Equilibrium continental glacier ice thickness (m).
+  std::vector<double> windSpeedMS;     ///< Mean horizontal surface wind speed (m / s).
+  std::vector<double> subsidenceMS;    ///< Subtropical descending air subsidence speed (m / s; >= 0).
 };
 
 struct PlanetGraphEvalResult

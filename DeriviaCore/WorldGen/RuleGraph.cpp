@@ -123,7 +123,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
 {
   static const std::vector<InternalNodeDef> kDefs = {
     // Inputs
-    { "InputMacroElev", "Input", "Macro Elevation", {}, { { "elev", PinType::Scalar } }, { { "relief_gain", "float", 1.0, 0.0, 4.0, {} } } },
+    { "InputMacroElev", "Input", "Macro Elevation", {}, { { "elev", PinType::Scalar }, { "signed_elev", PinType::Scalar } }, { { "relief_gain", "float", 1.0, 0.0, 4.0, {} } } },
     { "InputClimate",
       "Input",
       "Macro Climate & River",
@@ -134,13 +134,25 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "river_mask", PinType::Scalar },
         { "snowline_m", PinType::Scalar },
         { "river_discharge", PinType::Scalar },
+        { "wind_x", PinType::Scalar },
+        { "wind_z", PinType::Scalar },
+        { "wind_speed", PinType::Scalar },
       },
       {} },
     { "InputGeology",
       "Input",
       "Geology & Tectonics",
       {},
-      { { "weathering", PinType::Scalar }, { "tectonic_strain", PinType::Scalar }, { "crust_age", PinType::Scalar }, { "coastal_dist", PinType::Scalar } },
+      {
+        { "weathering", PinType::Scalar },
+        { "tectonic_strain", PinType::Scalar },
+        { "crust_age", PinType::Scalar },
+        { "coastal_dist", PinType::Scalar },
+        { "slope_dir_x", PinType::Scalar },
+        { "slope_dir_z", PinType::Scalar },
+        { "strike_x", PinType::Scalar },
+        { "strike_z", PinType::Scalar },
+      },
       {} },
     { "InputSlope", "Input", "Slope (deg)", { { "height", PinType::Scalar } }, { { "slope_deg", PinType::Scalar } }, {} },
     // Terrain / Scalar Field
@@ -254,6 +266,109 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "asymmetry", "float", 0.65, 0.0, 1.0, {} },
         { "align_to_river", "bool", true, 0.0, 0.0, {} },
         { "seed_offset", "int", 89, -9999, 9999, {} },
+      } },
+    { "AeolianDune2D",
+      "Field",
+      "Aeolian Dune Field 2D",
+      { { "amp_mod", PinType::Scalar }, { "spacing_mod", PinType::Scalar } },
+      {
+        { "dune_height", PinType::Scalar },
+        { "slipface_mask", PinType::Scalar },
+        { "crest_mask", PinType::Scalar },
+        { "interdune_mask", PinType::Scalar },
+      },
+      {
+        { "wavelength_m", "float", 88.0, 20.0, 360.0, {} },
+        { "height_m", "float", 24.0, 2.0, 110.0, {} },
+        { "stoss_ratio", "float", 0.74, 0.52, 0.92, {} },
+        { "crescent_bow", "float", 0.45, 0.0, 1.2, {} },
+        { "interdune_flat", "float", 0.28, 0.0, 0.72, {} },
+        { "ripple_amp_m", "float", 0.35, 0.0, 3.0, {} },
+        { "align_to_wind", "bool", true, 0.0, 0.0, {} },
+        { "fallback_wind_deg", "float", 28.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 67, -9999, 9999, {} },
+      } },
+    { "KarstTower2D",
+      "Field",
+      "Karst Tower & Cockpit 2D",
+      { { "amp_mod", PinType::Scalar }, { "density_mod", PinType::Scalar } },
+      {
+        { "tower_height", PinType::Scalar },
+        { "doline_depth", PinType::Scalar },
+        { "joint_mask", PinType::Scalar },
+        { "cell_hash", PinType::Scalar },
+      },
+      {
+        { "cell_size_m", "float", 115.0, 24.0, 600.0, {} },
+        { "tower_height_m", "float", 68.0, 5.0, 240.0, {} },
+        { "doline_depth_m", "float", 12.0, 0.0, 60.0, {} },
+        { "tower_coverage", "float", 0.54, 0.12, 0.92, {} },
+        { "cone_steepness", "float", 1.85, 0.6, 4.0, {} },
+        { "warp_amp_m", "float", 24.0, 0.0, 180.0, {} },
+        { "jitter", "float", 0.86, 0.0, 1.0, {} },
+        { "seed_offset", "int", 31, -9999, 9999, {} },
+      } },
+    { "GlacialTrough2D",
+      "Field",
+      "Glacial U-Trough & Arete 2D",
+      { { "height", PinType::Scalar }, { "ice_mod", PinType::Scalar } },
+      {
+        { "height", PinType::Scalar },
+        { "trough_mask", PinType::Scalar },
+        { "arete_mask", PinType::Scalar },
+        { "tarn_mask", PinType::Scalar },
+        { "moraine_mask", PinType::Scalar },
+      },
+      {
+        { "trough_spacing_m", "float", 340.0, 120.0, 900.0, {} },
+        { "trough_half_width_m", "float", 92.0, 30.0, 280.0, {} },
+        { "trough_depth_m", "float", 56.0, 8.0, 180.0, {} },
+        { "u_exponent", "float", 2.35, 1.5, 4.0, {} },
+        { "arete_height_m", "float", 34.0, 0.0, 140.0, {} },
+        { "arete_sharpness", "float", 1.75, 1.0, 3.5, {} },
+        { "cirque_strength", "float", 0.72, 0.0, 1.0, {} },
+        { "seed_offset", "int", 103, -9999, 9999, {} },
+      } },
+    { "CoastalProfile2D",
+      "Field",
+      "Coastal Cliff & Platform 2D",
+      { { "signed_elev", PinType::Scalar }, { "rough_mod", PinType::Scalar } },
+      {
+        { "height", PinType::Scalar },
+        { "cliff_mask", PinType::Scalar },
+        { "platform_mask", PinType::Scalar },
+        { "beach_mask", PinType::Scalar },
+        { "stack_mask", PinType::Scalar },
+      },
+      {
+        { "cliff_height_m", "float", 42.0, 8.0, 140.0, {} },
+        { "cliff_steepness", "float", 0.84, 0.3, 0.98, {} },
+        { "platform_width_m", "float", 36.0, 8.0, 140.0, {} },
+        { "bay_indent_m", "float", 78.0, 0.0, 240.0, {} },
+        { "bay_freq", "float", 0.0025, 0.0006, 0.01, {} },
+        { "stack_strength", "float", 0.68, 0.0, 1.0, {} },
+        { "beach_strength", "float", 0.72, 0.0, 1.0, {} },
+        { "seed_offset", "int", 131, -9999, 9999, {} },
+      } },
+    { "TiltedStrata2D",
+      "Field",
+      "Tilted Strata Cuesta 2D",
+      { { "base_height", PinType::Scalar }, { "strain_mod", PinType::Scalar } },
+      {
+        { "height", PinType::Scalar },
+        { "scarp_mask", PinType::Scalar },
+        { "dip_mask", PinType::Scalar },
+        { "vale_mask", PinType::Scalar },
+      },
+      {
+        { "bed_wavelength_m", "float", 155.0, 35.0, 480.0, {} },
+        { "relief_m", "float", 42.0, 6.0, 150.0, {} },
+        { "dip_ratio", "float", 0.78, 0.55, 0.92, {} },
+        { "fold_warp_m", "float", 64.0, 0.0, 240.0, {} },
+        { "bed_steps", "int", 4, 1, 8, {} },
+        { "align_to_strike", "bool", true, 0.0, 0.0, {} },
+        { "fallback_strike_deg", "float", 35.0, -180.0, 180.0, {} },
+        { "seed_offset", "int", 149, -9999, 9999, {} },
       } },
     { "NoiseBillow2D",
       "Field",
@@ -448,6 +563,11 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "crust_age", PinType::Scalar },
         { "coastal_dist", PinType::Scalar },
         { "sediment_index", PinType::Scalar },
+        { "snowline_m", PinType::Scalar },
+        { "snowline_excess_m", PinType::Scalar },
+        { "ice_thickness_m", PinType::Scalar },
+        { "wind_speed", PinType::Scalar },
+        { "subsidence", PinType::Scalar },
       },
       {} },
     { "InputPlanetGlobal",
@@ -606,6 +726,15 @@ ParsedGraph ParseGraph(const std::string& graphJson)
       gn.posY = jn.value("y", 0.0);
       if (jn.contains("params") && jn["params"].is_object())
         gn.params = jn["params"];
+      if (gn.type == "OutputSuitability")
+      {
+        if (!gn.params.is_object())
+          gn.params = json::object();
+        if (!gn.params.contains("weight") && doc.contains("weight") && doc["weight"].is_number())
+          gn.params["weight"] = doc["weight"];
+        if (!gn.params.contains("coherence") && doc.contains("coherence") && doc["coherence"].is_number())
+          gn.params["coherence"] = doc["coherence"];
+      }
       if (gn.id.empty())
       {
         pg.error = "Every node must have a non-empty 'id'.";
@@ -1277,6 +1406,15 @@ bool ParseMacroJson(const std::string& raw, MacroDef& out, std::string& err)
       gn.posY = jn.value("y", 0.0);
       if (jn.contains("params") && jn["params"].is_object())
         gn.params = jn["params"];
+      if (gn.type == "OutputSuitability")
+      {
+        if (!gn.params.is_object())
+          gn.params = json::object();
+        if (!gn.params.contains("weight") && doc.contains("weight") && doc["weight"].is_number())
+          gn.params["weight"] = doc["weight"];
+        if (!gn.params.contains("coherence") && doc.contains("coherence") && doc["coherence"].is_number())
+          gn.params["coherence"] = doc["coherence"];
+      }
       if (gn.id.empty() || gn.type.empty())
       {
         err = "Macro '" + out.macroId + "' contains a node with empty id or type.";
@@ -1691,6 +1829,54 @@ ValidationResult ValidateParsed(const ParsedGraph& pg)
       vr.warnings.push_back("Unconnected orphan node: '" + n.id + "' (" + n.type + ").");
   }
 
+  // Seam-safety static lint: warn if non-local StreamErosion2D.height feeds OutputTerrain.height in pure terrain graphs.
+  bool hasScatterOut = false;
+  std::string terrainOutId;
+  for (const auto& n : pg.nodes)
+  {
+    if (n.type == "OutputScatter")
+      hasScatterOut = true;
+    else if (n.type == "OutputTerrain")
+      terrainOutId = n.id;
+  }
+  if (!terrainOutId.empty() && !hasScatterOut)
+  {
+    std::unordered_map<std::string, std::vector<GraphEdge>> revEdges;
+    for (const auto& e : pg.edges)
+      revEdges[e.toNode + ":" + e.toPin].push_back(e);
+    std::unordered_set<std::string> visitedPins;
+    std::queue<std::string> pq;
+    pq.push(terrainOutId + ":height");
+    visitedPins.insert(terrainOutId + ":height");
+    while (!pq.empty())
+    {
+      const std::string curPin = pq.front();
+      pq.pop();
+      auto itR = revEdges.find(curPin);
+      if (itR == revEdges.end())
+        continue;
+      for (const auto& e : itR->second)
+      {
+        const auto& srcNode = pg.nodes[pg.nodeIndex.at(e.fromNode)];
+        if (srcNode.type == "StreamErosion2D" && e.fromPin == "height")
+        {
+          vr.warnings.push_back("Seam hazard: StreamErosion2D '" + srcNode.id
+                                + "' height reaches OutputTerrain.height (non-local D8 drainage causes chunk-border steps; route pre-erosion height to OutputTerrain.height and "
+                                  "keep StreamErosion2D.flow_mask for shading).");
+        }
+        for (const auto& ip : FindNodeDef(srcNode.type)->inputs)
+        {
+          const std::string nextPin = srcNode.id + ":" + ip.name;
+          if (!visitedPins.count(nextPin))
+          {
+            visitedPins.insert(nextPin);
+            pq.push(nextPin);
+          }
+        }
+      }
+    }
+  }
+
   vr.ok = vr.errors.empty();
   return vr;
 }
@@ -1786,8 +1972,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
 {
   const auto tStart = std::chrono::steady_clock::now();
   EvalState es;
-  res = std::clamp(res, 8, 80);
-  spanM = std::clamp(spanM, 32.0, 2048.0);
+  res = std::clamp(res, 8, 96);
+  spanM = std::clamp(spanM, 32.0, 2560.0);
   const int stride = res + 1;
   const int totalVerts = stride * stride;
   const double step = spanM / res;
@@ -1826,6 +2012,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
   };
 
   // Sample macro planet fields once across grid
+  double activeMacroGain = 1.0;
   es.macroGrid.resize(totalVerts);
   Derivia::Math::FractalParameters fallbackP{};
   fallbackP.octaves = 3;
@@ -1845,7 +2032,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         MacroCellSample m;
         const double n = Derivia::Math::Fbm2D(wx * 0.004, wz * 0.004, seed ^ 13ULL, fallbackP);
         m.macroElevM = 420.0 + n * 180.0;
-        m.playableY = m.macroElevM / vScale;
+        m.signedPlayableY = m.macroElevM / vScale;
+        m.playableY = std::max(2.5, m.signedPlayableY);
         m.riverWaterY = m.playableY - 2.0;
         m.tempC = 14.0 - m.macroElevM * 0.004;
         m.precipM = 1.1 + 0.4 * n;
@@ -1878,15 +2066,22 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
     if (n.type == "InputMacroElev")
     {
       auto out = makeScalar(0.0);
+      auto sOut = makeScalar(0.0);
       const double gain = GetDoubleParam(n, def, "relief_gain", 1.0);
+      activeMacroGain = gain;
       for (int i = 0; i < totalVerts; ++i)
+      {
         out.data[i] = es.macroGrid[i].playableY * gain;
+        sOut.data[i] = es.macroGrid[i].signedPlayableY * gain;
+      }
       es.scalars[nid + ":elev"] = std::move(out);
+      es.scalars[nid + ":signed_elev"] = std::move(sOut);
       latestHeightKey = nid + ":elev";
     }
     else if (n.type == "InputClimate")
     {
       auto tG = makeScalar(), pG = makeScalar(), rG = makeScalar(), sG = makeScalar(), qG = makeScalar();
+      auto wxG = makeScalar(), wzG = makeScalar(), wsG = makeScalar();
       for (int i = 0; i < totalVerts; ++i)
       {
         tG.data[i] = es.macroGrid[i].tempC;
@@ -1894,27 +2089,42 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         rG.data[i] = es.macroGrid[i].riverMask;
         sG.data[i] = es.macroGrid[i].snowlineM / vScale;
         qG.data[i] = es.macroGrid[i].riverDischargeM3S;
+        wxG.data[i] = es.macroGrid[i].windX;
+        wzG.data[i] = es.macroGrid[i].windZ;
+        wsG.data[i] = es.macroGrid[i].windSpeedMS;
       }
       es.scalars[nid + ":temp_c"] = std::move(tG);
       es.scalars[nid + ":precip_m"] = std::move(pG);
       es.scalars[nid + ":river_mask"] = std::move(rG);
       es.scalars[nid + ":snowline_m"] = std::move(sG);
       es.scalars[nid + ":river_discharge"] = std::move(qG);
+      es.scalars[nid + ":wind_x"] = std::move(wxG);
+      es.scalars[nid + ":wind_z"] = std::move(wzG);
+      es.scalars[nid + ":wind_speed"] = std::move(wsG);
     }
     else if (n.type == "InputGeology")
     {
       auto wG = makeScalar(), tsG = makeScalar(), caG = makeScalar(), cdG = makeScalar();
+      auto sdxG = makeScalar(), sdzG = makeScalar(), stxG = makeScalar(), stzG = makeScalar();
       for (int i = 0; i < totalVerts; ++i)
       {
         wG.data[i] = es.macroGrid[i].weathering01;
         tsG.data[i] = es.macroGrid[i].tectonicStrain;
         caG.data[i] = es.macroGrid[i].crustAgeNorm;
         cdG.data[i] = es.macroGrid[i].coastalDistNorm;
+        sdxG.data[i] = es.macroGrid[i].slopeDirX;
+        sdzG.data[i] = es.macroGrid[i].slopeDirZ;
+        stxG.data[i] = es.macroGrid[i].strikeX;
+        stzG.data[i] = es.macroGrid[i].strikeZ;
       }
       es.scalars[nid + ":weathering"] = std::move(wG);
       es.scalars[nid + ":tectonic_strain"] = std::move(tsG);
       es.scalars[nid + ":crust_age"] = std::move(caG);
       es.scalars[nid + ":coastal_dist"] = std::move(cdG);
+      es.scalars[nid + ":slope_dir_x"] = std::move(sdxG);
+      es.scalars[nid + ":slope_dir_z"] = std::move(sdzG);
+      es.scalars[nid + ":strike_x"] = std::move(stxG);
+      es.scalars[nid + ":strike_z"] = std::move(stzG);
     }
     else if (n.type == "InputSlope")
     {
@@ -2141,7 +2351,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           if (fpFlat > 1e-4)
           {
             const double fpT = Smoothstep(0.02, 0.28, rm) * (1.0 - Smoothstep(0.42, 0.72, rm));
-            const double fpTarget = es.macroGrid[i].riverWaterY + leveeH * 0.5;
+            const double fpTarget = std::min(h, es.macroGrid[i].riverWaterY * activeMacroGain) + leveeH * 0.5;
             h = h * (1.0 - fpT * fpFlat * 0.65) + fpTarget * (fpT * fpFlat * 0.65);
           }
           if (leveeH > 1e-4)
@@ -2152,7 +2362,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         }
         if (rm > 0.04)
         {
-          const double targetBed = std::max(0.5, es.macroGrid[i].riverWaterY - depthEff * 0.5);
+          const double refWaterY = std::min(h, es.macroGrid[i].riverWaterY * activeMacroGain);
+          const double targetBed = std::max(0.5, refWaterY - depthEff * 0.5);
           const double tBank = Smoothstep(0.04, 0.72, rm);
           h = h * (1.0 - tBank * flatStr) + targetBed * (tBank * flatStr);
         }
@@ -2708,6 +2919,600 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         v = std::clamp(v / std::max(0.4, maxDep * 0.8), 0.0, 1.0);
       es.scalars[nid + ":height"] = std::move(outH);
       es.scalars[nid + ":deposition_mask"] = std::move(depM);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "AeolianDune2D")
+    {
+      auto hOut = makeScalar(0.0);
+      auto slipOut = makeScalar(0.0);
+      auto crestOut = makeScalar(0.0);
+      auto flatOut = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* spMod = getScalarIn(nid, "spacing_mod");
+      const double wl0 = std::clamp(GetDoubleParam(n, def, "wavelength_m", 88.0), 20.0, 360.0);
+      const double h0 = std::clamp(GetDoubleParam(n, def, "height_m", 24.0), 2.0, 110.0);
+      const double stossR = std::clamp(GetDoubleParam(n, def, "stoss_ratio", 0.74), 0.52, 0.92);
+      const double bow = std::clamp(GetDoubleParam(n, def, "crescent_bow", 0.45), 0.0, 1.2);
+      const double flatF = std::clamp(GetDoubleParam(n, def, "interdune_flat", 0.28), 0.0, 0.72);
+      const double ripAmp = std::clamp(GetDoubleParam(n, def, "ripple_amp_m", 0.35), 0.0, 3.0);
+      const bool alignW = GetBoolParam(n, def, "align_to_wind", true);
+      const double fbRad = GetDoubleParam(n, def, "fallback_wind_deg", 28.0) * (std::numbers::pi / 180.0);
+      const double fbWx = std::cos(fbRad);
+      const double fbWz = std::sin(fbRad);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 67) * 19793LL));
+      Derivia::Math::FractalParameters fp2{};
+      fp2.octaves = 2;
+      fp2.frequency = 1.0;
+
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const auto& ms = es.macroGrid[idx];
+          double ux = (alignW && ms.windSpeedMS > 0.15) ? ms.windX : fbWx;
+          double uz = (alignW && ms.windSpeedMS > 0.15) ? ms.windZ : fbWz;
+          const double uLen = std::hypot(ux, uz);
+          if (uLen > 1e-4)
+          {
+            ux /= uLen;
+            uz /= uLen;
+          }
+          else
+          {
+            ux = fbWx;
+            uz = fbWz;
+          }
+          const double vx = -uz;
+          const double vz = ux;
+          const double wl = wl0 * (spMod ? std::clamp(spMod->data[idx], 0.45, 2.4) : 1.0);
+          const double hMax = h0 * (ampMod ? std::clamp(ampMod->data[idx], 0.0, 2.5) : 1.0);
+
+          // Downwind coordinate u and crosswind coordinate v
+          const double u = wx * ux + wz * uz;
+          const double v = wx * vx + wz * vz;
+          const double lobeW = wl * 1.45;
+          const double vWarp = v + Derivia::Math::Fbm2D(u / (wl * 2.6), v / (wl * 2.6), ns ^ 0x1A2BULL, fp2) * (wl * 0.55);
+          const double uShift = Derivia::Math::Fbm2D(v / (wl * 1.9) + 7.3, u / (wl * 3.4) - 4.1, ns ^ 0x3C4DULL, fp2) * (wl * 0.62);
+          // Parabolic crescent-horn advance along crosswind barchanoid lobes
+          const double lobePhase = (vWarp / lobeW) * 2.0 * std::numbers::pi;
+          const double lobeCos = std::cos(lobePhase);
+          const double hornAdvance = bow * wl * 0.42 * (1.0 - lobeCos);
+          // Mild crosswind crest-height modulation (taller central dune body, tapering horns)
+          const double hornHeightEnv = 0.68 + 0.32 * (0.5 + 0.5 * lobeCos);
+
+          const double cyc = (u + uShift - hornAdvance) / wl;
+          const double ph = cyc - std::floor(cyc);
+          double prof = 0.0;
+          double slipM = 0.0;
+          double crestM = 0.0;
+          double interM = 0.0;
+          const double activeSpan = std::max(0.18, 1.0 - flatF);
+          const double crestPh = flatF + activeSpan * stossR;
+          const double slipSpanFrac = std::max(0.08, 1.0 - crestPh);
+          const double slipRunM = wl * slipSpanFrac;
+          // Physical dry-sand angle-of-repose cap (~33 deg, tan(33 deg) = 0.649), accounting for 2D crescent-horn curvature
+          const double crossFactor = std::hypot(1.0, (2.0 * std::numbers::pi * 0.42 * bow) / 1.45);
+          const double maxReposeH = (0.86 * slipRunM * 0.645) / crossFactor;
+          const double hEff = std::min(hMax * hornHeightEnv, maxReposeH);
+          if (ph < flatF)
+          {
+            prof = 0.0;
+            interM = 1.0 - Smoothstep(flatF * 0.65, flatF, ph) * 0.35;
+          }
+          else if (ph < crestPh)
+          {
+            const double ts = (ph - flatF) / std::max(0.05, crestPh - flatF);
+            // Convex-aerodynamic windward stoss ramp with subtle micro-ripples
+            prof = std::pow(ts, 1.28) * (1.0 - 0.14 * ts * ts) / 0.86;
+            const double ripples = 0.5 + 0.5 * std::sin((u * 0.52 + Derivia::Math::Fbm2D(wx * 0.04, wz * 0.04, ns ^ 0x88ULL, fp2) * 3.5));
+            prof += (ripAmp / std::max(4.0, hEff)) * ripples * Smoothstep(0.12, 0.85, ts);
+            crestM = Smoothstep(0.84, 1.0, ts);
+            interM = (1.0 - Smoothstep(0.0, 0.18, ts)) * 0.65;
+          }
+          else
+          {
+            // C1 rounded-brink planar angle-of-repose leeward avalanche slipface (constant slope across middle 72%)
+            const double tl = std::clamp((ph - crestPh) / slipSpanFrac, 0.0, 1.0);
+            constexpr double c = 0.14;
+            double dropInt = 0.0;
+            if (tl < c)
+            {
+              const double s = tl / c;
+              dropInt = c * (s * s * s - 0.5 * s * s * s * s);
+            }
+            else if (tl <= 1.0 - c)
+            {
+              dropInt = 0.5 * c + (tl - c);
+            }
+            else
+            {
+              const double s = (1.0 - tl) / c;
+              dropInt = (1.0 - c) - c * (s * s * s - 0.5 * s * s * s * s);
+            }
+            prof = 1.0 - dropInt / (1.0 - c);
+            slipM = Smoothstep(0.03, 0.16, tl) * (1.0 - Smoothstep(0.84, 0.98, tl));
+            crestM = 1.0 - Smoothstep(0.0, 0.16, tl);
+            interM = Smoothstep(0.86, 1.0, tl);
+          }
+
+          hOut.data[idx] = std::max(0.0, prof * hEff);
+          slipOut.data[idx] = std::clamp(slipM, 0.0, 1.0);
+          crestOut.data[idx] = std::clamp(crestM, 0.0, 1.0);
+          flatOut.data[idx] = std::clamp(interM, 0.0, 1.0);
+        }
+      }
+      es.scalars[nid + ":dune_height"] = std::move(hOut);
+      es.scalars[nid + ":slipface_mask"] = std::move(slipOut);
+      es.scalars[nid + ":crest_mask"] = std::move(crestOut);
+      es.scalars[nid + ":interdune_mask"] = std::move(flatOut);
+      latestHeightKey = nid + ":dune_height";
+    }
+    else if (n.type == "KarstTower2D")
+    {
+      auto twOut = makeScalar(0.0);
+      auto dolOut = makeScalar(0.0);
+      auto jntOut = makeScalar(0.0);
+      auto hashOut = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* denMod = getScalarIn(nid, "density_mod");
+      const double cellSz = std::clamp(GetDoubleParam(n, def, "cell_size_m", 115.0), 24.0, 600.0);
+      const double twH0 = std::clamp(GetDoubleParam(n, def, "tower_height_m", 68.0), 5.0, 240.0);
+      const double dolD0 = std::clamp(GetDoubleParam(n, def, "doline_depth_m", 12.0), 0.0, 60.0);
+      const double cov0 = std::clamp(GetDoubleParam(n, def, "tower_coverage", 0.54), 0.12, 0.92);
+      const double steep = std::clamp(GetDoubleParam(n, def, "cone_steepness", 1.85), 0.6, 4.0);
+      const double warpM = std::clamp(GetDoubleParam(n, def, "warp_amp_m", 24.0), 0.0, 180.0);
+      const double jit = std::clamp(GetDoubleParam(n, def, "jitter", 0.86), 0.0, 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 31) * 23311LL));
+      Derivia::Math::FractalParameters fp2{};
+      fp2.octaves = 2;
+      fp2.frequency = 1.0;
+
+      auto cellHash01 = [&](int cxCell, int czCell, std::uint64_t salt) -> double
+      {
+        const std::uint64_t h = HashU64(ns ^ salt ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(cxCell)) * 73856093ULL)
+                                        ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(czCell)) * 19349663ULL));
+        return static_cast<double>(h & 0xFFFFFFULL) / static_cast<double>(0x1000000ULL);
+      };
+
+      const double warpFreq = 1.0 / std::max(45.0, cellSz * 1.15);
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double qx = wx + Derivia::Math::Fbm2D(wx * warpFreq + 5.1, wz * warpFreq - 8.3, ns ^ 0x411ULL, fp2) * warpM;
+          const double qz = wz + Derivia::Math::Fbm2D(wx * warpFreq - 12.7, wz * warpFreq + 3.9, ns ^ 0x729ULL, fp2) * warpM;
+          const int gx0 = static_cast<int>(std::floor(qx / cellSz));
+          const int gz0 = static_cast<int>(std::floor(qz / cellSz));
+
+          double f1 = 1e9;
+          double f2 = 1e9;
+          double winHash = 0.5;
+          double winRadiusScale = 1.0;
+          for (int dzC = -1; dzC <= 1; ++dzC)
+          {
+            for (int dxC = -1; dxC <= 1; ++dxC)
+            {
+              const int cxC = gx0 + dxC;
+              const int czC = gz0 + dzC;
+              const double jx = 0.5 + (cellHash01(cxC, czC, 0x11ULL) - 0.5) * jit;
+              const double jz = 0.5 + (cellHash01(cxC, czC, 0x22ULL) - 0.5) * jit;
+              const double px = (static_cast<double>(cxC) + jx) * cellSz;
+              const double pz = (static_cast<double>(czC) + jz) * cellSz;
+              const double d = std::hypot(qx - px, qz - pz);
+              if (d < f1)
+              {
+                f2 = f1;
+                f1 = d;
+                winHash = cellHash01(cxC, czC, 0x33ULL);
+                winRadiusScale = 0.72 + 0.52 * cellHash01(cxC, czC, 0x44ULL);
+              }
+              else if (d < f2)
+              {
+                f2 = d;
+              }
+            }
+          }
+
+          const double locCov = std::clamp(cov0 * (denMod ? std::clamp(denMod->data[idx], 0.25, 1.8) : 1.0), 0.08, 0.95);
+          const double locAmp = twH0 * (ampMod ? std::clamp(ampMod->data[idx], 0.0, 2.5) : 1.0);
+          // Cells with winHash <= locCov host steep residual fenglin karst towers; remaining cells host flat corrosion plain / cockpit dolines!
+          double towerH = 0.0;
+          double dolineD = 0.0;
+          const double baseR = cellSz * 0.44 * winRadiusScale;
+          if (winHash <= locCov)
+          {
+            const double rNorm = std::clamp(f1 / std::max(8.0, baseR), 0.0, 1.0);
+            if (rNorm < 1.0)
+            {
+              // Steep basal wall + rounded dome summit (classic tropical Guilin fenglin cone-tower silhouette)
+              const double foot = 1.0 - rNorm * rNorm;
+              const double dome = std::pow(foot, 1.0 / steep);
+              const double peakScale = 0.52 + 0.48 * (winHash / std::max(0.05, locCov));
+              const double crag = 1.0 + 0.08 * Derivia::Math::Fbm2D(wx * 0.035, wz * 0.035, ns ^ 0x991ULL, fp2);
+              towerH = locAmp * peakScale * dome * crag;
+            }
+          }
+          else
+          {
+            const double dolR = cellSz * 0.36 * winRadiusScale;
+            const double rNorm = std::clamp(f1 / std::max(6.0, dolR), 0.0, 1.0);
+            const double bowl = (1.0 - Smoothstep(0.0, 1.0, rNorm));
+            dolineD = dolD0 * bowl * (0.55 + 0.45 * winHash);
+          }
+
+          const double jointGap = std::max(0.0, f2 - f1);
+          const double jointM = 1.0 - Smoothstep(0.0, cellSz * 0.20, jointGap);
+          twOut.data[idx] = std::max(0.0, towerH);
+          dolOut.data[idx] = std::max(0.0, dolineD);
+          jntOut.data[idx] = std::clamp(jointM, 0.0, 1.0);
+          hashOut.data[idx] = winHash;
+        }
+      }
+      es.scalars[nid + ":tower_height"] = std::move(twOut);
+      es.scalars[nid + ":doline_depth"] = std::move(dolOut);
+      es.scalars[nid + ":joint_mask"] = std::move(jntOut);
+      es.scalars[nid + ":cell_hash"] = std::move(hashOut);
+      latestHeightKey = nid + ":tower_height";
+    }
+    else if (n.type == "GlacialTrough2D")
+    {
+      auto hOut = makeScalar(0.0);
+      auto trOut = makeScalar(0.0);
+      auto arOut = makeScalar(0.0);
+      auto tnOut = makeScalar(0.0);
+      auto mrOut = makeScalar(0.0);
+      const auto* hIn = getScalarIn(nid, "height");
+      const auto* iceMod = getScalarIn(nid, "ice_mod");
+      const double spacing = std::clamp(GetDoubleParam(n, def, "trough_spacing_m", 340.0), 120.0, 900.0);
+      const double halfW = std::clamp(GetDoubleParam(n, def, "trough_half_width_m", 92.0), 30.0, 280.0);
+      const double depth0 = std::clamp(GetDoubleParam(n, def, "trough_depth_m", 56.0), 8.0, 180.0);
+      const double uExp = std::clamp(GetDoubleParam(n, def, "u_exponent", 2.35), 1.5, 4.0);
+      const double areteH0 = std::clamp(GetDoubleParam(n, def, "arete_height_m", 34.0), 0.0, 140.0);
+      const double areteSharp = std::clamp(GetDoubleParam(n, def, "arete_sharpness", 1.75), 1.0, 3.5);
+      const double cirqueStr = std::clamp(GetDoubleParam(n, def, "cirque_strength", 0.72), 0.0, 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 103) * 17389LL));
+      Derivia::Math::FractalParameters fp3{};
+      fp3.octaves = 3;
+      fp3.frequency = 1.0;
+
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const auto& ms = es.macroGrid[idx];
+          const double baseH = hIn ? hIn->data[idx] : ms.playableY;
+          const double iceS = iceMod ? std::clamp(iceMod->data[idx], 0.15, 2.0) : 1.0;
+
+          // Align main glacial valley down regional slope; cross-axis runs parallel to ridge strike
+          const double dx = ms.slopeDirX;
+          const double dz = ms.slopeDirZ;
+          const double sx = -dz;
+          const double sz = dx;
+          const double uDown = wx * dx + wz * dz;
+          const double vCross = wx * sx + wz * sz;
+          const double warp = Derivia::Math::Fbm2D(wx * 0.0022, wz * 0.0022, ns ^ 0x51CULL, fp3) * (spacing * 0.28);
+          const double phase = (vCross + warp) / spacing;
+          const double distToAxis = std::abs(phase - std::round(phase)) * spacing;
+
+          // Parabolic U-trough cross-section: flat valley floor + over-steepened 50-65 deg walls
+          const double wEff = std::min(halfW * (0.85 + 0.25 * iceS), spacing * 0.44);
+          const double normD = distToAxis / std::max(12.0, wEff);
+          double carve = 0.0;
+          double troughM = 0.0;
+          double moraineM = 0.0;
+          if (normD < 1.35)
+          {
+            const double uProf = std::min(1.0, std::pow(normD, uExp));
+            const double shoulder = Smoothstep(1.0, 1.35, normD);
+            carve = depth0 * iceS * (1.0 - uProf) * (1.0 - shoulder);
+            troughM = 1.0 - Smoothstep(0.45, 0.92, normD);
+            // Lateral moraine bench along trough margin
+            moraineM = Smoothstep(0.78, 1.02, normD) * (1.0 - Smoothstep(1.02, 1.32, normD));
+          }
+
+          // Knife-edge serrated aretes & pyramidal horns along inter-trough divides
+          const double divideT = Smoothstep(wEff * 0.95, spacing * 0.50, distToAxis);
+          const double serration = 0.68 + 0.32 * std::abs(Derivia::Math::Ridged2D(wx * 0.0075, wz * 0.0075, ns ^ 0xA7EULL, fp3));
+          const double areteM = std::pow(divideT, areteSharp);
+          const double areteAdd = areteH0 * iceS * areteM * serration;
+
+          // Over-deepened armchair cirque / riegel tarn basins spaced along the U-trough floor
+          double tarnM = 0.0;
+          double cirqueScoop = 0.0;
+          if (cirqueStr > 1e-4 && troughM > 0.08)
+          {
+            const double cPeriod = spacing * 1.15;
+            const double uWarp = uDown + Derivia::Math::Fbm2D(wx * 0.003, wz * 0.003, ns ^ 0xC12ULL, fp3) * 75.0;
+            const double cCell = std::floor(uWarp / cPeriod);
+            const double cFrac = (uWarp / cPeriod) - cCell;
+            const std::uint64_t ch = HashU64(ns ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(cCell) * 73856093LL));
+            if ((static_cast<double>(ch & 0xFFFFULL) / 65536.0) < 0.52 * cirqueStr)
+            {
+              const double alongBowl = Smoothstep(0.16, 0.38, cFrac) * (1.0 - Smoothstep(0.62, 0.84, cFrac));
+              const double riegelLip = Smoothstep(0.82, 0.91, cFrac) * (1.0 - Smoothstep(0.91, 0.99, cFrac));
+              const double basinMask = alongBowl * Smoothstep(0.35, 0.85, troughM);
+              cirqueScoop = basinMask * (4.5 * cirqueStr) - riegelLip * troughM * (2.6 * cirqueStr);
+              tarnM = Smoothstep(0.38, 0.66, basinMask) * cirqueStr;
+            }
+          }
+
+          double hFinal = baseH - carve + areteAdd + moraineM * 3.2 - cirqueScoop;
+          if (tarnM > 0.005 || cirqueScoop > 0.35)
+          {
+            // Flatten entire tarn basin + rim margin so water triangles sit on a single horizontal mirror plane
+            const double flatWeight = Smoothstep(0.005, 0.28, std::max(tarnM, cirqueScoop * 0.22)) * 0.94;
+            const double refFloor = baseH - depth0 * iceS - 2.6;
+            hFinal = hFinal * (1.0 - flatWeight) + refFloor * flatWeight;
+          }
+
+          hOut.data[idx] = hFinal;
+          trOut.data[idx] = std::clamp(troughM, 0.0, 1.0);
+          arOut.data[idx] = std::clamp(areteM, 0.0, 1.0);
+          tnOut.data[idx] = std::clamp(tarnM, 0.0, 1.0);
+          mrOut.data[idx] = std::clamp(moraineM, 0.0, 1.0);
+        }
+      }
+      es.scalars[nid + ":height"] = std::move(hOut);
+      es.scalars[nid + ":trough_mask"] = std::move(trOut);
+      es.scalars[nid + ":arete_mask"] = std::move(arOut);
+      es.scalars[nid + ":tarn_mask"] = std::move(tnOut);
+      es.scalars[nid + ":moraine_mask"] = std::move(mrOut);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "CoastalProfile2D")
+    {
+      auto hOut = makeScalar(0.0);
+      auto clOut = makeScalar(0.0);
+      auto plOut = makeScalar(0.0);
+      auto bcOut = makeScalar(0.0);
+      auto stOut = makeScalar(0.0);
+      const auto* sIn = getScalarIn(nid, "signed_elev");
+      const auto* rMod = getScalarIn(nid, "rough_mod");
+      const double cliffH = std::clamp(GetDoubleParam(n, def, "cliff_height_m", 42.0), 8.0, 140.0);
+      const double cliffSteep = std::clamp(GetDoubleParam(n, def, "cliff_steepness", 0.84), 0.3, 0.98);
+      const double platW = std::clamp(GetDoubleParam(n, def, "platform_width_m", 36.0), 8.0, 140.0);
+      const double bayIndent = std::clamp(GetDoubleParam(n, def, "bay_indent_m", 78.0), 0.0, 240.0);
+      const double bayFreq = std::clamp(GetDoubleParam(n, def, "bay_freq", 0.0025), 0.0006, 0.01);
+      const double stackStr = std::clamp(GetDoubleParam(n, def, "stack_strength", 0.68), 0.0, 1.0);
+      const double beachStr = std::clamp(GetDoubleParam(n, def, "beach_strength", 0.72), 0.0, 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 131) * 21737LL));
+      Derivia::Math::FractalParameters fp3{};
+      fp3.octaves = 3;
+      fp3.frequency = 1.0;
+
+      auto stackCellHash = [&](int cxC, int czC, std::uint64_t salt) -> double
+      {
+        const std::uint64_t h = HashU64(ns ^ salt ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(cxC)) * 73856093ULL)
+                                        ^ (static_cast<std::uint64_t>(static_cast<std::int64_t>(czC)) * 19349663ULL));
+        return static_cast<double>(h & 0xFFFFFFULL) / static_cast<double>(0x1000000ULL);
+      };
+
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const auto& ms = es.macroGrid[idx];
+          const double rawSignedY = sIn ? sIn->data[idx] : ms.signedPlayableY;
+          const double rMult = rMod ? std::clamp(rMod->data[idx], 0.4, 2.0) : 1.0;
+
+          // Headland (>0) vs sheltered pocket-bay (<0) shoreline indentation wave
+          const double bayWave = Derivia::Math::Fbm2D(wx * bayFreq, wz * bayFreq, ns ^ 0xB47ULL, fp3);
+          const double fineJut = Derivia::Math::Fbm2D(wx * bayFreq * 3.1 + 9.4, wz * bayFreq * 3.1 - 5.2, ns ^ 0xC0AULL, fp3) * 0.32;
+          const double headland01 = Smoothstep(-0.22, 0.28, bayWave);
+          const double pocketBay01 = (1.0 - headland01) * beachStr;
+
+          // Convert signed macro elevation into equivalent onshore/offshore distance proxy (m)
+          const double shoreEquivM = rawSignedY * 14.5 + (bayWave + fineJut) * bayIndent * rMult;
+          const double cliffSpanM = std::max(6.5, 38.0 * (1.0 - 0.84 * cliffSteep));
+
+          double h = 0.0;
+          double cliffM = 0.0;
+          double platM = 0.0;
+          double beachM = 0.0;
+          double stackM = 0.0;
+
+          if (shoreEquivM < -platW)
+          {
+            // Nearshore marine shelf descending smoothly below wave-cut platform
+            const double deepD = -platW - shoreEquivM;
+            h = -1.4 - std::min(38.0, deepD * 0.14);
+          }
+          else if (shoreEquivM < 0.0)
+          {
+            // Wave-cut abrasion bench straddling sea level (-1.4m .. +0.8m)
+            const double tp = (shoreEquivM + platW) / std::max(4.0, platW);
+            const double microBench = Derivia::Math::Fbm2D(wx * 0.045, wz * 0.045, ns ^ 0x331ULL, fp3) * 0.45;
+            h = -1.4 + tp * 2.1 + microBench * tp;
+            platM = Smoothstep(0.05, 0.30, tp) * (1.0 - pocketBay01 * 0.5);
+          }
+          else
+          {
+            // Onshore: sharp headland sea cliff OR recessed shelving pocket-bay beach
+            const double cliffT = Smoothstep(0.0, cliffSpanM, shoreEquivM);
+            const double bayRampT = Smoothstep(0.0, cliffSpanM * 3.6 + 55.0, shoreEquivM);
+            const double inlandSwell = std::max(0.0, rawSignedY - cliffH * 0.45) * 0.55 + Derivia::Math::Fbm2D(wx * 0.0045, wz * 0.0045, ns ^ 0x774ULL, fp3) * 6.5;
+            // Stratified cliff bench ledges
+            const double strataLedge = std::sin(cliffT * 3.0 * std::numbers::pi) * 1.15 * cliffT * (1.0 - cliffT);
+            const double hHeadland = 0.7 + cliffT * cliffH * rMult + strataLedge + Smoothstep(0.7, 1.0, cliffT) * inlandSwell;
+            const double hBay = 0.4 + std::pow(bayRampT, 1.35) * (cliffH * 0.72 * rMult) + Smoothstep(0.65, 1.0, bayRampT) * inlandSwell;
+            h = hHeadland * (1.0 - pocketBay01) + hBay * pocketBay01;
+            cliffM = (1.0 - pocketBay01) * Smoothstep(0.04, 0.22, cliffT) * (1.0 - Smoothstep(0.78, 0.98, cliffT));
+            beachM = pocketBay01 * (1.0 - Smoothstep(2.8, 9.5, h));
+          }
+
+          // Offshore detached sea stacks in front of rocky headlands
+          if (stackStr > 1e-4 && headland01 > 0.38 && shoreEquivM > -platW * 2.1 && shoreEquivM < -5.5)
+          {
+            const double scSz = 68.0;
+            const int gx0 = static_cast<int>(std::floor(wx / scSz));
+            const int gz0 = static_cast<int>(std::floor(wz / scSz));
+            for (int dzC = -1; dzC <= 1; ++dzC)
+            {
+              for (int dxC = -1; dxC <= 1; ++dxC)
+              {
+                const int cxC = gx0 + dxC;
+                const int czC = gz0 + dzC;
+                if (stackCellHash(cxC, czC, 0x91ULL) > 0.42 * stackStr)
+                  continue;
+                const double sxP = (static_cast<double>(cxC) + 0.22 + 0.56 * stackCellHash(cxC, czC, 0x92ULL)) * scSz;
+                const double szP = (static_cast<double>(czC) + 0.22 + 0.56 * stackCellHash(cxC, czC, 0x93ULL)) * scSz;
+                const double stR = 9.5 + 8.5 * stackCellHash(cxC, czC, 0x94ULL);
+                const double d = std::hypot(wx - sxP, wz - szP);
+                if (d < stR)
+                {
+                  const double rn = d / stR;
+                  // Flat-topped vertical sea stack pillar matching mainland cliff strata height
+                  const double pillar = 1.0 - Smoothstep(0.58, 0.96, rn);
+                  const double stTop = cliffH * rMult * (0.66 + 0.28 * stackCellHash(cxC, czC, 0x95ULL));
+                  const double offshoreGate = Smoothstep(-platW * 2.2, -platW * 1.35, shoreEquivM) * (1.0 - Smoothstep(-12.0, -5.0, shoreEquivM));
+                  const double candH = -1.5 + pillar * (stTop + 1.5) * headland01 * offshoreGate;
+                  if (candH > h)
+                  {
+                    h = candH;
+                    stackM = std::max(stackM, pillar * headland01 * offshoreGate);
+                  }
+                }
+              }
+            }
+          }
+
+          hOut.data[idx] = h;
+          clOut.data[idx] = std::clamp(cliffM, 0.0, 1.0);
+          plOut.data[idx] = std::clamp(platM, 0.0, 1.0);
+          bcOut.data[idx] = std::clamp(beachM, 0.0, 1.0);
+          stOut.data[idx] = std::clamp(stackM, 0.0, 1.0);
+        }
+      }
+      es.scalars[nid + ":height"] = std::move(hOut);
+      es.scalars[nid + ":cliff_mask"] = std::move(clOut);
+      es.scalars[nid + ":platform_mask"] = std::move(plOut);
+      es.scalars[nid + ":beach_mask"] = std::move(bcOut);
+      es.scalars[nid + ":stack_mask"] = std::move(stOut);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "TiltedStrata2D")
+    {
+      auto hOut = makeScalar(0.0);
+      auto scOut = makeScalar(0.0);
+      auto dpOut = makeScalar(0.0);
+      auto vlOut = makeScalar(0.0);
+      const auto* bIn = getScalarIn(nid, "base_height");
+      const auto* stMod = getScalarIn(nid, "strain_mod");
+      const double wl = std::clamp(GetDoubleParam(n, def, "bed_wavelength_m", 155.0), 35.0, 480.0);
+      const double rel0 = std::clamp(GetDoubleParam(n, def, "relief_m", 42.0), 6.0, 150.0);
+      const double dipR = std::clamp(GetDoubleParam(n, def, "dip_ratio", 0.78), 0.55, 0.92);
+      const double foldW = std::clamp(GetDoubleParam(n, def, "fold_warp_m", 64.0), 0.0, 240.0);
+      const int nSteps = std::clamp(GetIntParam(n, def, "bed_steps", 4), 1, 8);
+      const bool alignS = GetBoolParam(n, def, "align_to_strike", true);
+      const double fbRad = GetDoubleParam(n, def, "fallback_strike_deg", 35.0) * (std::numbers::pi / 180.0);
+      const double fbSx = std::cos(fbRad);
+      const double fbSz = std::sin(fbRad);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 149) * 25117LL));
+      Derivia::Math::FractalParameters fp3{};
+      fp3.octaves = 3;
+      fp3.frequency = 1.0;
+
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const auto& ms = es.macroGrid[idx];
+          const double baseH = bIn ? bIn->data[idx] : ms.playableY;
+          const double strainS = stMod ? std::clamp(stMod->data[idx], 0.3, 2.2) : 1.0;
+
+          double sx = alignS ? ms.strikeX : fbSx;
+          double sz = alignS ? ms.strikeZ : fbSz;
+          const double sLen = std::hypot(sx, sz);
+          if (sLen > 1e-4)
+          {
+            sx /= sLen;
+            sz /= sLen;
+          }
+          else
+          {
+            sx = fbSx;
+            sz = fbSz;
+          }
+          // Dip vector perpendicular to strike
+          const double dx = -sz;
+          const double dz = sx;
+          const double uStrike = wx * sx + wz * sz;
+          const double vDip = wx * dx + wz * dz;
+
+          // Plunging fold curvature along strike + transverse water-gap breaches across cuesta ridges
+          const double plungeWarp = Derivia::Math::Fbm2D(uStrike / (wl * 2.4), vDip / (wl * 3.0), ns ^ 0xF01DULL, fp3) * foldW * strainS;
+          const double gapNoise = Derivia::Math::Fbm2D(uStrike / (wl * 1.65) + 11.2, vDip / (wl * 4.5) - 6.7, ns ^ 0x6A9ULL, fp3);
+          const double waterGap = 1.0 - 0.58 * Smoothstep(0.32, 0.62, gapNoise);
+
+          const double cyc = (vDip + plungeWarp) / wl;
+          const int bedIdx = static_cast<int>(std::floor(cyc));
+          const double ph = cyc - std::floor(cyc);
+          // Vary resistant caprock thickness slightly from bed to bed so adjacent cuestas aren't clones
+          const double bedAmp = 0.72 + 0.44 * Hash01(ns ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(bedIdx) * 73856093LL));
+
+          double prof = 0.0;
+          double scarpM = 0.0;
+          double dipM = 0.0;
+          double valeM = 0.0;
+          const double valeF = 0.14;
+          const double crestPh = valeF + (1.0 - valeF) * dipR;
+          if (ph < valeF)
+          {
+            // Strike-parallel soft-shale trellis valley floor
+            prof = 0.0;
+            valeM = 1.0 - Smoothstep(valeF * 0.55, valeF, ph) * 0.4;
+          }
+          else if (ph < crestPh)
+          {
+            // Gentle resistant sandstone dip-slope (7-14 deg) rising smoothly to cuesta crest
+            const double td = (ph - valeF) / std::max(0.1, crestPh - valeF);
+            prof = std::pow(td, 1.12);
+            dipM = Smoothstep(0.10, 0.35, td) * (1.0 - Smoothstep(0.92, 1.0, td));
+            valeM = (1.0 - Smoothstep(0.0, 0.16, td)) * 0.6;
+          }
+          else
+          {
+            // Steep stepped anti-dip escarpment face (38-52 deg) exposing alternating hard/soft sub-ledges
+            const double ts = (ph - crestPh) / std::max(0.05, 1.0 - crestPh);
+            double descend = 1.0 - ts;
+            if (nSteps > 1)
+            {
+              const double sf = descend * static_cast<double>(nSteps);
+              const double si = std::floor(sf);
+              const double rem = sf - si;
+              const double bench = (si + Smoothstep(0.18, 0.82, rem)) / static_cast<double>(nSteps);
+              descend = descend * 0.42 + bench * 0.58;
+            }
+            prof = std::max(0.0, descend);
+            scarpM = Smoothstep(0.03, 0.16, ts) * (1.0 - Smoothstep(0.86, 0.99, ts));
+            valeM = Smoothstep(0.88, 1.0, ts);
+          }
+
+          hOut.data[idx] = baseH + prof * rel0 * strainS * bedAmp * waterGap;
+          scOut.data[idx] = std::clamp(scarpM * waterGap, 0.0, 1.0);
+          dpOut.data[idx] = std::clamp(dipM, 0.0, 1.0);
+          vlOut.data[idx] = std::clamp(valeM + (1.0 - waterGap) * 0.5, 0.0, 1.0);
+        }
+      }
+      es.scalars[nid + ":height"] = std::move(hOut);
+      es.scalars[nid + ":scarp_mask"] = std::move(scOut);
+      es.scalars[nid + ":dip_mask"] = std::move(dpOut);
+      es.scalars[nid + ":vale_mask"] = std::move(vlOut);
       latestHeightKey = nid + ":height";
     }
     else if (n.type == "OutputTerrain")
@@ -3488,9 +4293,20 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
   if (!cached.vr.ok)
     return false;
 
-  const int halo = std::clamp(haloCells, 0, 4);
   const double step = spanM / static_cast<double>(res);
-  const int evalRes = std::clamp(res + 2 * halo, 8, 80);
+  int neededHalo = 1; // +1 cell for exact central-difference border normal gradient
+  for (const auto& nd : cached.pg.nodes)
+  {
+    const auto* def = FindNodeDef(nd.type);
+    if (nd.type == "ThermalTalus2D" || nd.type == "AlluvialSmooth2D")
+      neededHalo += std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
+    else if (nd.type == "DomainWarp2D")
+      neededHalo += static_cast<int>(std::ceil(std::max(0.0, GetDoubleParam(nd, def, "warp_amp", 0.0)) / std::max(0.5, step))) + 1;
+    else if (nd.type == "InputSlope")
+      neededHalo += 1;
+  }
+  const int halo = std::clamp(std::max(haloCells, neededHalo), 0, 16);
+  const int evalRes = std::clamp(res + 2 * halo, 8, 96);
   const int effHalo = (evalRes - res) / 2;
   const double evalSpan = step * static_cast<double>(evalRes);
   const double cx = x0 + spanM * 0.5;
@@ -3605,6 +4421,11 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       res.nodeOutputs[nid + ":crust_age"] = copyVec(planet.crustAgeNorm, 0.50);
       res.nodeOutputs[nid + ":coastal_dist"] = copyVec(planet.coastalDistNorm, 0.50);
       res.nodeOutputs[nid + ":sediment_index"] = copyVec(planet.sedimentIndex, 0.35);
+      res.nodeOutputs[nid + ":snowline_m"] = copyVec(planet.snowlineM, 2400.0);
+      res.nodeOutputs[nid + ":snowline_excess_m"] = copyVec(planet.snowlineExcessM, -1200.0);
+      res.nodeOutputs[nid + ":ice_thickness_m"] = copyVec(planet.iceThicknessM, 0.0);
+      res.nodeOutputs[nid + ":wind_speed"] = copyVec(planet.windSpeedMS, 6.0);
+      res.nodeOutputs[nid + ":subsidence"] = copyVec(planet.subsidenceMS, 0.0);
       latestKey = nid + ":elev_m";
     }
     else if (gn.type == "InputPlanetGlobal")
