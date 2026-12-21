@@ -323,8 +323,8 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "moraine_mask", PinType::Scalar },
       },
       {
-        { "trough_spacing_m", "float", 340.0, 120.0, 900.0, {} },
-        { "trough_half_width_m", "float", 92.0, 30.0, 280.0, {} },
+        { "trough_spacing_m", "float", 340.0, 120.0, 2400.0, {} },
+        { "trough_half_width_m", "float", 92.0, 30.0, 640.0, {} },
         { "trough_depth_m", "float", 56.0, 8.0, 180.0, {} },
         { "u_exponent", "float", 2.35, 1.5, 4.0, {} },
         { "arete_height_m", "float", 34.0, 0.0, 140.0, {} },
@@ -366,10 +366,10 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "vale_mask", PinType::Scalar },
       },
       {
-        { "bed_wavelength_m", "float", 155.0, 35.0, 480.0, {} },
+        { "bed_wavelength_m", "float", 155.0, 35.0, 2000.0, {} },
         { "relief_m", "float", 42.0, 6.0, 150.0, {} },
         { "dip_ratio", "float", 0.78, 0.55, 0.92, {} },
-        { "fold_warp_m", "float", 64.0, 0.0, 240.0, {} },
+        { "fold_warp_m", "float", 64.0, 0.0, 600.0, {} },
         { "bed_steps", "int", 4, 1, 8, {} },
         { "align_to_strike", "bool", true, 0.0, 0.0, {} },
         { "fallback_strike_deg", "float", 35.0, -180.0, 180.0, {} },
@@ -3627,8 +3627,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       auto mrOut = makeScalar(0.0);
       const auto* hIn = getScalarIn(nid, "height");
       const auto* iceMod = getScalarIn(nid, "ice_mod");
-      const double spacing = std::clamp(GetDoubleParam(n, def, "trough_spacing_m", 340.0), 120.0, 900.0);
-      const double halfW = std::clamp(GetDoubleParam(n, def, "trough_half_width_m", 92.0), 30.0, 280.0);
+      const double spacing = std::clamp(GetDoubleParam(n, def, "trough_spacing_m", 340.0), 120.0, 2400.0);
+      const double halfW = std::clamp(GetDoubleParam(n, def, "trough_half_width_m", 92.0), 30.0, 640.0);
       const double depth0 = std::clamp(GetDoubleParam(n, def, "trough_depth_m", 56.0), 8.0, 180.0);
       const double uExp = std::clamp(GetDoubleParam(n, def, "u_exponent", 2.35), 1.5, 4.0);
       const double areteH0 = std::clamp(GetDoubleParam(n, def, "arete_height_m", 34.0), 0.0, 140.0);
@@ -3872,10 +3872,10 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       auto vlOut = makeScalar(0.0);
       const auto* bIn = getScalarIn(nid, "base_height");
       const auto* stMod = getScalarIn(nid, "strain_mod");
-      const double wl = std::clamp(GetDoubleParam(n, def, "bed_wavelength_m", 155.0), 35.0, 480.0);
+      const double wl = std::clamp(GetDoubleParam(n, def, "bed_wavelength_m", 155.0), 35.0, 2000.0);
       const double rel0 = std::clamp(GetDoubleParam(n, def, "relief_m", 42.0), 6.0, 150.0);
       const double dipR = std::clamp(GetDoubleParam(n, def, "dip_ratio", 0.78), 0.55, 0.92);
-      const double foldW = std::clamp(GetDoubleParam(n, def, "fold_warp_m", 64.0), 0.0, 240.0);
+      const double foldW = std::clamp(GetDoubleParam(n, def, "fold_warp_m", 64.0), 0.0, 600.0);
       const int nSteps = std::clamp(GetIntParam(n, def, "bed_steps", 4), 1, 8);
       const bool alignS = GetBoolParam(n, def, "align_to_strike", true);
       const double fbRad = GetDoubleParam(n, def, "fallback_strike_deg", 35.0) * (std::numbers::pi / 180.0);
@@ -4426,7 +4426,7 @@ GraphEvalResult RuleGraphEngine::EvaluateGraph(const std::string& graphJson,
     return out;
 
   const int res = std::clamp(resolution, 8, 64);
-  spanM = std::clamp(spanM, 32.0, 2048.0);
+  spanM = std::clamp(spanM, 32.0, 8192.0);
   const int stride = res + 1;
   const int nVerts = std::max(1, stride * stride);
   const double step = spanM / res;
@@ -4637,7 +4637,7 @@ ExplainResult RuleGraphEngine::ExplainPoint(const std::string& graphJson,
     return out;
   }
   const int res = std::clamp(resolution, 8, 64);
-  spanM = std::clamp(spanM, 32.0, 2048.0);
+  spanM = std::clamp(spanM, 32.0, 8192.0);
   const double step = spanM / res;
   const double x0 = centerWx - spanM * 0.5;
   const double z0 = centerWz - spanM * 0.5;
