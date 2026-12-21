@@ -142,6 +142,8 @@ AlignMode ParseAlignMode(const std::string& name)
     return AlignMode::Slope;
   if (name == "strike")
     return AlignMode::Strike;
+  if (name == "river")
+    return AlignMode::River;
   return AlignMode::None;
 }
 
@@ -153,6 +155,19 @@ void ResolveAxis(const LocalFrame& f, AlignMode mode, double fallbackDeg, double
   {
     x = f.windX;
     z = f.windZ;
+  }
+  else if (mode == AlignMode::River)
+  {
+    if (f.riverMask > 0.01)
+    {
+      x = f.riverFlowX;
+      z = f.riverFlowZ;
+    }
+    else
+    {
+      x = f.slopeX;
+      z = f.slopeZ;
+    }
   }
   else if (mode == AlignMode::Slope)
   {
@@ -320,7 +335,7 @@ BraidSample SampleBraidedChannels(const BraidParams& p, const LocalFrame& f, dou
 
   double chAccum = 0.0;
   EvalFlowPatch2x2(f,
-                   AlignMode::Slope,
+                   AlignMode::River,
                    p.fallbackDeg,
                    tileS,
                    [&](int cx, int cz, double u, double v, double weight)
@@ -342,7 +357,7 @@ BraidSample SampleBraidedChannels(const BraidParams& p, const LocalFrame& f, dou
 
   const double chMax = std::clamp(chAccum, 0.0, 1.0);
   BraidSample out;
-  out.belt = p.riverBelt ? Smooth(0.02, 0.22, riverMask) : 1.0;
+  out.belt = p.riverBelt ? Smooth(0.015, 0.22, riverMask) : 1.0;
   out.channel = chMax * out.belt;
   out.depth = p.depthM * std::pow(chMax, 0.8) * out.belt;
   out.bar = out.belt * (1.0 - out.channel);
@@ -615,10 +630,13 @@ FaultSample SampleFaultBlocks(const FaultParams& p, const LocalFrame& f, double 
                      else
                      {
                        const double period = std::max(1000.0, p.riftSpacingM);
-                       const double vv = v - kappa * (u * u) / tileS + uCurve * p.riftWidthM * 0.30;
+                       // En-echelon structural relay bending along tectonic strike (never ruler-straight across cells)
+                       const double riftSwirl = Fbm(f.wx / (period * 0.72), f.wz / (period * 0.72), p.seed ^ 0xB25ULL, 2) * p.riftWidthM * 0.65;
+                       const double vv = v - kappa * 1.45 * (u * u) / tileS + uCurve * p.riftWidthM * 0.42 + riftSwirl;
                        const double dv = vv - std::round(vv / period) * period;
                        const double x = std::abs(dv) / std::max(50.0, p.riftWidthM * 0.5);
-                       const double depth = p.riftDepthM * (0.8 + 0.2 * Fbm(f.wx / (period * 0.4), f.wz / (period * 0.4), p.seed ^ 0xB21ULL, 2));
+                       const double depth = p.riftDepthM * (0.75 + 0.25 * Fbm(f.wx / (period * 0.4), f.wz / (period * 0.4), p.seed ^ 0xB21ULL, 2));
+                       const double alongGate = 0.65 + 0.35 * Smooth(-0.55, 0.40, Fbm(u / (period * 0.85) + cx * 1.7, cz * 2.3, p.seed ^ 0xB27ULL, 2));
                        const int steps = std::clamp(p.stepCount, 1, 6);
                        double h = 0.0, gr = 0.0, sc = 0.0;
                        if (x < 1.0)
@@ -628,13 +646,13 @@ FaultSample SampleFaultBlocks(const FaultParams& p, const LocalFrame& f, double 
                          const double si = std::floor(std::min(sf, static_cast<double>(steps) - 1e-9));
                          const double fr = sf - si;
                          const double stair = (si + Smooth(0.72, 1.0, fr)) / static_cast<double>(steps);
-                         h = -depth * (1.0 - stair) + p.shoulderM * stair;
-                         gr = 1.0 - Smooth(0.85, 1.0, x);
-                         sc = q > 0.0 ? Smooth(0.7, 0.8, fr) * (1.0 - Smooth(0.96, 1.0, fr)) : 0.0;
+                         h = (-depth * (1.0 - stair) + p.shoulderM * stair) * alongGate;
+                         gr = (1.0 - Smooth(0.85, 1.0, x)) * alongGate;
+                         sc = q > 0.0 ? Smooth(0.7, 0.8, fr) * (1.0 - Smooth(0.96, 1.0, fr)) * alongGate : 0.0;
                        }
                        else
                        {
-                         h = p.shoulderM * std::exp(-(x - 1.0) * 1.5);
+                         h = p.shoulderM * std::exp(-(x - 1.0) * 1.5) * alongGate;
                        }
                        hAcc += h * weight;
                        scAcc += sc * weight;
@@ -750,6 +768,10 @@ StampSample SampleFeatureStamp(const StampParams& p, const LocalFrame& f, double
       else
       {
         ResolveAxisAt(f, ccx, ccz, p.align, p.fallbackDeg, ax, az);
+        // Smooth aerodynamic/structural corridor steering + subtle per-feature scatter so yardangs/drumlins curve organically
+        const double flowScale = std::max(750.0, cs * 8.5);
+        const double swirlDeg = Fbm(ccx / flowScale, ccz / flowScale, p.seed ^ 0x57A9ULL, 2) * 26.0 + (CellHash(p.seed, cx, cz, 0x45) - 0.5) * 14.0;
+        RotateVec(ax, az, swirlDeg * kDegToRad, ax, az);
       }
       const double rx = qx - ccx;
       const double rz = qz - ccz;
@@ -817,8 +839,8 @@ DunePatternSample SampleLinearDune(const LocalFrame& f, double wavelengthM, doub
   const double active = std::max(0.2, 1.0 - std::clamp(interduneFlat, 0.0, 0.75));
   const double halfRunM = active * wl * 0.5;
   const double tileS = std::clamp(wl * 6.0, 480.0, 2400.0);
-  const double worldWarp = Fbm(f.wx / (wl * 3.8), f.wz / (wl * 3.8), seed ^ 0x5E1FULL, 2) * wl * 0.45;
-  const double env = 0.7 + 0.3 * Fbm(f.wx / (wl * 3.2), f.wz / (wl * 3.2), seed ^ 0x5E20ULL, 2);
+  const double worldWarp = Fbm(f.wx / (wl * 3.8), f.wz / (wl * 3.8), seed ^ 0x5E1FULL, 2) * wl * 0.62;
+  const double env = 0.65 + 0.35 * Fbm(f.wx / (wl * 3.2), f.wz / (wl * 3.2), seed ^ 0x5E20ULL, 2);
   const double hMax = std::min(heightM * env, kSandReposeTan * halfRunM / 1.35);
 
   DunePatternSample out;
@@ -826,10 +848,13 @@ DunePatternSample SampleLinearDune(const LocalFrame& f, double wavelengthM, doub
                    AlignMode::Wind,
                    28.0,
                    tileS,
-                   [&](int cx, int cz, double /*u*/, double v, double weight)
+                   [&](int cx, int cz, double u, double v, double weight)
                    {
+                     const double swirlDeg = Fbm(static_cast<double>(cx) * 0.42, static_cast<double>(cz) * 0.42, seed ^ 0x5E23ULL, 2) * 28.0;
+                     const double sRad = swirlDeg * kDegToRad;
+                     const double vRot = -u * std::sin(sRad) + v * std::cos(sRad);
                      const double vOff = CellHash(seed, cx, cz, 0x5E21ULL) * wl;
-                     const double d = std::abs(WrapHalf((v + worldWarp + vOff) / wl)) * 2.0;
+                     const double d = std::abs(WrapHalf((vRot + worldWarp + vOff) / wl)) * 2.0;
                      const double x = d / active;
                      if (x < 1.0)
                      {
@@ -917,15 +942,21 @@ DunePatternSample SampleTransverseDune(const TransverseDuneParams& p, const Loca
                    tileS,
                    [&](int cx, int cz, double u, double v, double weight)
                    {
+                     const double swirlDeg = Fbm(static_cast<double>(cx) * 0.38, static_cast<double>(cz) * 0.38, p.seed ^ 0xD09ULL, 2) * 26.0;
+                     const double sRad = swirlDeg * kDegToRad;
+                     const double csR = std::cos(sRad);
+                     const double snR = std::sin(sRad);
+                     const double uLoc = u * csR + v * snR;
+                     const double vLoc = -u * snR + v * csR;
                      const double uOff = CellHash(p.seed, cx, cz, 0xD01ULL) * wl;
                      const double vOff = CellHash(p.seed, cx, cz, 0xD02ULL) * lobeW;
-                     const double lobePhase = ((v + vWarpW + vOff) / lobeW) * 2.0 * kPi;
+                     const double lobePhase = ((vLoc + vWarpW + vOff) / lobeW) * 2.0 * kPi;
                      const double lobeCos = std::cos(lobePhase);
                      const double hornAdvance = p.crescentBow * wl * 0.42 * (1.0 - lobeCos);
                      const double hornHeightEnv = 0.68 + 0.32 * (0.5 + 0.5 * lobeCos);
                      const double hEff = std::min(hMax * hornHeightEnv, maxReposeH);
 
-                     const double cyc = (u + uShiftW + uOff - hornAdvance) / wl;
+                     const double cyc = (uLoc + uShiftW + uOff - hornAdvance) / wl;
                      const double ph = cyc - std::floor(cyc);
                      double prof = 0.0, slipM = 0.0, crestM = 0.0, interM = 0.0;
                      if (ph < p.interduneFlat)
@@ -1086,20 +1117,24 @@ GlacialSample SampleGlacialTrough(const GlacialParams& p, const LocalFrame& f, d
         bestTrough = SmoothMax(bestTrough, trM, 0.12);
         bestMoraine = std::max(bestMoraine, mrM);
 
-        // Over-deepened armchair cirque / riegel tarn basins along trough floors
-        if (p.cirqueStrength > 1e-4 && trM > 0.12)
+        // Over-deepened armchair cirque / riegel tarn basins along trough floors (sparse & organically shaped)
+        if (p.cirqueStrength > 1e-4 && trM > 0.20)
         {
-          const double cPeriod = ordSp * 1.15;
-          const double uLocal = u + Fbm(f.wx * 0.0025, f.wz * 0.0025, p.seed ^ 0xC12ULL, 2) * 65.0;
+          const double cPeriod = ordSp * 1.95;
+          const double uLocal = u + Fbm(f.wx * 0.0028, f.wz * 0.0028, p.seed ^ 0xC12ULL, 2) * 115.0;
+          const double vWarpTarn = Fbm(f.wx * 0.0042 + 3.1, f.wz * 0.0042 - 7.3, p.seed ^ 0xC14ULL, 2) * 0.22;
           const int cCell = static_cast<int>(std::floor(uLocal / cPeriod));
           const double cFrac = uLocal / cPeriod - static_cast<double>(cCell);
-          if (CellHash(p.seed, cx * 17 + strandId, cz * 31 + cCell, salt ^ 0xC13ULL) < 0.48 * p.cirqueStrength)
+          const double cRoll = CellHash(p.seed, cx * 17 + strandId, cz * 31 + cCell, salt ^ 0xC13ULL);
+          if (cRoll < 0.14 * p.cirqueStrength)
           {
-            const double alongBowl = Smooth(0.16, 0.38, cFrac) * (1.0 - Smooth(0.62, 0.84, cFrac));
-            const double riegelLip = Smooth(0.82, 0.91, cFrac) * (1.0 - Smooth(0.91, 0.99, cFrac));
-            const double basinMask = alongBowl * Smooth(0.35, 0.85, trM);
-            const double scoop = basinMask * (4.5 * p.cirqueStrength) - riegelLip * trM * (2.6 * p.cirqueStrength);
-            const double tarn = Smooth(0.38, 0.66, basinMask) * p.cirqueStrength;
+            const double sizeScale = 0.65 + 0.70 * CellHash(p.seed, cx * 23 + strandId, cz * 37 + cCell, salt ^ 0xC15ULL);
+            const double alongDist = std::abs(cFrac - 0.5) / std::max(0.14, 0.24 * sizeScale);
+            const double alongBowl = 1.0 - Smooth(0.25, 1.0, alongDist + vWarpTarn);
+            const double riegelLip = Smooth(0.80, 0.90, cFrac) * (1.0 - Smooth(0.90, 0.99, cFrac));
+            const double basinMask = alongBowl * Smooth(0.42, 0.88, trM);
+            const double scoop = basinMask * (4.0 * p.cirqueStrength) - riegelLip * trM * (2.2 * p.cirqueStrength);
+            const double tarn = Smooth(0.48, 0.76, basinMask) * p.cirqueStrength;
             bestCirque = std::max(bestCirque, scoop);
             bestTarn = std::max(bestTarn, tarn);
           }

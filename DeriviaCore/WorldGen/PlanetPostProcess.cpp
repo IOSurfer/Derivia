@@ -143,6 +143,10 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
       continue;
     if (ord == 1 && chainLen[i] < ht.minOrder1ChainCells)
       continue;
+    // Suppress tiny frozen alpine headwater rills above snowline / deep sub-zero mountain peaks
+    const double cellSnowM = std::clamp(c.elevationMeters + c.temperatureC / 0.0065, 0.0, 9000.0);
+    if (ord <= 1 && c.temperatureC < -3.0 && c.elevationMeters > std::max(2400.0, cellSnowM + 150.0) && accumQ[i] < ht.minKeepDischargeM3S * 3.0)
+      continue;
 
     RiverLink rl{};
     rl.fromCell = i;
@@ -197,10 +201,37 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
               return a.discharge > b.discharge;
             });
   // Scale river capacity cleanly with grid resolution (L4 keeps tuning defaults; L5-L7 preserve continental detail).
+  // Preserve complete downstream chains to the ocean whenever a link is selected so no river ever truncates mid-continent.
   const int effMaxTerrain = std::max(ht.maxTerrainRivers, std::min(24000, nCells / 2));
   const int effMaxDisplay = std::max(ht.maxDisplayRivers, std::min(5500, nCells / 4));
   if (static_cast<int>(rawRivers.size()) > effMaxTerrain)
-    rawRivers.resize(static_cast<size_t>(effMaxTerrain));
+  {
+    std::vector<int> linkByFrom(nCells, -1);
+    for (int ri = 0; ri < static_cast<int>(rawRivers.size()); ++ri)
+      linkByFrom[rawRivers[ri].fromCell] = ri;
+    std::vector<uint8_t> keep(rawRivers.size(), 0);
+    int keptCount = 0;
+    for (int ri = 0; ri < static_cast<int>(rawRivers.size()) && keptCount < effMaxTerrain; ++ri)
+    {
+      if (keep[ri])
+        continue;
+      int cur = ri;
+      int guard = 0;
+      while (cur >= 0 && !keep[cur] && guard++ < nCells)
+      {
+        keep[cur] = 1;
+        ++keptCount;
+        const int nxtCell = rawRivers[cur].toCell;
+        cur = (nxtCell >= 0 && nxtCell < nCells) ? linkByFrom[nxtCell] : -1;
+      }
+    }
+    std::vector<RiverLink> filtered;
+    filtered.reserve(static_cast<size_t>(keptCount));
+    for (size_t ri = 0; ri < rawRivers.size(); ++ri)
+      if (keep[ri])
+        filtered.push_back(rawRivers[ri]);
+    rawRivers = std::move(filtered);
+  }
   hydro.terrainRivers = rawRivers;
 
   hydro.rivers.reserve(std::min<size_t>(static_cast<size_t>(effMaxDisplay), rawRivers.size()));

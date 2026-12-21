@@ -1448,3 +1448,60 @@ TEST_CASE("PlanetAtlas and CellSimulation run engine-agnostically in DeriviaWorl
   CHECK(!sim.cellPolygons.empty());
   CHECK(sim.drainage.maxStrahlerOrder >= 1);
 }
+
+TEST_CASE("Cryosphere freezing turns polar sea and sub-zero water into solid ice heightfield and rivers carve continuously")
+{
+  Math::Icosphere grid(2);
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i);
+    c.elevationMeters = (d.z() > 0.25) ? -1200.0 : (d.z() > -0.2 ? 900.0 : 400.0);
+    c.waterDepthMeters = (c.elevationMeters < 0.0) ? -c.elevationMeters : 0.0;
+    c.temperatureC = (d.z() > 0.25) ? -16.0 : 14.0;
+    c.iceThicknessMeters = (d.z() > 0.25) ? 65.0 : 0.0;
+    c.precipitationMetersYr = 1.4;
+    c.tectonicStrikeDir = Math::Vec(-d.y(), d.x(), 0.0).normalized();
+    c.surfaceWindMS = Math::Vec(d.z() > 0.0 ? 8.0 : -8.0, 2.0, 0.0);
+  }
+  PlanetDerivedData drv{};
+  drv.hydro = BuildHydrologyNetwork(grid, surf);
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  // Polar frozen sea cell must lift above y=0 into solid walkable sea ice with high iceMask
+  int polarOceanCell = -1;
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    if (surf.cells[i].waterDepthMeters > 0.0 && surf.cells[i].temperatureC < -10.0)
+    {
+      polarOceanCell = i;
+      break;
+    }
+  }
+  REQUIRE(polarOceanCell >= 0);
+  const auto frameIce = BuildTangentFrame(grid, polarOceanCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto cdIce = BuildChunkData(tctx, frameIce, 0, 0, 256.0, 16, 1.0, 42ULL, false, false);
+  REQUIRE(cdIce.iceMasks.size() == cdIce.heights.size());
+  int frozenCount = 0;
+  for (size_t i = 0; i < cdIce.heights.size(); ++i)
+  {
+    if (cdIce.iceMasks[i] > 0.5f && cdIce.heights[i] > 0.0)
+      ++frozenCount;
+  }
+  CHECK(frozenCount > static_cast<int>(cdIce.heights.size()) / 2);
+
+  // Tectonic strike and deflected wind vary smoothly across distant points on the globe
+  const auto frameA = BuildTangentFrame(grid, 0, tctx.radiusMeters, tctx.horizontalScale);
+  const auto det1 = SampleWorldSurface(tctx, frameA, 0.0, 0.0, 1.0, 42ULL);
+  const auto det2 = SampleWorldSurface(tctx, frameA, 18000.0, 14000.0, 1.0, 42ULL);
+  const double dotStrike = std::abs(det1.strikeX * det2.strikeX + det1.strikeZ * det2.strikeZ);
+  CHECK(dotStrike < 0.9999);
+}

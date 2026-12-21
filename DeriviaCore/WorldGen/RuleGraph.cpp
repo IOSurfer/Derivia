@@ -2345,6 +2345,8 @@ struct TileAxisCache
     double strikeX = 0.0, strikeZ = 1.0;
     double windX = 1.0, windZ = 0.0;
     double windSpeed = 0.0;
+    double riverFlowX = 1.0, riverFlowZ = 0.0;
+    double riverMask = 0.0;
   };
   mutable std::unordered_map<std::uint64_t, Entry> entries;
 
@@ -2368,6 +2370,9 @@ struct TileAxisCache
       e.windX = ms.windX;
       e.windZ = ms.windZ;
       e.windSpeed = ms.windSpeedMS;
+      e.riverFlowX = ms.riverFlowX;
+      e.riverFlowZ = ms.riverFlowZ;
+      e.riverMask = std::max(ms.riverMask, ms.valleyMask);
       it = self->entries.emplace(key, e).first;
     }
     const Entry& e = it->second;
@@ -2377,6 +2382,20 @@ struct TileAxisCache
         return false;
       ax = e.windX;
       az = e.windZ;
+      return true;
+    }
+    if (mode == Geomorph::AlignMode::River)
+    {
+      if (e.riverMask > 0.01)
+      {
+        ax = e.riverFlowX;
+        az = e.riverFlowZ;
+      }
+      else
+      {
+        ax = e.slopeX;
+        az = e.slopeZ;
+      }
       return true;
     }
     if (mode == Geomorph::AlignMode::Slope)
@@ -2407,6 +2426,9 @@ Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double
   lf.windX = ms.windX;
   lf.windZ = ms.windZ;
   lf.windSpeed = ms.windSpeedMS;
+  lf.riverFlowX = ms.riverFlowX;
+  lf.riverFlowZ = ms.riverFlowZ;
+  lf.riverMask = std::max(ms.riverMask, ms.valleyMask);
   if (axisCache && axisCache->sampleMacro && *axisCache->sampleMacro)
   {
     lf.axisQuery = &TileAxisCache::Query;
@@ -2494,7 +2516,8 @@ void ExecuteGeomorphNode(const GraphNode& n,
     forEach(
       [&](int idx, const Geomorph::LocalFrame& lf)
       {
-        const auto s = Geomorph::SampleBraidedChannels(p, lf, es.macroGrid[idx].riverMask, modAt(wMod, idx, 0.3, 3.0));
+        const double corridor = std::max(es.macroGrid[idx].riverMask, es.macroGrid[idx].valleyMask * 0.85);
+        const auto s = Geomorph::SampleBraidedChannels(p, lf, corridor, modAt(wMod, idx, 0.3, 3.0));
         d.data[idx] = s.depth;
         c.data[idx] = s.channel;
         b.data[idx] = s.bar;

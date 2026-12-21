@@ -103,6 +103,11 @@ struct SampleDetail
   float windX = 0.88f;
   float windZ = 0.47f;
   float windSpeedMS = 6.5f;
+  float strikeX = 0.0f;
+  float strikeZ = 1.0f;
+  float localTempC = 14.0f;
+  float iceThicknessM = 0.0f;
+  float iceMask = 0.0f;
   double landformPrimaryWeight = 1.0;
   struct LandformBlendWeight
   {
@@ -228,6 +233,8 @@ struct ChunkData
   std::vector<float> windXs;
   std::vector<float> windZs;
   std::vector<float> windSpeeds;
+  std::vector<float> iceMasks;
+  std::vector<float> localTempsC;
 
   int midCell = 0;
   SampleDetail midDetail{};

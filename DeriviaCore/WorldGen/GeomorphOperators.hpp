@@ -18,6 +18,7 @@ enum class AlignMode
   Wind,
   Slope,
   Strike,
+  River,
 };
 
 /// Optional callback returning the unit alignment vector at an arbitrary world-space
@@ -27,15 +28,18 @@ using AxisQueryFn = bool (*)(const void* ctx, double px, double pz, AlignMode mo
 /// Local geographic frame at one sample point.
 struct LocalFrame
 {
-  double wx = 0.0;        ///< World X (m).
-  double wz = 0.0;        ///< World Z (m).
-  double strikeX = 1.0;   ///< Unit tectonic strike vector X.
-  double strikeZ = 0.0;   ///< Unit tectonic strike vector Z.
-  double slopeX = 1.0;    ///< Unit regional downhill vector X.
-  double slopeZ = 0.0;    ///< Unit regional downhill vector Z.
-  double windX = 1.0;     ///< Unit prevailing wind vector X.
-  double windZ = 0.0;     ///< Unit prevailing wind vector Z.
-  double windSpeed = 0.0; ///< Wind speed (m / s).
+  double wx = 0.0;         ///< World X (m).
+  double wz = 0.0;         ///< World Z (m).
+  double strikeX = 1.0;    ///< Unit tectonic strike vector X.
+  double strikeZ = 0.0;    ///< Unit tectonic strike vector Z.
+  double slopeX = 1.0;     ///< Unit regional downhill vector X.
+  double slopeZ = 0.0;     ///< Unit regional downhill vector Z.
+  double windX = 1.0;      ///< Unit prevailing wind vector X.
+  double windZ = 0.0;      ///< Unit prevailing wind vector Z.
+  double windSpeed = 0.0;  ///< Wind speed (m / s).
+  double riverFlowX = 1.0; ///< Unit downstream river flow vector X.
+  double riverFlowZ = 0.0; ///< Unit downstream river flow vector Z.
+  double riverMask = 0.0;  ///< River/valley proximity mask in [0, 1].
   AxisQueryFn axisQuery = nullptr;
   const void* axisCtx = nullptr;
 };

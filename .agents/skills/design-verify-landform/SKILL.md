@@ -26,7 +26,7 @@ flowchart LR
     F -- "Yes" --> G["7. Bind in landforms.json & Commit"]
 ```
 
-## 2. Eight Empirical Laws (Mandatory Guardrails for All Models)
+## 2. Ten Empirical Laws (Mandatory Guardrails for All Models)
 
 These laws were uncovered and verified across 6 mutually orthogonal geomorphology benchmarks
 (`alluvial_river_plain`, `barchan_dune_field`, `karst_tower_peaks`, `glacial_arete_uvalley`,
@@ -65,6 +65,12 @@ These laws were uncovered and verified across 6 mutually orthogonal geomorpholog
 8. **Isolation Discipline for Parallel Authoring**:
    - A batch author owns exactly `terrains/<id>.terrain.json` and `distributions/<id>.dist.json`. Shared files (`landforms.json`, `landform_selection.json`, `i18n_zh.json`, macros, C++) are changed only by the coordinator; report missing operators or catalog edits instead of making them.
    - Because every new `.dist.json` shifts the softmax for all others, treat `winner_pct` as a coarse gate during authoring; the coordinator runs the final planet-wide abundance calibration.
+9. **Physical Vector-Field Orientation (Zero Fixed-Angle Landforms)**:
+   - NEVER disable vector-field alignment (`align_to_strike: false` or `align_to_wind: false`) on directional landforms! Every tectonic landform (`rift_valley`, `horst_graben`, `folded_gneiss_range`, `cuesta_ridge_valley`) MUST bind `align_to_strike: true` (driven by real planetary `cs.tectonicStrikeDir` + structural grain); every aeolian landform (`erg_dune_sea`, `barchan_dune_field`, `linear_seif_dunes`, `yardang_ridges`) MUST bind `align_to_wind: true` / `align: "wind"` (driven by planetary Hadley/Westerlies wind + synoptic curl + topographic contour deflection); every braided/fluvial landform (`braided_river_plain`, `floodplain_wetland`, `piedmont_fan`) MUST bind `belt_mode: "river"` aligned to `AlignMode::River` (`riverFlowX/Z`).
+10. **Global Hydrology Sovereignty & Cryosphere Ice Heightfield**:
+   - **No orphan full-cell water**: local `.terrain.json` graphs must NEVER paint full-cell river braids (`belt_mode: "full"`) or dense polka-dot water grids (`water_fill: true` at high density) independent of global hydrology. Glacial tarns (`GlacialTrough2D`) and thermokarst ponds must remain genuinely sparse.
+   - **Forced post-terrain carving to sea**: global trunk rivers are applied strictly AFTER landform rule graphs via endpoint-pinned sinuous Catmull-Rom meanders with dynamic slope/discharge width, forcefully cutting through any raised landform ridge all the way to the estuary (`macroElevM > -25 m`).
+   - **Cryosphere freezing into terrain heightfield**: at sub-zero altitude-lapsed temperatures (`localTempC < -2°C`) or polar icecaps, lakes, tarns, rivers, tundra ponds, and polar ocean water automatically freeze into walkable solid ice heightfield (`ChunkData::iceMasks`) and suppress liquid water rendering; high-altitude freezing mountain peaks suppress tiny liquid `order=1` headwater rills.
 
 ## 3. Complete Operator Pin & Parameter Reference
 

@@ -56,6 +56,7 @@ struct MacroCellSample
   double tempC = 14.0;            ///< Surface air temperature (deg C).
   double precipM = 1.2;           ///< Mean annual precipitation (m / yr).
   double riverMask = 0.0;         ///< Normalized river proximity mask in [0, 1].
+  double valleyMask = 0.0;        ///< Smooth fluvial valley corridor mask in [0, 1].
   double snowlineM = 1800.0;      ///< Local equilibrium snowline elevation (m).
   double playableY = 90.0;        ///< Scaled playable land elevation clamped >= 2.5 (m).
   double signedPlayableY = 90.0;  ///< Unclamped signed playable elevation relative to sea level (m; < 0 in ocean).
