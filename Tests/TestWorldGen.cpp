@@ -1,8 +1,10 @@
 #include "DeriviaCore/Runtime/Session.hpp"
+#include "DeriviaCore/WorldGen/CellSimulation.hpp"
 #include "DeriviaCore/WorldGen/ChunkDiskCache.hpp"
 #include "DeriviaCore/WorldGen/ChunkSampler.hpp"
 #include "DeriviaCore/WorldGen/GeomorphOperators.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/PlanetAtlas.hpp"
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
 #include "DeriviaCore/WorldGen/PlanetSnapshotIO.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
@@ -1382,4 +1384,67 @@ TEST_CASE("Extended procedural noises, 4 PDE solvers, and 3 graph-theory solvers
   CHECK(evPde.waterMean > 0.01);
   for (double h : evPde.heights)
     CHECK(std::isfinite(h));
+}
+
+TEST_CASE("PlanetAtlas and CellSimulation run engine-agnostically in DeriviaWorldGen")
+{
+  Math::Icosphere grid(2);
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i);
+    c.elevationMeters = (d.z() > 0.1) ? (600.0 + 1800.0 * d.z()) : -3200.0;
+    c.waterDepthMeters = (c.elevationMeters < 0.0) ? -c.elevationMeters : 0.0;
+    c.temperatureC = 26.0 - 40.0 * d.z() * d.z();
+    c.precipitationMetersYr = (std::abs(d.z()) > 0.35 && std::abs(d.z()) < 0.65) ? 0.14 : 1.6;
+    c.convergentStrength = (d.z() > 0.35 && d.z() < 0.55) ? 0.85 : 0.0;
+    c.trenchStrength = (d.z() < -0.5) ? 0.75 : 0.0;
+    c.tectonicStrikeDir = Math::Vec(1.0, 0.0, 0.0);
+  }
+  CHECK(std::string(ClassifyMarineZone(surf.cells[0])) != "");
+  Geo::CellSurface trenchCell{};
+  trenchCell.trenchStrength = 0.7;
+  trenchCell.elevationMeters = -6800.0;
+  CHECK(std::string(ClassifyMarineZone(trenchCell)) == "subduction_trench");
+  Geo::CellSurface shelfCell{};
+  shelfCell.elevationMeters = -120.0;
+  CHECK(std::string(ClassifyMarineZone(shelfCell)) == "continental_shelf");
+
+  const auto hydro = BuildHydrologyNetwork(grid, surf);
+  const auto bioCat = Geo::DefaultBiomeCatalog();
+  const auto sg = BuildSphericalSplineGrid(grid, surf, nullptr, false, bioCat, 999ULL);
+  REQUIRE(sg != nullptr);
+  CHECK(sg->w == 480);
+  CHECK(sg->h == 240);
+
+  const auto atlas = BakePlanetaryGlobeAtlas(grid, *sg, hydro.rivers, 6371200.0, 12345ULL, "terrain", 256, 128);
+  CHECK(atlas.albedoRgb.size() == 256u * 128u * 3u);
+  CHECK(atlas.normalRgb.size() == 256u * 128u * 3u);
+  CHECK(atlas.roughnessL8.size() == 256u * 128u);
+
+  const auto merc = RenderPlanetaryMercatorRgba(grid, *sg, hydro.rivers, 6371200.0, 12345ULL, "terrain", 256, 192, true);
+  CHECK(merc.size() == 256u * 192u * 4u);
+
+  PlanetDerivedData derived{};
+  derived.hydro = hydro;
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.derived = &derived;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  CellSimulationParams simP{};
+  simP.simMode = "river_sim";
+  simP.originCellId = 0;
+  simP.resolution = 32;
+  simP.pdeSteps = 6;
+  const auto sim = RunCellSimulation(grid, surf, derived, tctx, nullptr, 6371200.0, 50.0, 5.0, 12345ULL, simP);
+  REQUIRE(sim.ok);
+  CHECK(sim.heights.size() == 33u * 33u);
+  CHECK(!sim.cellPolygons.empty());
+  CHECK(sim.drainage.maxStrahlerOrder >= 1);
 }

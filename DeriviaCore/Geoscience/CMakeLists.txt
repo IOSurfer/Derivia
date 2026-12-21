@@ -48,6 +48,8 @@ add_library(DeriviaWorldGen STATIC
   ../WorldGen/WorldGenTuning.cpp
   ../WorldGen/WorldCatalog.cpp
   ../WorldGen/PlanetPostProcess.cpp
+  ../WorldGen/PlanetAtlas.cpp
+  ../WorldGen/CellSimulation.cpp
   ../WorldGen/ChunkSampler.cpp
   ../WorldGen/PlanetSnapshotIO.cpp
   ../WorldGen/ChunkDiskCache.cpp
