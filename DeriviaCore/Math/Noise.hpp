@@ -116,4 +116,56 @@ Eigen::Vector2d Curl2D(double x, double y, std::uint64_t seed = 0, double freque
 
 /// Analytical divergence-free 3D curl vector field derived from a 3-component Perlin3DGrad potential.
 Eigen::Vector3d Curl3D(Eigen::Vector3d p, std::uint64_t seed = 0, double frequency = 1.0);
+
+/// Distance metric for Worley / cellular noise.
+enum class WorleyMetric
+{
+  Euclidean,
+  Manhattan,
+  Chebyshev
+};
+
+/// 2D Worley cellular noise supporting Euclidean, Manhattan, Chebyshev metrics and optional smooth-min F1.
+WorleySample Worley2DMetric(double x, double y, std::uint64_t seed = 0, double jitter = 1.0, WorleyMetric metric = WorleyMetric::Euclidean, double smoothness = 0.0);
+
+/// Multi-octave Swiss / Jordan erosion-weighted derivative-damped turbulence result.
+struct SwissSample2D
+{
+  double value;       ///< Normalized turbulence amplitude in [0, 1].
+  double slopeFactor; ///< Accumulated slope damping factor in (0, 1].
+};
+
+/// 2D Swiss derivative-damped turbulence (smooth eroded valleys, crisp rocky ridges).
+SwissSample2D Swiss2D(double x, double y, std::uint64_t seed = 0, const FractalParameters& params = {}, double warpStrength = 0.15, double slopeDamp = 1.0);
+
+/// Sparse anisotropic Gabor convolution noise (Lagae et al. SIGGRAPH 2009) in roughly [-1, 1].
+double Gabor2D(double x, double y, std::uint64_t seed = 0, double frequency = 1.0, double bandwidth = 0.5, double angleRad = 0.0, int impulsesPerCell = 8, double isotropy = 0.0);
+
+/// Musgrave multifractal synthesis modes.
+enum class MultifractalMode
+{
+  Hybrid,
+  HeteroTerrain,
+  RidgedHybrid
+};
+
+/// 2D Musgrave Hybrid / Hetero-Terrain / Ridged-Hybrid multifractal noise (normalized near [0, 1]).
+double Multifractal2D(double x,
+                      double y,
+                      std::uint64_t seed = 0,
+                      const FractalParameters& params = {},
+                      MultifractalMode mode = MultifractalMode::Hybrid,
+                      double hExp = 0.75,
+                      double offset = 0.7);
+
+/// Multi-octave analytical divergence-free 2D curl vector field plus underlying streamfunction.
+struct CurlSample2D
+{
+  double vx;             ///< Divergence-free velocity X component.
+  double vy;             ///< Divergence-free velocity Y/Z component.
+  double streamfunction; ///< Underlying scalar streamfunction in [-1, 1].
+};
+
+/// Multi-octave analytical divergence-free 2D curl field derived from Perlin2DGrad.
+CurlSample2D CurlFbm2D(double x, double y, std::uint64_t seed = 0, const FractalParameters& params = {});
 } // namespace Derivia::Math

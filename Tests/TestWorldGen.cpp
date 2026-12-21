@@ -1314,3 +1314,72 @@ TEST_CASE("Flow-aligned geomorphology is origin-invariant at far coordinates and
   // Crater floor ring variation must be negligible (no 14 m radial spoke trenches/ridges inside crater lake!).
   CHECK((maxFloorH - minFloorH) < 2.5);
 }
+
+TEST_CASE("Extended procedural noises, 4 PDE solvers, and 3 graph-theory solvers evaluate cleanly in RuleGraphEngine")
+{
+  const std::vector<std::pair<std::string, double>> noiseGraphs = {
+    { R"json({"nodes":[{"id":"n","type":"NoiseBillow2D","params":{"freq":0.008,"amp":40,"basis":"perlin"}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"value","to_node":"o","to_pin":"height"}]})json",
+      3.0 },
+    { R"json({"nodes":[{"id":"n","type":"NoiseWorley2D","params":{"freq":0.006,"amp":45,"metric":"manhattan","output_mode":"f2_minus_f1"}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"value","to_node":"o","to_pin":"height"}]})json",
+      3.0 },
+    { R"json({"nodes":[{"id":"n","type":"NoiseCurl2D","params":{"freq":0.005,"amp":30}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"magnitude","to_node":"o","to_pin":"height"}]})json",
+      2.0 },
+    { R"json({"nodes":[{"id":"n","type":"NoiseGabor2D","params":{"freq":0.006,"bandwidth":0.5,"amp":40,"align_mode":"none"}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"value","to_node":"o","to_pin":"height"}]})json",
+      4.0 },
+    { R"json({"nodes":[{"id":"n","type":"NoiseSwiss2D","params":{"freq":0.006,"amp":60,"warp_strength":0.2,"slope_damp":1.2}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"value","to_node":"o","to_pin":"height"}]})json",
+      5.0 },
+    { R"json({"nodes":[{"id":"n","type":"NoiseMultifractal2D","params":{"mode":"ridged_hybrid","freq":0.005,"amp":75}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"n","from_pin":"value","to_node":"o","to_pin":"height"}]})json",
+      5.0 },
+  };
+  for (const auto& [g, minRel] : noiseGraphs)
+  {
+    INFO(g);
+    REQUIRE(RuleGraphEngine::ValidateGraph(g).ok);
+    const auto ev = RuleGraphEngine::EvaluateGraph(g, 0, 0.0, 0.0, 1024.0, 32, 20261219, "", nullptr, 5.0);
+    REQUIRE(ev.ok);
+    CHECK(ev.reliefM > minRel);
+    for (double h : ev.heights)
+      CHECK(std::isfinite(h));
+  }
+
+  // PDE & Graph-Theory pipeline: Swiss base -> RidgeSkeleton -> StreamPowerPDE -> NonlinearDiffusionPDE -> DrainageGraph -> GeodesicPathGraph -> ShallowWaterPDE +
+  // ReactionDiffusion
+  const std::string gPdeGraph = R"json({
+    "nodes": [
+      {"id":"sw","type":"NoiseSwiss2D","params":{"freq":0.0018,"amp":120,"octaves":5}},
+      {"id":"sk","type":"RidgeSkeletonGraph2D","params":{"node_spacing_m":650,"trunk_height_m":140,"ridge_width_m":280,"loop_ratio":0.15}},
+      {"id":"add1","type":"MathCombine","params":{"op":"add","weight":1.0}},
+      {"id":"rd","type":"ReactionDiffusionPDE2D","params":{"iterations":30,"amp_m":12,"seed_freq":0.005}},
+      {"id":"add2","type":"MathCombine","params":{"op":"add","weight":1.0}},
+      {"id":"sp","type":"StreamPowerPDE2D","params":{"iterations":18,"dt":0.35,"uplift_rate":0.4,"erodibility_k":0.05,"diffusion_d":0.08}},
+      {"id":"nd","type":"NonlinearDiffusionPDE2D","params":{"mode":"perona_malik","iterations":10,"diffusivity":0.8,"critical_slope_deg":28}},
+      {"id":"dg","type":"DrainageGraph2D","params":{"carve_depth_m":16,"min_order":2,"valley_spread_m":180}},
+      {"id":"gp","type":"GeodesicPathGraph2D","params":{"path_count":3,"carve_depth_m":12,"channel_width_m":90}},
+      {"id":"swe","type":"ShallowWaterPDE2D","params":{"iterations":16,"rain_rate":0.03,"sediment_capacity":1.6}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges": [
+      {"from_node":"sw","from_pin":"value","to_node":"add1","to_pin":"a"},
+      {"from_node":"sk","from_pin":"height","to_node":"add1","to_pin":"b"},
+      {"from_node":"add1","from_pin":"out","to_node":"add2","to_pin":"a"},
+      {"from_node":"rd","from_pin":"height_delta","to_node":"add2","to_pin":"b"},
+      {"from_node":"add2","from_pin":"out","to_node":"sp","to_pin":"height"},
+      {"from_node":"sp","from_pin":"height","to_node":"nd","to_pin":"height"},
+      {"from_node":"nd","from_pin":"height","to_node":"dg","to_pin":"height"},
+      {"from_node":"dg","from_pin":"height","to_node":"gp","to_pin":"height"},
+      {"from_node":"gp","from_pin":"height","to_node":"swe","to_pin":"height"},
+      {"from_node":"swe","from_pin":"height","to_node":"o","to_pin":"height"},
+      {"from_node":"dg","from_pin":"river_mask","to_node":"o","to_pin":"water_mask"},
+      {"from_node":"sp","from_pin":"erosion_mask","to_node":"o","to_pin":"flow_mask"}
+    ]
+  })json";
+  REQUIRE(RuleGraphEngine::ValidateGraph(gPdeGraph).ok);
+  const auto evPde = RuleGraphEngine::EvaluateGraph(gPdeGraph, 0, 0.0, 0.0, 4096.0, 48, 20261219, "", nullptr, 5.0);
+  REQUIRE(evPde.ok);
+  CHECK(evPde.reliefM > 40.0);
+  CHECK(evPde.reliefM < 600.0);
+  CHECK(evPde.hasWaterMask);
+  CHECK(evPde.waterMean > 0.01);
+  for (double h : evPde.heights)
+    CHECK(std::isfinite(h));
+}

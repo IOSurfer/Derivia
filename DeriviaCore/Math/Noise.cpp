@@ -612,4 +612,225 @@ Eigen::Vector3d Curl3D(Eigen::Vector3d p, std::uint64_t seed, double frequency)
   const NoiseSample3D c = Perlin3DGrad(q + Eigen::Vector3d(-6.4, 21.8, -11.2), seed ^ 0xbf58476d1ce4e5b9ULL);
   return Eigen::Vector3d(c.gradient.y() - b.gradient.z(), a.gradient.z() - c.gradient.x(), b.gradient.x() - a.gradient.y()) * frequency;
 }
+
+WorleySample Worley2DMetric(double x, double y, std::uint64_t seed, double jitter, WorleyMetric metric, double smoothness)
+{
+  jitter = std::clamp(jitter, 0.0, 1.0);
+  smoothness = std::clamp(smoothness, 0.0, 1.0);
+  const auto gx = static_cast<std::int64_t>(std::floor(x));
+  const auto gy = static_cast<std::int64_t>(std::floor(y));
+  double f1 = std::numeric_limits<double>::max();
+  double f2 = std::numeric_limits<double>::max();
+  double smoothAcc = 0.0;
+  std::uint64_t bestId = 0;
+
+  for (int dy = -1; dy <= 1; ++dy)
+  {
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+      const std::int64_t cx = gx + dx;
+      const std::int64_t cy = gy + dy;
+      const std::uint64_t h = Hash2D(cx, cy, seed);
+      const double px = static_cast<double>(cx) + 0.5 + (Hash01(h) - 0.5) * jitter;
+      const double py = static_cast<double>(cy) + 0.5 + (Hash01(SplitMix64(h ^ 0x517cc1b727220a95ULL)) - 0.5) * jitter;
+      const double adx = std::abs(x - px);
+      const double ady = std::abs(y - py);
+      double d = 0.0;
+      switch (metric)
+      {
+        case WorleyMetric::Euclidean: d = std::hypot(adx, ady); break;
+        case WorleyMetric::Manhattan: d = adx + ady; break;
+        case WorleyMetric::Chebyshev: d = std::max(adx, ady); break;
+      }
+      if (smoothness > 1e-4)
+        smoothAcc += std::exp(-d / std::max(0.04, smoothness * 0.5));
+      if (d < f1)
+      {
+        f2 = f1;
+        f1 = d;
+        bestId = h;
+      }
+      else if (d < f2)
+      {
+        f2 = d;
+      }
+    }
+  }
+  const double edge = std::max(0.0, f2 - f1);
+  if (smoothness > 1e-4 && smoothAcc > 1e-12)
+  {
+    const double sMin = -std::max(0.04, smoothness * 0.5) * std::log(smoothAcc);
+    f1 = std::max(0.0, sMin);
+  }
+  return { f1, f2, edge, bestId };
+}
+
+SwissSample2D Swiss2D(double x, double y, std::uint64_t seed, const FractalParameters& params, double warpStrength, double slopeDamp)
+{
+  params.Validate();
+  double sum = 0.0;
+  double norm = 0.0;
+  double amp = 1.0;
+  double freq = params.frequency;
+  double dsumX = 0.0;
+  double dsumY = 0.0;
+  const double wStr = std::clamp(warpStrength, 0.0, 2.0);
+  const double sDamp = std::clamp(slopeDamp, 0.0, 4.0);
+
+  for (int o = 0; o < params.octaves; ++o)
+  {
+    const std::uint64_t os = seed ^ static_cast<std::uint64_t>(o) * 0x9e3779b97f4a7c15ULL;
+    const NoiseSample2D s = Perlin2DGrad((x + wStr * dsumX) * freq, (y + wStr * dsumY) * freq, os);
+    const double v = 1.0 - std::abs(s.value);
+    const double sgn = (s.value >= 0.0) ? -1.0 : 1.0;
+    const double slopeWeight = 1.0 / (1.0 + sDamp * (dsumX * dsumX + dsumY * dsumY));
+    sum += amp * v * slopeWeight;
+    norm += amp;
+    dsumX += amp * sgn * s.dx;
+    dsumY += amp * sgn * s.dy;
+    amp *= params.gain * std::clamp(0.45 + 0.55 * v, 0.25, 1.0);
+    freq *= params.lacunarity;
+  }
+  const double finalSlopeFactor = 1.0 / (1.0 + sDamp * (dsumX * dsumX + dsumY * dsumY));
+  return { norm > 1e-9 ? std::clamp(sum / norm, 0.0, 1.0) : 0.0, finalSlopeFactor };
+}
+
+double Gabor2D(double x, double y, std::uint64_t seed, double frequency, double bandwidth, double angleRad, int impulsesPerCell, double isotropy)
+{
+  const double f0 = std::clamp(frequency, 1e-5, 10.0);
+  const double a = std::clamp(bandwidth, 0.08, 2.5);
+  const int nImp = std::clamp(impulsesPerCell, 1, 16);
+  const double iso = std::clamp(isotropy, 0.0, 1.0);
+
+  // Kernel support radius where Gaussian envelope exp(-pi * a^2 * r^2) < 0.015
+  const double kernelR = std::sqrt(-std::log(0.015) / std::numbers::pi) / a;
+  const double cellSz = std::max(0.25, kernelR);
+  const double sx = x * f0;
+  const double sy = y * f0;
+  const auto gx = static_cast<std::int64_t>(std::floor(sx / cellSz));
+  const auto gy = static_cast<std::int64_t>(std::floor(sy / cellSz));
+
+  const double baseCos = std::cos(angleRad);
+  const double baseSin = std::sin(angleRad);
+  double sum = 0.0;
+  for (int dy = -1; dy <= 1; ++dy)
+  {
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+      const std::int64_t cx = gx + dx;
+      const std::int64_t cy = gy + dy;
+      std::uint64_t h = Hash2D(cx, cy, seed ^ 0x6AB02ULL);
+      for (int k = 0; k < nImp; ++k)
+      {
+        h = SplitMix64(h);
+        const double ix = (static_cast<double>(cx) + Hash01(h)) * cellSz;
+        h = SplitMix64(h);
+        const double iy = (static_cast<double>(cy) + Hash01(h)) * cellSz;
+        const double rx = sx - ix;
+        const double ry = sy - iy;
+        const double r2 = rx * rx + ry * ry;
+        if (r2 >= kernelR * kernelR)
+          continue;
+
+        h = SplitMix64(h);
+        const double w = 2.0 * Hash01(h) - 1.0;
+        double kx = baseCos, ky = baseSin;
+        if (iso > 1e-4)
+        {
+          h = SplitMix64(h);
+          const double randAng = (2.0 * Hash01(h) - 1.0) * std::numbers::pi * iso;
+          const double ang = angleRad + randAng;
+          kx = std::cos(ang);
+          ky = std::sin(ang);
+        }
+        const double gauss = std::exp(-std::numbers::pi * a * a * r2);
+        const double carrier = std::cos(2.0 * std::numbers::pi * (rx * kx + ry * ky));
+        sum += w * gauss * carrier;
+      }
+    }
+  }
+  const double variance = (static_cast<double>(nImp) / (cellSz * cellSz)) / (4.0 * a * a);
+  const double scale = 1.0 / std::max(0.25, std::sqrt(std::max(1e-6, variance)) * 2.2);
+  return std::clamp(sum * scale, -1.0, 1.0);
+}
+
+double Multifractal2D(double x, double y, std::uint64_t seed, const FractalParameters& params, MultifractalMode mode, double hExp, double offset)
+{
+  params.Validate();
+  const double H = std::clamp(hExp, 0.1, 2.0);
+  const double off = std::clamp(offset, 0.1, 2.5);
+  double freq = params.frequency;
+  double result = 0.0;
+  double weight = 1.0;
+  double maxPossible = 0.0;
+
+  for (int o = 0; o < params.octaves; ++o)
+  {
+    const std::uint64_t os = seed ^ static_cast<std::uint64_t>(o) * 0xbf58476d1ce4e5b9ULL;
+    const double n = EvalBasis2D(x * freq, y * freq, os, params.basis);
+    const double expW = std::pow(params.lacunarity, -H * static_cast<double>(o));
+    double signal = 0.0;
+    if (mode == MultifractalMode::RidgedHybrid)
+    {
+      signal = std::pow(std::max(0.0, off - std::abs(n)), params.ridgePower);
+    }
+    else
+    {
+      signal = std::max(0.0, (n * 0.5 + 0.5) + (off - 0.5));
+    }
+
+    if (o == 0)
+    {
+      result = signal * expW;
+      weight = std::clamp(signal, 0.0, 1.5);
+      maxPossible = (off + 0.5) * expW;
+    }
+    else
+    {
+      if (mode == MultifractalMode::HeteroTerrain)
+      {
+        const double inc = signal * expW * std::clamp(result, 0.0, 2.0);
+        result += inc;
+        maxPossible += (off + 0.5) * expW * 1.4;
+      }
+      else
+      {
+        const double inc = signal * expW * weight;
+        result += inc;
+        weight = std::clamp(weight * signal, 0.0, 1.5);
+        maxPossible += (off + 0.5) * expW * 1.25;
+      }
+    }
+    freq *= params.lacunarity;
+  }
+  return maxPossible > 1e-9 ? std::clamp(result / maxPossible, 0.0, 1.5) : 0.0;
+}
+
+CurlSample2D CurlFbm2D(double x, double y, std::uint64_t seed, const FractalParameters& params)
+{
+  params.Validate();
+  double psi = 0.0;
+  double vx = 0.0;
+  double vy = 0.0;
+  double normPsi = 0.0;
+  double normVel = 0.0;
+  double amp = 1.0;
+  double freq = params.frequency;
+  for (int o = 0; o < params.octaves; ++o)
+  {
+    const std::uint64_t os = seed ^ static_cast<std::uint64_t>(o) * 0x94d049bb133111ebULL;
+    const NoiseSample2D s = Perlin2DGrad(x * freq, y * freq, os);
+    psi += amp * s.value;
+    // Divergence-free curl: (d(psi)/dy, -d(psi)/dx)
+    vx += amp * s.dy;
+    vy -= amp * s.dx;
+    normPsi += amp;
+    normVel += amp;
+    amp *= params.gain;
+    freq *= params.lacunarity;
+  }
+  const double invP = normPsi > 1e-9 ? 1.0 / normPsi : 1.0;
+  const double invV = normVel > 1e-9 ? 1.0 / normVel : 1.0;
+  return { vx * invV, vy * invV, std::clamp(psi * invP, -1.0, 1.0) };
+}
 } // namespace Derivia::Math

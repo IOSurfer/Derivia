@@ -1,6 +1,7 @@
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 
 #include "DeriviaCore/WorldGen/GeomorphOperators.hpp"
+#include "DeriviaCore/WorldGen/TerrainSolvers.hpp"
 
 #include "DeriviaCore/Math/Noise.hpp"
 #include "DeriviaCore/Math/Spatial/SpatialHashGrid.hpp"
@@ -157,18 +158,19 @@ const std::vector<InternalNodeDef>& GetRegistry()
       },
       {} },
     { "InputSlope", "Input", "Slope (deg)", { { "height", PinType::Scalar } }, { { "slope_deg", PinType::Scalar } }, {} },
-    // Terrain / Scalar Field
+    // Terrain / Scalar Field (Full Procedural Noise Suite)
     { "NoiseFbm2D",
       "Field",
       "FBM Noise 2D",
       { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
       { { "value", PinType::Scalar } },
       {
-        { "freq", "float", 0.008, 0.0005, 0.25, {} },
-        { "octaves", "int", 4, 1, 8, {} },
+        { "freq", "float", 0.008, 0.0002, 0.25, {} },
+        { "octaves", "int", 4, 1, 10, {} },
         { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
         { "gain", "float", 0.5, 0.1, 0.9, {} },
-        { "amp", "float", 24.0, -200.0, 200.0, {} },
+        { "basis", "enum", "simplex", 0.0, 0.0, { "simplex", "perlin", "value" } },
+        { "amp", "float", 24.0, -250.0, 250.0, {} },
         { "seed_offset", "int", 11, -9999, 9999, {} },
       } },
     { "NoiseRidged2D",
@@ -177,11 +179,235 @@ const std::vector<InternalNodeDef>& GetRegistry()
       { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
       { { "value", PinType::Scalar } },
       {
-        { "freq", "float", 0.006, 0.0005, 0.25, {} },
-        { "octaves", "int", 4, 1, 8, {} },
+        { "freq", "float", 0.006, 0.0002, 0.25, {} },
+        { "octaves", "int", 4, 1, 10, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "gain", "float", 0.5, 0.1, 0.9, {} },
         { "power", "float", 1.6, 0.5, 4.0, {} },
-        { "amp", "float", 42.0, 0.0, 250.0, {} },
+        { "basis", "enum", "simplex", 0.0, 0.0, { "simplex", "perlin", "value" } },
+        { "amp", "float", 42.0, 0.0, 280.0, {} },
         { "seed_offset", "int", 37, -9999, 9999, {} },
+      } },
+    { "NoiseBillow2D",
+      "Field",
+      "Billow Noise 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "value", PinType::Scalar } },
+      {
+        { "freq", "float", 0.006, 0.0002, 0.25, {} },
+        { "octaves", "int", 4, 1, 10, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "gain", "float", 0.5, 0.1, 0.9, {} },
+        { "sharpness", "float", 1.0, 0.4, 3.0, {} },
+        { "basis", "enum", "simplex", 0.0, 0.0, { "simplex", "perlin", "value" } },
+        { "amp", "float", 36.0, -250.0, 250.0, {} },
+        { "seed_offset", "int", 43, -9999, 9999, {} },
+      } },
+    { "NoiseWorley2D",
+      "Field",
+      "Worley / Voronoi Noise 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "value", PinType::Scalar }, { "edge_mask", PinType::Scalar }, { "cell_id", PinType::Scalar } },
+      {
+        { "freq", "float", 0.005, 0.0002, 0.25, {} },
+        { "jitter", "float", 0.92, 0.0, 1.0, {} },
+        { "metric", "enum", "euclidean", 0.0, 0.0, { "euclidean", "manhattan", "chebyshev" } },
+        { "output_mode", "enum", "f2_minus_f1", 0.0, 0.0, { "f1", "f2", "f2_minus_f1", "f1_plus_f2", "cell_id" } },
+        { "smoothness", "float", 0.0, 0.0, 1.0, {} },
+        { "octaves", "int", 2, 1, 6, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "gain", "float", 0.45, 0.1, 0.9, {} },
+        { "amp", "float", 32.0, -250.0, 250.0, {} },
+        { "seed_offset", "int", 53, -9999, 9999, {} },
+      } },
+    { "NoiseCurl2D",
+      "Field",
+      "Curl Flow Noise 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "vx", PinType::Scalar }, { "vz", PinType::Scalar }, { "magnitude", PinType::Scalar }, { "streamfunction", PinType::Scalar } },
+      {
+        { "freq", "float", 0.004, 0.0002, 0.25, {} },
+        { "octaves", "int", 3, 1, 8, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "gain", "float", 0.5, 0.1, 0.9, {} },
+        { "amp", "float", 1.0, 0.0, 200.0, {} },
+        { "seed_offset", "int", 59, -9999, 9999, {} },
+      } },
+    { "NoiseGabor2D",
+      "Field",
+      "Gabor Anisotropic Noise 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "value", PinType::Scalar } },
+      {
+        { "freq", "float", 0.004, 0.0002, 0.15, {} },
+        { "bandwidth", "float", 0.45, 0.08, 2.5, {} },
+        { "angle_deg", "float", 30.0, -180.0, 180.0, {} },
+        { "impulses", "int", 8, 1, 16, {} },
+        { "isotropy", "float", 0.12, 0.0, 1.0, {} },
+        { "align_mode", "enum", "strike", 0.0, 0.0, { "none", "slope", "strike", "wind" } },
+        { "amp", "float", 34.0, -250.0, 250.0, {} },
+        { "seed_offset", "int", 61, -9999, 9999, {} },
+      } },
+    { "NoiseSwiss2D",
+      "Field",
+      "Swiss Erosion Turbulence 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "value", PinType::Scalar }, { "slope_factor", PinType::Scalar } },
+      {
+        { "freq", "float", 0.004, 0.0002, 0.25, {} },
+        { "octaves", "int", 5, 1, 10, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "gain", "float", 0.52, 0.1, 0.9, {} },
+        { "warp_strength", "float", 0.18, 0.0, 2.0, {} },
+        { "slope_damp", "float", 1.1, 0.0, 4.0, {} },
+        { "amp", "float", 56.0, 0.0, 300.0, {} },
+        { "seed_offset", "int", 67, -9999, 9999, {} },
+      } },
+    { "NoiseMultifractal2D",
+      "Field",
+      "Multifractal Terrain Noise 2D",
+      { { "amp_mod", PinType::Scalar }, { "freq_mod", PinType::Scalar } },
+      { { "value", PinType::Scalar } },
+      {
+        { "mode", "enum", "hybrid", 0.0, 0.0, { "hybrid", "hetero", "ridged_hybrid" } },
+        { "freq", "float", 0.0035, 0.0002, 0.25, {} },
+        { "octaves", "int", 5, 1, 10, {} },
+        { "lacunarity", "float", 2.0, 1.1, 4.0, {} },
+        { "h_exp", "float", 0.72, 0.1, 2.0, {} },
+        { "offset", "float", 0.75, 0.1, 2.5, {} },
+        { "ridge_power", "float", 1.8, 0.5, 4.0, {} },
+        { "basis", "enum", "simplex", 0.0, 0.0, { "simplex", "perlin", "value" } },
+        { "amp", "float", 72.0, 0.0, 320.0, {} },
+        { "seed_offset", "int", 71, -9999, 9999, {} },
+      } },
+    // PDE Geomorphology Solvers
+    { "StreamPowerPDE2D",
+      "PDE",
+      "Stream-Power Fastscape PDE 2D",
+      { { "height", PinType::Scalar }, { "uplift_mod", PinType::Scalar }, { "erodibility_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar },
+        { "drainage_area", PinType::Scalar },
+        { "erosion_mask", PinType::Scalar },
+        { "ridge_mask", PinType::Scalar },
+        { "stream_order", PinType::Scalar } },
+      {
+        { "iterations", "int", 24, 1, 160, {} },
+        { "dt", "float", 0.35, 0.02, 4.0, {} },
+        { "uplift_rate", "float", 0.35, 0.0, 15.0, {} },
+        { "erodibility_k", "float", 0.045, 0.0005, 1.5, {} },
+        { "area_exp_m", "float", 0.5, 0.1, 1.2, {} },
+        { "slope_exp_n", "float", 1.0, 0.5, 2.0, {} },
+        { "diffusion_d", "float", 0.08, 0.0, 4.0, {} },
+        { "sea_level_m", "float", 0.0, -500.0, 500.0, {} },
+        { "pin_boundary", "bool", true, 0.0, 1.0, {} },
+      } },
+    { "NonlinearDiffusionPDE2D",
+      "PDE",
+      "Nonlinear Hillslope Diffusion PDE 2D",
+      { { "height", PinType::Scalar }, { "diff_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "flux_mag", PinType::Scalar }, { "curvature", PinType::Scalar } },
+      {
+        { "mode", "enum", "roering", 0.0, 0.0, { "roering", "perona_malik", "linear", "anisotropic" } },
+        { "iterations", "int", 20, 1, 160, {} },
+        { "dt", "float", 0.25, 0.02, 1.0, {} },
+        { "diffusivity", "float", 1.0, 0.02, 4.0, {} },
+        { "critical_slope_deg", "float", 32.0, 6.0, 75.0, {} },
+        { "anisotropy", "float", 0.65, 0.0, 0.95, {} },
+        { "strike_deg", "float", 30.0, -180.0, 180.0, {} },
+        { "pin_boundary", "bool", true, 0.0, 1.0, {} },
+      } },
+    { "ShallowWaterPDE2D",
+      "PDE",
+      "Shallow-Water Pipe Erosion PDE 2D",
+      { { "height", PinType::Scalar }, { "rain_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar },
+        { "water_depth", PinType::Scalar },
+        { "flow_speed", PinType::Scalar },
+        { "sediment_deposit", PinType::Scalar },
+        { "erosion_depth", PinType::Scalar } },
+      {
+        { "iterations", "int", 32, 1, 160, {} },
+        { "dt", "float", 0.12, 0.02, 0.45, {} },
+        { "rain_rate", "float", 0.025, 0.001, 0.5, {} },
+        { "evap_rate", "float", 0.03, 0.0, 0.4, {} },
+        { "sediment_capacity", "float", 1.8, 0.05, 12.0, {} },
+        { "dissolve_rate", "float", 0.28, 0.0, 0.9, {} },
+        { "deposit_rate", "float", 0.24, 0.0, 0.9, {} },
+        { "gravity", "float", 9.81, 1.0, 25.0, {} },
+        { "pin_boundary", "bool", true, 0.0, 1.0, {} },
+      } },
+    { "ReactionDiffusionPDE2D",
+      "PDE",
+      "Reaction-Diffusion Turing PDE 2D",
+      { { "feed_mod", PinType::Scalar } },
+      { { "height_delta", PinType::Scalar }, { "field_u", PinType::Scalar }, { "field_v", PinType::Scalar } },
+      {
+        { "iterations", "int", 60, 1, 240, {} },
+        { "dt", "float", 1.0, 0.1, 1.2, {} },
+        { "feed_f", "float", 0.037, 0.005, 0.12, {} },
+        { "kill_k", "float", 0.06, 0.02, 0.09, {} },
+        { "diff_u", "float", 0.16, 0.02, 0.22, {} },
+        { "diff_v", "float", 0.08, 0.01, 0.16, {} },
+        { "amp_m", "float", 18.0, -150.0, 150.0, {} },
+        { "seed_freq", "float", 0.012, 0.0005, 0.1, {} },
+        { "seed_offset", "int", 89, -9999, 9999, {} },
+      } },
+    // Graph-Theory Geomorphology & Hydrology Solvers
+    { "DrainageGraph2D",
+      "Graph",
+      "Drainage Graph & Strahler River 2D",
+      { { "height", PinType::Scalar } },
+      { { "height", PinType::Scalar },
+        { "strahler_order", PinType::Scalar },
+        { "drainage_area", PinType::Scalar },
+        { "river_mask", PinType::Scalar },
+        { "lake_mask", PinType::Scalar },
+        { "watershed_id", PinType::Scalar },
+        { "dist_to_river", PinType::Scalar } },
+      {
+        { "carve_depth_m", "float", 14.0, 0.0, 120.0, {} },
+        { "carve_width_exp", "float", 0.45, 0.1, 1.5, {} },
+        { "min_order", "int", 2, 1, 6, {} },
+        { "valley_spread_m", "float", 120.0, 12.0, 1200.0, {} },
+        { "fill_depressions", "bool", true, 0.0, 1.0, {} },
+        { "lake_threshold_m", "float", 0.6, 0.05, 25.0, {} },
+        { "sea_level_m", "float", 0.0, -500.0, 500.0, {} },
+      } },
+    { "RidgeSkeletonGraph2D",
+      "Graph",
+      "Ridge Skeleton MST Graph 2D",
+      { { "amp_mod", PinType::Scalar } },
+      { { "height", PinType::Scalar },
+        { "ridge_mask", PinType::Scalar },
+        { "order_field", PinType::Scalar },
+        { "node_mask", PinType::Scalar },
+        { "dist_to_ridge", PinType::Scalar } },
+      {
+        { "node_spacing_m", "float", 480.0, 80.0, 4000.0, {} },
+        { "branch_factor", "float", 0.72, 0.15, 1.0, {} },
+        { "loop_ratio", "float", 0.18, 0.0, 0.8, {} },
+        { "trunk_height_m", "float", 140.0, 5.0, 600.0, {} },
+        { "taper_exp", "float", 0.85, 0.2, 2.5, {} },
+        { "ridge_width_m", "float", 220.0, 25.0, 1800.0, {} },
+        { "profile_sharpness", "float", 1.45, 0.6, 3.5, {} },
+        { "warp_m", "float", 95.0, 0.0, 600.0, {} },
+        { "strike_deg", "float", 30.0, -180.0, 180.0, {} },
+        { "anisotropy", "float", 0.45, 0.0, 0.95, {} },
+        { "seed_offset", "int", 97, -9999, 9999, {} },
+      } },
+    { "GeodesicPathGraph2D",
+      "Graph",
+      "Dijkstra Geodesic Path Graph 2D",
+      { { "height", PinType::Scalar } },
+      { { "height", PinType::Scalar }, { "path_mask", PinType::Scalar }, { "cost_field", PinType::Scalar }, { "dist_to_path", PinType::Scalar } },
+      {
+        { "path_count", "int", 4, 1, 16, {} },
+        { "cost_slope_weight", "float", 3.2, 0.0, 20.0, {} },
+        { "cost_noise_weight", "float", 1.6, 0.0, 10.0, {} },
+        { "carve_depth_m", "float", 24.0, 0.0, 180.0, {} },
+        { "channel_width_m", "float", 65.0, 8.0, 600.0, {} },
+        { "meander_freq", "float", 0.0025, 0.0002, 0.05, {} },
+        { "seed_offset", "int", 101, -9999, 9999, {} },
       } },
     { "DomainWarp2D",
       "Field",
@@ -2659,10 +2885,12 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const auto* ampMod = getScalarIn(nid, "amp_mod");
       const auto* freqMod = getScalarIn(nid, "freq_mod");
       Derivia::Math::FractalParameters fp{};
-      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 4), 1, 8);
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 4), 1, 10);
       fp.frequency = 1.0;
       fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
       fp.gain = std::clamp(GetDoubleParam(n, def, "gain", 0.5), 0.1, 0.9);
+      const std::string basisStr = GetStringParam(n, def, "basis", "simplex");
+      fp.basis = (basisStr == "perlin") ? Derivia::Math::NoiseBasis::Perlin : ((basisStr == "value") ? Derivia::Math::NoiseBasis::Value : Derivia::Math::NoiseBasis::Simplex);
       const double freq = GetDoubleParam(n, def, "freq", 0.008);
       const double amp = GetDoubleParam(n, def, "amp", 24.0);
       const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 11) * 7919LL));
@@ -2671,7 +2899,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         {
           const int idx = iz * stride + ix;
           const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
-          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0002, 0.5);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
           out.data[idx] = Derivia::Math::Fbm2D((x0 + ix * step) * freqEff, (z0 + iz * step) * freqEff, ns, fp) * ampEff;
         }
       es.scalars[nid + ":value"] = std::move(out);
@@ -2682,9 +2910,13 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const auto* ampMod = getScalarIn(nid, "amp_mod");
       const auto* freqMod = getScalarIn(nid, "freq_mod");
       Derivia::Math::FractalParameters fp{};
-      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 4), 1, 8);
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 4), 1, 10);
       fp.frequency = 1.0;
+      fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      fp.gain = std::clamp(GetDoubleParam(n, def, "gain", 0.5), 0.1, 0.9);
       fp.ridgePower = std::clamp(GetDoubleParam(n, def, "power", 1.6), 0.5, 4.0);
+      const std::string basisStr = GetStringParam(n, def, "basis", "simplex");
+      fp.basis = (basisStr == "perlin") ? Derivia::Math::NoiseBasis::Perlin : ((basisStr == "value") ? Derivia::Math::NoiseBasis::Value : Derivia::Math::NoiseBasis::Simplex);
       const double freq = GetDoubleParam(n, def, "freq", 0.006);
       const double amp = GetDoubleParam(n, def, "amp", 42.0);
       const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 37) * 65537LL));
@@ -2693,10 +2925,435 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         {
           const int idx = iz * stride + ix;
           const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
-          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0002, 0.5);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
           out.data[idx] = Derivia::Math::Ridged2D((x0 + ix * step) * freqEff, (z0 + iz * step) * freqEff, ns, fp) * ampEff;
         }
       es.scalars[nid + ":value"] = std::move(out);
+    }
+    else if (n.type == "NoiseBillow2D")
+    {
+      auto out = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      Derivia::Math::FractalParameters fp{};
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 4), 1, 10);
+      fp.frequency = 1.0;
+      fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      fp.gain = std::clamp(GetDoubleParam(n, def, "gain", 0.5), 0.1, 0.9);
+      const double sharp = std::clamp(GetDoubleParam(n, def, "sharpness", 1.0), 0.4, 3.0);
+      const std::string basisStr = GetStringParam(n, def, "basis", "simplex");
+      fp.basis = (basisStr == "perlin") ? Derivia::Math::NoiseBasis::Perlin : ((basisStr == "value") ? Derivia::Math::NoiseBasis::Value : Derivia::Math::NoiseBasis::Simplex);
+      const double freq = GetDoubleParam(n, def, "freq", 0.006);
+      const double amp = GetDoubleParam(n, def, "amp", 36.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 43) * 14951LL));
+      for (int iz = 0; iz < stride; ++iz)
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
+          const double b = Derivia::Math::Billow2D((x0 + ix * step) * freqEff, (z0 + iz * step) * freqEff, ns, fp);
+          out.data[idx] = std::pow(std::clamp(b, 0.0, 1.0), sharp) * ampEff;
+        }
+      es.scalars[nid + ":value"] = std::move(out);
+    }
+    else if (n.type == "NoiseWorley2D")
+    {
+      auto vOut = makeScalar(0.0);
+      auto eOut = makeScalar(0.0);
+      auto cOut = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      const double freq = GetDoubleParam(n, def, "freq", 0.005);
+      const double jitter = std::clamp(GetDoubleParam(n, def, "jitter", 0.92), 0.0, 1.0);
+      const std::string mStr = GetStringParam(n, def, "metric", "euclidean");
+      const auto metric =
+        (mStr == "manhattan") ? Derivia::Math::WorleyMetric::Manhattan : ((mStr == "chebyshev") ? Derivia::Math::WorleyMetric::Chebyshev : Derivia::Math::WorleyMetric::Euclidean);
+      const std::string outMode = GetStringParam(n, def, "output_mode", "f2_minus_f1");
+      const double smooth = std::clamp(GetDoubleParam(n, def, "smoothness", 0.0), 0.0, 1.0);
+      const int octs = std::clamp(GetIntParam(n, def, "octaves", 2), 1, 6);
+      const double lac = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      const double gain = std::clamp(GetDoubleParam(n, def, "gain", 0.45), 0.1, 0.9);
+      const double amp = GetDoubleParam(n, def, "amp", 32.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 53) * 18313LL));
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          double fEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
+          double sum = 0.0, norm = 0.0, aW = 1.0;
+          double edge0 = 0.0, cell0 = 0.0;
+          for (int o = 0; o < octs; ++o)
+          {
+            const auto ws = Derivia::Math::Worley2DMetric(wx * fEff, wz * fEff, ns ^ static_cast<std::uint64_t>(o) * 0x9E3779B97F4A7C15ULL, jitter, metric, smooth);
+            if (o == 0)
+            {
+              edge0 = 1.0 - Smoothstep(0.0, 0.25, ws.edge);
+              cell0 = Derivia::Math::Hash01(ws.cellId);
+            }
+            double val = ws.edge;
+            if (outMode == "f1")
+              val = ws.f1;
+            else if (outMode == "f2")
+              val = ws.f2;
+            else if (outMode == "f1_plus_f2")
+              val = 0.5 * (ws.f1 + ws.f2);
+            else if (outMode == "cell_id")
+              val = Derivia::Math::Hash01(ws.cellId);
+            sum += aW * val;
+            norm += aW;
+            aW *= gain;
+            fEff *= lac;
+          }
+          vOut.data[idx] = (norm > 1e-9 ? sum / norm : 0.0) * ampEff;
+          eOut.data[idx] = edge0;
+          cOut.data[idx] = cell0;
+        }
+      }
+      es.scalars[nid + ":value"] = std::move(vOut);
+      es.scalars[nid + ":edge_mask"] = std::move(eOut);
+      es.scalars[nid + ":cell_id"] = std::move(cOut);
+    }
+    else if (n.type == "NoiseCurl2D")
+    {
+      auto vxOut = makeScalar(0.0);
+      auto vzOut = makeScalar(0.0);
+      auto magOut = makeScalar(0.0);
+      auto psiOut = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      Derivia::Math::FractalParameters fp{};
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 3), 1, 8);
+      fp.frequency = 1.0;
+      fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      fp.gain = std::clamp(GetDoubleParam(n, def, "gain", 0.5), 0.1, 0.9);
+      const double freq = GetDoubleParam(n, def, "freq", 0.004);
+      const double amp = GetDoubleParam(n, def, "amp", 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 59) * 19417LL));
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
+          const auto c = Derivia::Math::CurlFbm2D(wx * freqEff, wz * freqEff, ns, fp);
+          vxOut.data[idx] = c.vx * ampEff;
+          vzOut.data[idx] = c.vy * ampEff;
+          magOut.data[idx] = std::hypot(c.vx, c.vy) * ampEff;
+          psiOut.data[idx] = c.streamfunction * ampEff;
+        }
+      }
+      es.scalars[nid + ":vx"] = std::move(vxOut);
+      es.scalars[nid + ":vz"] = std::move(vzOut);
+      es.scalars[nid + ":magnitude"] = std::move(magOut);
+      es.scalars[nid + ":streamfunction"] = std::move(psiOut);
+    }
+    else if (n.type == "NoiseGabor2D")
+    {
+      auto out = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      const double freq = GetDoubleParam(n, def, "freq", 0.004);
+      const double bw = std::clamp(GetDoubleParam(n, def, "bandwidth", 0.45), 0.08, 2.5);
+      const double angDeg = GetDoubleParam(n, def, "angle_deg", 30.0);
+      const int imp = std::clamp(GetIntParam(n, def, "impulses", 8), 1, 16);
+      const double iso = std::clamp(GetDoubleParam(n, def, "isotropy", 0.12), 0.0, 1.0);
+      const auto alignMode = Geomorph::ParseAlignMode(GetStringParam(n, def, "align_mode", "strike"));
+      const double amp = GetDoubleParam(n, def, "amp", 34.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 61) * 20411LL));
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.25);
+          double ax = std::cos(angDeg * (std::numbers::pi / 180.0));
+          double az = std::sin(angDeg * (std::numbers::pi / 180.0));
+          if (alignMode != Geomorph::AlignMode::None)
+          {
+            const auto lf = MakeLocalFrame(es.macroGrid[idx], wx, wz, &axisCache);
+            Geomorph::ResolveAxis(lf, alignMode, angDeg, ax, az);
+          }
+          const double effAng = std::atan2(az, ax);
+          out.data[idx] = Derivia::Math::Gabor2D(wx, wz, ns, freqEff, bw, effAng, imp, iso) * ampEff;
+        }
+      }
+      es.scalars[nid + ":value"] = std::move(out);
+    }
+    else if (n.type == "NoiseSwiss2D")
+    {
+      auto vOut = makeScalar(0.0);
+      auto sfOut = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      Derivia::Math::FractalParameters fp{};
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 5), 1, 10);
+      fp.frequency = 1.0;
+      fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      fp.gain = std::clamp(GetDoubleParam(n, def, "gain", 0.52), 0.1, 0.9);
+      const double freq = GetDoubleParam(n, def, "freq", 0.004);
+      const double warpStr = std::clamp(GetDoubleParam(n, def, "warp_strength", 0.18), 0.0, 2.0);
+      const double slopeDamp = std::clamp(GetDoubleParam(n, def, "slope_damp", 1.1), 0.0, 4.0);
+      const double amp = GetDoubleParam(n, def, "amp", 56.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 67) * 21491LL));
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
+          const auto sw = Derivia::Math::Swiss2D(wx * freqEff, wz * freqEff, ns, fp, warpStr, slopeDamp);
+          vOut.data[idx] = sw.value * ampEff;
+          sfOut.data[idx] = sw.slopeFactor;
+        }
+      }
+      es.scalars[nid + ":value"] = std::move(vOut);
+      es.scalars[nid + ":slope_factor"] = std::move(sfOut);
+    }
+    else if (n.type == "NoiseMultifractal2D")
+    {
+      auto out = makeScalar(0.0);
+      const auto* ampMod = getScalarIn(nid, "amp_mod");
+      const auto* freqMod = getScalarIn(nid, "freq_mod");
+      Derivia::Math::FractalParameters fp{};
+      fp.octaves = std::clamp(GetIntParam(n, def, "octaves", 5), 1, 10);
+      fp.frequency = 1.0;
+      fp.lacunarity = std::clamp(GetDoubleParam(n, def, "lacunarity", 2.0), 1.1, 4.0);
+      fp.ridgePower = std::clamp(GetDoubleParam(n, def, "ridge_power", 1.8), 0.5, 4.0);
+      const std::string basisStr = GetStringParam(n, def, "basis", "simplex");
+      fp.basis = (basisStr == "perlin") ? Derivia::Math::NoiseBasis::Perlin : ((basisStr == "value") ? Derivia::Math::NoiseBasis::Value : Derivia::Math::NoiseBasis::Simplex);
+      const std::string mStr = GetStringParam(n, def, "mode", "hybrid");
+      const auto mode = (mStr == "hetero") ? Derivia::Math::MultifractalMode::HeteroTerrain
+                                           : ((mStr == "ridged_hybrid") ? Derivia::Math::MultifractalMode::RidgedHybrid : Derivia::Math::MultifractalMode::Hybrid);
+      const double freq = GetDoubleParam(n, def, "freq", 0.0035);
+      const double hExp = std::clamp(GetDoubleParam(n, def, "h_exp", 0.72), 0.1, 2.0);
+      const double offset = std::clamp(GetDoubleParam(n, def, "offset", 0.75), 0.1, 2.5);
+      const double amp = GetDoubleParam(n, def, "amp", 72.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 71) * 22483LL));
+      for (int iz = 0; iz < stride; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix < stride; ++ix)
+        {
+          const int idx = iz * stride + ix;
+          const double wx = x0 + ix * step;
+          const double ampEff = amp * (ampMod ? ampMod->data[idx] : 1.0);
+          const double freqEff = std::clamp(freq * (freqMod ? freqMod->data[idx] : 1.0), 0.0001, 0.5);
+          out.data[idx] = Derivia::Math::Multifractal2D(wx * freqEff, wz * freqEff, ns, fp, mode, hExp, offset) * ampEff;
+        }
+      }
+      es.scalars[nid + ":value"] = std::move(out);
+    }
+    else if (n.type == "StreamPowerPDE2D")
+    {
+      const auto* hIn = getScalarIn(nid, "height");
+      const auto* uMod = getScalarIn(nid, "uplift_mod");
+      const auto* kMod = getScalarIn(nid, "erodibility_mod");
+      std::vector<double> initH(totalVerts, 0.0);
+      for (int i = 0; i < totalVerts; ++i)
+        initH[i] = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
+      Solvers::StreamPowerParams sp{};
+      sp.iterations = GetIntParam(n, def, "iterations", 24);
+      sp.dt = GetDoubleParam(n, def, "dt", 0.35);
+      sp.upliftRate = GetDoubleParam(n, def, "uplift_rate", 0.35);
+      sp.erodibilityK = GetDoubleParam(n, def, "erodibility_k", 0.045);
+      sp.areaExpM = GetDoubleParam(n, def, "area_exp_m", 0.5);
+      sp.slopeExpN = GetDoubleParam(n, def, "slope_exp_n", 1.0);
+      sp.diffusionD = GetDoubleParam(n, def, "diffusion_d", 0.08);
+      sp.seaLevelM = GetDoubleParam(n, def, "sea_level_m", 0.0);
+      sp.pinBoundary = GetBoolParam(n, def, "pin_boundary", true);
+      const auto r = Solvers::SolveStreamPowerPDE(initH, stride, step, sp, uMod ? &uMod->data : nullptr, kMod ? &kMod->data : nullptr);
+      auto hG = makeScalar(), daG = makeScalar(), erG = makeScalar(), rgG = makeScalar(), soG = makeScalar();
+      hG.data = r.height;
+      daG.data = r.drainageArea;
+      erG.data = r.erosionMask;
+      rgG.data = r.ridgeMask;
+      soG.data = r.streamOrder;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":drainage_area"] = std::move(daG);
+      es.scalars[nid + ":erosion_mask"] = std::move(erG);
+      es.scalars[nid + ":ridge_mask"] = std::move(rgG);
+      es.scalars[nid + ":stream_order"] = std::move(soG);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "NonlinearDiffusionPDE2D")
+    {
+      const auto* hIn = getScalarIn(nid, "height");
+      const auto* dMod = getScalarIn(nid, "diff_mod");
+      std::vector<double> initH(totalVerts, 0.0);
+      for (int i = 0; i < totalVerts; ++i)
+        initH[i] = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
+      Solvers::NonlinearDiffusionParams dp{};
+      dp.mode = Solvers::ParseDiffusionMode(GetStringParam(n, def, "mode", "roering"));
+      dp.iterations = GetIntParam(n, def, "iterations", 20);
+      dp.dt = GetDoubleParam(n, def, "dt", 0.25);
+      dp.diffusivity = GetDoubleParam(n, def, "diffusivity", 1.0);
+      dp.criticalSlopeDeg = GetDoubleParam(n, def, "critical_slope_deg", 32.0);
+      dp.anisotropy = GetDoubleParam(n, def, "anisotropy", 0.65);
+      dp.strikeDeg = GetDoubleParam(n, def, "strike_deg", 30.0);
+      dp.pinBoundary = GetBoolParam(n, def, "pin_boundary", true);
+      const auto r = Solvers::SolveNonlinearDiffusionPDE(initH, stride, step, dp, dMod ? &dMod->data : nullptr);
+      auto hG = makeScalar(), flG = makeScalar(), cvG = makeScalar();
+      hG.data = r.height;
+      flG.data = r.fluxMag;
+      cvG.data = r.curvature;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":flux_mag"] = std::move(flG);
+      es.scalars[nid + ":curvature"] = std::move(cvG);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "ShallowWaterPDE2D")
+    {
+      const auto* hIn = getScalarIn(nid, "height");
+      const auto* rMod = getScalarIn(nid, "rain_mod");
+      std::vector<double> initH(totalVerts, 0.0);
+      for (int i = 0; i < totalVerts; ++i)
+        initH[i] = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
+      Solvers::ShallowWaterParams wp{};
+      wp.iterations = GetIntParam(n, def, "iterations", 32);
+      wp.dt = GetDoubleParam(n, def, "dt", 0.12);
+      wp.rainRate = GetDoubleParam(n, def, "rain_rate", 0.025);
+      wp.evapRate = GetDoubleParam(n, def, "evap_rate", 0.03);
+      wp.sedimentCapacity = GetDoubleParam(n, def, "sediment_capacity", 1.8);
+      wp.dissolveRate = GetDoubleParam(n, def, "dissolve_rate", 0.28);
+      wp.depositRate = GetDoubleParam(n, def, "deposit_rate", 0.24);
+      wp.gravity = GetDoubleParam(n, def, "gravity", 9.81);
+      wp.pinBoundary = GetBoolParam(n, def, "pin_boundary", true);
+      const auto r = Solvers::SolveShallowWaterPDE(initH, stride, step, wp, rMod ? &rMod->data : nullptr);
+      auto hG = makeScalar(), wdG = makeScalar(), fsG = makeScalar(), sdG = makeScalar(), edG = makeScalar();
+      hG.data = r.height;
+      wdG.data = r.waterDepth;
+      fsG.data = r.flowSpeed;
+      sdG.data = r.sedimentDeposit;
+      edG.data = r.erosionDepth;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":water_depth"] = std::move(wdG);
+      es.scalars[nid + ":flow_speed"] = std::move(fsG);
+      es.scalars[nid + ":sediment_deposit"] = std::move(sdG);
+      es.scalars[nid + ":erosion_depth"] = std::move(edG);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "ReactionDiffusionPDE2D")
+    {
+      const auto* fMod = getScalarIn(nid, "feed_mod");
+      Solvers::ReactionDiffusionParams rp{};
+      rp.iterations = GetIntParam(n, def, "iterations", 60);
+      rp.dt = GetDoubleParam(n, def, "dt", 1.0);
+      rp.feedF = GetDoubleParam(n, def, "feed_f", 0.037);
+      rp.killK = GetDoubleParam(n, def, "kill_k", 0.06);
+      rp.diffU = GetDoubleParam(n, def, "diff_u", 0.16);
+      rp.diffV = GetDoubleParam(n, def, "diff_v", 0.08);
+      rp.ampM = GetDoubleParam(n, def, "amp_m", 18.0);
+      rp.seedFreq = GetDoubleParam(n, def, "seed_freq", 0.012);
+      rp.seed = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 89) * 23497LL));
+      const auto r = Solvers::SolveReactionDiffusionPDE(stride, x0, z0, step, rp, fMod ? &fMod->data : nullptr);
+      auto dG = makeScalar(), uG = makeScalar(), vG = makeScalar();
+      dG.data = r.heightDelta;
+      uG.data = r.fieldU;
+      vG.data = r.fieldV;
+      es.scalars[nid + ":height_delta"] = std::move(dG);
+      es.scalars[nid + ":field_u"] = std::move(uG);
+      es.scalars[nid + ":field_v"] = std::move(vG);
+    }
+    else if (n.type == "DrainageGraph2D")
+    {
+      const auto* hIn = getScalarIn(nid, "height");
+      std::vector<double> initH(totalVerts, 0.0);
+      for (int i = 0; i < totalVerts; ++i)
+        initH[i] = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
+      Solvers::DrainageGraphParams dg{};
+      dg.carveDepthM = GetDoubleParam(n, def, "carve_depth_m", 14.0);
+      dg.carveWidthExp = GetDoubleParam(n, def, "carve_width_exp", 0.45);
+      dg.minOrder = GetIntParam(n, def, "min_order", 2);
+      dg.valleySpreadM = GetDoubleParam(n, def, "valley_spread_m", 120.0);
+      dg.fillDepressions = GetBoolParam(n, def, "fill_depressions", true);
+      dg.lakeThresholdM = GetDoubleParam(n, def, "lake_threshold_m", 0.6);
+      dg.seaLevelM = GetDoubleParam(n, def, "sea_level_m", 0.0);
+      const auto r = Solvers::SolveDrainageGraph(initH, stride, x0, z0, step, dg);
+      auto hG = makeScalar(), soG = makeScalar(), daG = makeScalar(), rmG = makeScalar(), lmG = makeScalar(), wsG = makeScalar(), drG = makeScalar();
+      hG.data = r.height;
+      soG.data = r.strahlerOrder;
+      daG.data = r.drainageArea;
+      rmG.data = r.riverMask;
+      lmG.data = r.lakeMask;
+      wsG.data = r.watershedId;
+      drG.data = r.distToRiver;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":strahler_order"] = std::move(soG);
+      es.scalars[nid + ":drainage_area"] = std::move(daG);
+      es.scalars[nid + ":river_mask"] = std::move(rmG);
+      es.scalars[nid + ":lake_mask"] = std::move(lmG);
+      es.scalars[nid + ":watershed_id"] = std::move(wsG);
+      es.scalars[nid + ":dist_to_river"] = std::move(drG);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "RidgeSkeletonGraph2D")
+    {
+      const auto* aMod = getScalarIn(nid, "amp_mod");
+      Solvers::RidgeSkeletonParams rs{};
+      rs.nodeSpacingM = GetDoubleParam(n, def, "node_spacing_m", 480.0);
+      rs.branchFactor = GetDoubleParam(n, def, "branch_factor", 0.72);
+      rs.loopRatio = GetDoubleParam(n, def, "loop_ratio", 0.18);
+      rs.trunkHeightM = GetDoubleParam(n, def, "trunk_height_m", 140.0);
+      rs.taperExp = GetDoubleParam(n, def, "taper_exp", 0.85);
+      rs.ridgeWidthM = GetDoubleParam(n, def, "ridge_width_m", 220.0);
+      rs.profileSharpness = GetDoubleParam(n, def, "profile_sharpness", 1.45);
+      rs.warpM = GetDoubleParam(n, def, "warp_m", 95.0);
+      rs.strikeDeg = GetDoubleParam(n, def, "strike_deg", 30.0);
+      rs.anisotropy = GetDoubleParam(n, def, "anisotropy", 0.45);
+      rs.seed = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 97) * 24509LL));
+      const auto r = Solvers::SolveRidgeSkeletonGraph(stride, x0, z0, step, rs, aMod ? &aMod->data : nullptr);
+      auto hG = makeScalar(), rmG = makeScalar(), ofG = makeScalar(), nmG = makeScalar(), drG = makeScalar();
+      hG.data = r.height;
+      rmG.data = r.ridgeMask;
+      ofG.data = r.orderField;
+      nmG.data = r.nodeMask;
+      drG.data = r.distToRidge;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":ridge_mask"] = std::move(rmG);
+      es.scalars[nid + ":order_field"] = std::move(ofG);
+      es.scalars[nid + ":node_mask"] = std::move(nmG);
+      es.scalars[nid + ":dist_to_ridge"] = std::move(drG);
+      latestHeightKey = nid + ":height";
+    }
+    else if (n.type == "GeodesicPathGraph2D")
+    {
+      const auto* hIn = getScalarIn(nid, "height");
+      std::vector<double> initH(totalVerts, 0.0);
+      for (int i = 0; i < totalVerts; ++i)
+        initH[i] = hIn ? hIn->data[i] : es.macroGrid[i].playableY;
+      Solvers::GeodesicPathParams gp{};
+      gp.pathCount = GetIntParam(n, def, "path_count", 4);
+      gp.costSlopeWeight = GetDoubleParam(n, def, "cost_slope_weight", 3.2);
+      gp.costNoiseWeight = GetDoubleParam(n, def, "cost_noise_weight", 1.6);
+      gp.carveDepthM = GetDoubleParam(n, def, "carve_depth_m", 24.0);
+      gp.channelWidthM = GetDoubleParam(n, def, "channel_width_m", 65.0);
+      gp.meanderFreq = GetDoubleParam(n, def, "meander_freq", 0.0025);
+      gp.seed = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 101) * 25523LL));
+      const auto r = Solvers::SolveGeodesicPathGraph(initH, stride, x0, z0, step, gp);
+      auto hG = makeScalar(), pmG = makeScalar(), cfG = makeScalar(), dpG = makeScalar();
+      hG.data = r.height;
+      pmG.data = r.pathMask;
+      cfG.data = r.costField;
+      dpG.data = r.distToPath;
+      es.scalars[nid + ":height"] = std::move(hG);
+      es.scalars[nid + ":path_mask"] = std::move(pmG);
+      es.scalars[nid + ":cost_field"] = std::move(cfG);
+      es.scalars[nid + ":dist_to_path"] = std::move(dpG);
+      latestHeightKey = nid + ":height";
     }
     else if (n.type == "DomainWarp2D")
     {
@@ -4282,8 +4939,8 @@ GraphEvalResult RuleGraphEngine::EvaluateGraph(const std::string& graphJson,
   if (!vr.ok)
     return out;
 
-  const int res = std::clamp(resolution, 8, 64);
-  spanM = std::clamp(spanM, 32.0, 8192.0);
+  const int res = std::clamp(resolution, 8, 112);
+  spanM = std::clamp(spanM, 32.0, 32768.0);
   const int stride = res + 1;
   const int nVerts = std::max(1, stride * stride);
   const double step = spanM / res;
@@ -4493,8 +5150,8 @@ ExplainResult RuleGraphEngine::ExplainPoint(const std::string& graphJson,
     out.summary = "Graph validation failed.";
     return out;
   }
-  const int res = std::clamp(resolution, 8, 64);
-  spanM = std::clamp(spanM, 32.0, 8192.0);
+  const int res = std::clamp(resolution, 8, 112);
+  spanM = std::clamp(spanM, 32.0, 32768.0);
   const double step = spanM / res;
   const double x0 = centerWx - spanM * 0.5;
   const double z0 = centerWz - spanM * 0.5;
