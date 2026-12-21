@@ -1,6 +1,7 @@
 #include "DeriviaCore/Runtime/Session.hpp"
 #include "DeriviaCore/WorldGen/ChunkDiskCache.hpp"
 #include "DeriviaCore/WorldGen/ChunkSampler.hpp"
+#include "DeriviaCore/WorldGen/GeomorphOperators.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
 #include "DeriviaCore/WorldGen/PlanetSnapshotIO.hpp"
@@ -1230,4 +1231,86 @@ TEST_CASE("Multi-landform Voronoi transitions and cross-chunk boundaries are C1-
   const ChunkData cMid = BuildChunkData(ctx, frame, midCx, midCz, 128.0, 16, 1.0, 4242ULL, false, false);
   const SampleDetail authMid = SampleAuthoritativeSurface(ctx, frame, cMid.x0 + 64.0, cMid.z0 + 64.0, 1.0, 4242ULL);
   CHECK(authMid.height == Catch::Approx(cMid.heights[8 * 17 + 8]).margin(0.15));
+}
+
+TEST_CASE("Flow-aligned geomorphology is origin-invariant at far coordinates and volcano calderas have no interior spokes")
+{
+  // 1. Rotating planetary slope/strike/wind field centered far away, tested at chunk (-95, -676) = (-12160 m, -86528 m).
+  MacroSampleFn rotatingMacro = [](double wx, double wz) -> MacroCellSample
+  {
+    MacroCellSample ms{};
+    ms.macroElevM = 600.0;
+    ms.signedPlayableY = 120.0;
+    ms.playableY = 120.0;
+    const double ang = std::atan2(wz + 80000.0, wx + 15000.0);
+    ms.slopeDirX = std::cos(ang);
+    ms.slopeDirZ = std::sin(ang);
+    ms.strikeX = -ms.slopeDirZ;
+    ms.strikeZ = ms.slopeDirX;
+    ms.windX = std::cos(ang + 0.6);
+    ms.windZ = std::sin(ang + 0.6);
+    ms.windSpeedMS = 8.0;
+    return ms;
+  };
+
+  const std::vector<std::string> alignedGraphs = {
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"g","type":"GlacialTrough2D","params":{"trough_spacing_m":960,"trough_half_width_m":260,"trough_depth_m":88,"align_to_slope":true}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"elev","to_node":"g","to_pin":"height"},{"from_node":"g","from_pin":"height","to_node":"o","to_pin":"height"}]})json",
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"f","type":"FoldRidges2D","params":{"wavelength_m":1120,"relief_m":150,"align_to_strike":true}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"elev","to_node":"f","to_pin":"base_height"},{"from_node":"f","from_pin":"height","to_node":"o","to_pin":"height"}]})json",
+    R"json({"nodes":[{"id":"m","type":"InputMacroElev"},{"id":"t","type":"TiltedStrata2D","params":{"bed_wavelength_m":720,"relief_m":72,"align_to_strike":true}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"m","from_pin":"elev","to_node":"t","to_pin":"base_height"},{"from_node":"t","from_pin":"height","to_node":"o","to_pin":"height"}]})json",
+    R"json({"nodes":[{"id":"d","type":"AeolianDune2D","params":{"wavelength_m":88,"height_m":22,"align_to_wind":true}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"d","from_pin":"dune_height","to_node":"o","to_pin":"height"}]})json",
+    R"json({"nodes":[{"id":"f","type":"FaultBlocks2D","params":{"block_width_m":1850,"throw_m":150,"align_to_strike":true}},{"id":"o","type":"OutputTerrain"}],"edges":[{"from_node":"f","from_pin":"height","to_node":"o","to_pin":"height"}]})json",
+  };
+  const double farX = -12160.0;
+  const double farZ = -86528.0;
+  for (const auto& g : alignedGraphs)
+  {
+    INFO(g);
+    std::vector<double> hL, hR;
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(g, farX, farZ, 128.0, 32, 20261219ULL, rotatingMacro, 5.0, hL, 2));
+    REQUIRE(RuleGraphEngine::EvaluateHeightGrid(g, farX + 128.0, farZ, 128.0, 32, 20261219ULL, rotatingMacro, 5.0, hR, 2));
+    double maxSeam = 0.0;
+    for (int iz = 0; iz <= 32; ++iz)
+      maxSeam = std::max(maxSeam, std::abs(hL[iz * 33 + 32] - hR[iz * 33 + 0]));
+    CHECK(maxSeam < 1.0e-9);
+    // Verify no far-field origin-lever-arm spaghetti blowup: mean step-to-step height change stays bounded (< 6.5 m per 4 m step).
+    double sumAbsDiff = 0.0;
+    int cnt = 0;
+    for (int iz = 0; iz <= 32; ++iz)
+    {
+      for (int ix = 0; ix < 32; ++ix)
+      {
+        sumAbsDiff += std::abs(hL[iz * 33 + ix + 1] - hL[iz * 33 + ix]);
+        ++cnt;
+      }
+    }
+    CHECK((sumAbsDiff / std::max(1, cnt)) < 6.5);
+  }
+
+  // 2. Large volcanic caldera (crater_radius_ratio = 0.36, gully_count = 14) must have a smooth flat crater floor with zero interior radial spokes.
+  Geomorph::VolcanoParams vp{};
+  vp.cellSizeM = 3600.0;
+  vp.presence = 1.0;
+  vp.radiusRatio = 0.48;
+  vp.heightM = 240.0;
+  vp.craterRadiusRatio = 0.36;
+  vp.craterDepthM = 115.0;
+  vp.gullyCount = 14;
+  vp.gullyDepthM = 14.0;
+  vp.jitter = 0.0;
+  vp.seed = 20261219ULL;
+  // With jitter = 0, cell (0,0) center is exactly (1800, 1800). Sample a ring at r = 200 m (well inside crater floor).
+  double minFloorH = 1e9, maxFloorH = -1e9;
+  for (int k = 0; k < 72; ++k)
+  {
+    const double ang = (2.0 * std::numbers::pi * k) / 72.0;
+    Geomorph::LocalFrame lf{};
+    lf.wx = 1800.0 + std::cos(ang) * 200.0;
+    lf.wz = 1800.0 + std::sin(ang) * 200.0;
+    const auto s = Geomorph::SampleVolcanoCone(vp, lf, 1.0);
+    CHECK(s.crater > 0.95);
+    minFloorH = std::min(minFloorH, s.height);
+    maxFloorH = std::max(maxFloorH, s.height);
+  }
+  // Crater floor ring variation must be negligible (no 14 m radial spoke trenches/ridges inside crater lake!).
+  CHECK((maxFloorH - minFloorH) < 2.5);
 }

@@ -1238,11 +1238,11 @@ MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const Ta
     ms.windSpeedMS = det.windSpeedMS;
     if (ctx.grid && ctx.surface)
     {
-      constexpr double kMacroGradStepM = 96.0;
-      const double ePx = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMx = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double ePz = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMz = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
+      constexpr double kMacroGradStepM = 400.0;
+      const double ePx = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
+      const double eMx = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
+      const double ePz = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 0.0, regionSeed);
+      const double eMz = Geo::SampleSeamlessSurfaceElevation(*ctx.grid, *ctx.surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 0.0, regionSeed);
       const double downX = eMx - ePx;
       const double downZ = eMz - ePz;
       const double dLen = std::hypot(downX, downZ);
@@ -1472,6 +1472,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
     auto macroFn = [&](double wx, double wz) -> MacroCellSample
     {
       MacroCellSample ms{};
+      const double pSpan = static_cast<double>(pRes) * step;
+      const bool inBounds = (wx >= pX0 - 1e-3 && wx <= pX0 + pSpan + 1e-3 && wz >= pZ0 - 1e-3 && wz <= pZ0 + pSpan + 1e-3);
       const int ixP = std::clamp(static_cast<int>(std::round((wx - pX0) / step)), 0, pRes);
       const int izP = std::clamp(static_cast<int>(std::round((wz - pZ0) / step)), 0, pRes);
       const SampleDetail& kd = pDets[static_cast<size_t>(izP * pStride + ixP)];
@@ -1489,14 +1491,24 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       ms.riverFlowX = kd.riverFlowX;
       ms.riverFlowZ = kd.riverFlowZ;
       ms.riverDischargeM3S = kd.riverDischargeM3S;
-      ms.windX = kd.windX;
-      ms.windZ = kd.windZ;
-      ms.windSpeedMS = kd.windSpeedMS;
-      constexpr double kMacroGradStepM = 96.0;
-      const double ePx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 18.0, regionSeed);
-      const double ePz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
-      const double eMz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 18.0, regionSeed);
+      if (inBounds)
+      {
+        ms.windX = kd.windX;
+        ms.windZ = kd.windZ;
+        ms.windSpeedMS = kd.windSpeedMS;
+      }
+      else
+      {
+        const SampleDetail oobDet = SampleWorldSurface(ctx, frame, wx, wz, 1.0, regionSeed);
+        ms.windX = oobDet.windX;
+        ms.windZ = oobDet.windZ;
+        ms.windSpeedMS = oobDet.windSpeedMS;
+      }
+      constexpr double kMacroGradStepM = 400.0;
+      const double ePx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
+      const double eMx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
+      const double ePz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz + kMacroGradStepM), ctx.radiusMeters, 0.0, regionSeed);
+      const double eMz = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx, wz - kMacroGradStepM), ctx.radiusMeters, 0.0, regionSeed);
       const double downX = eMx - ePx;
       const double downZ = eMz - ePz;
       const double dLen = std::hypot(downX, downZ);

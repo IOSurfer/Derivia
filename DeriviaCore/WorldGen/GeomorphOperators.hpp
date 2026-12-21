@@ -11,6 +11,19 @@
 /// meters (macro elevation already divided by the vertical scale).
 namespace Derivia::WorldGen::Geomorph
 {
+/// Orientation source for anisotropic features.
+enum class AlignMode
+{
+  None,
+  Wind,
+  Slope,
+  Strike,
+};
+
+/// Optional callback returning the unit alignment vector at an arbitrary world-space
+/// tile anchor (px, pz), making flow-aligned operators strictly origin-invariant.
+using AxisQueryFn = bool (*)(const void* ctx, double px, double pz, AlignMode mode, double& ax, double& az);
+
 /// Local geographic frame at one sample point.
 struct LocalFrame
 {
@@ -23,21 +36,18 @@ struct LocalFrame
   double windX = 1.0;     ///< Unit prevailing wind vector X.
   double windZ = 0.0;     ///< Unit prevailing wind vector Z.
   double windSpeed = 0.0; ///< Wind speed (m / s).
-};
-
-/// Orientation source for anisotropic features.
-enum class AlignMode
-{
-  None,
-  Wind,
-  Slope,
-  Strike,
+  AxisQueryFn axisQuery = nullptr;
+  const void* axisCtx = nullptr;
 };
 
 AlignMode ParseAlignMode(const std::string& name);
 
 /// Resolve a unit axis from the frame, falling back to `fallbackDeg` (deg) when degenerate.
 void ResolveAxis(const LocalFrame& f, AlignMode mode, double fallbackDeg, double& ax, double& az);
+
+/// Resolve a unit axis at a tile anchor `(px, pz)` via `f.axisQuery` when available,
+/// falling back to `ResolveAxis(f, ...)` otherwise.
+void ResolveAxisAt(const LocalFrame& f, double px, double pz, AlignMode mode, double fallbackDeg, double& ax, double& az);
 
 // ---------------------------------------------------------------------------------------
 // Fold belt: strike-parallel anticlines / synclines with plunge and crest crags.
@@ -280,4 +290,71 @@ DunePatternSample SampleLinearDune(const LocalFrame& f, double wavelengthM, doub
 
 /// Star dunes: pyramidal peaks with radiating sinuous arms.
 DunePatternSample SampleStarDune(const LocalFrame& f, double wavelengthM, double heightM, std::uint64_t seed);
+
+/// Transverse / barchanoid crescent dunes aligned to origin-invariant wind tiles.
+struct TransverseDuneParams
+{
+  double wavelengthM = 88.0;
+  double heightM = 24.0;
+  double stossRatio = 0.74;
+  double crescentBow = 0.45;
+  double interduneFlat = 0.28;
+  double rippleAmpM = 0.35;
+  bool alignToWind = true;
+  double fallbackWindDeg = 28.0;
+  std::uint64_t seed = 0;
+};
+
+DunePatternSample SampleTransverseDune(const TransverseDuneParams& p, const LocalFrame& f);
+
+// ---------------------------------------------------------------------------------------
+// Branching curved glacial U-troughs, fjord networks and serrated aretes.
+struct GlacialParams
+{
+  double spacingM = 340.0;
+  double halfWidthM = 92.0;
+  double depthM = 56.0;
+  double uExponent = 2.35;
+  double areteHeightM = 34.0;
+  double areteSharpness = 1.75;
+  double cirqueStrength = 0.72;
+  bool alignToSlope = true;
+  double fallbackSlopeDeg = 0.0;
+  std::uint64_t seed = 0;
+};
+
+struct GlacialSample
+{
+  double height = 0.0;
+  double trough = 0.0;
+  double arete = 0.0;
+  double tarn = 0.0;
+  double moraine = 0.0;
+};
+
+GlacialSample SampleGlacialTrough(const GlacialParams& p, const LocalFrame& f, double baseH, double iceS);
+
+// ---------------------------------------------------------------------------------------
+// Curved, en-echelon plunging tilted-strata cuesta ridges and stepped escarpments.
+struct StrataParams
+{
+  double wavelengthM = 155.0;
+  double reliefM = 42.0;
+  double dipRatio = 0.78;
+  double foldWarpM = 64.0;
+  int bedSteps = 4;
+  bool alignToStrike = true;
+  double fallbackStrikeDeg = 35.0;
+  std::uint64_t seed = 0;
+};
+
+struct StrataSample
+{
+  double height = 0.0;
+  double scarp = 0.0;
+  double dip = 0.0;
+  double vale = 0.0;
+};
+
+StrataSample SampleTiltedStrata(const StrataParams& p, const LocalFrame& f, double baseH, double strainS);
 } // namespace Derivia::WorldGen::Geomorph

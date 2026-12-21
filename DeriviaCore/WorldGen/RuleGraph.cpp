@@ -2110,7 +2110,66 @@ struct EvalState
   double totalMs = 0.0;
 };
 
-Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double wz)
+struct TileAxisCache
+{
+  const MacroSampleFn* sampleMacro = nullptr;
+  struct Entry
+  {
+    double slopeX = 1.0, slopeZ = 0.0;
+    double strikeX = 0.0, strikeZ = 1.0;
+    double windX = 1.0, windZ = 0.0;
+    double windSpeed = 0.0;
+  };
+  mutable std::unordered_map<std::uint64_t, Entry> entries;
+
+  static bool Query(const void* ctx, double px, double pz, Geomorph::AlignMode mode, double& ax, double& az)
+  {
+    const auto* self = static_cast<const TileAxisCache*>(ctx);
+    if (!self || !self->sampleMacro || !(*self->sampleMacro))
+      return false;
+    const auto qx = static_cast<std::int64_t>(std::llround(px * 4.0));
+    const auto qz = static_cast<std::int64_t>(std::llround(pz * 4.0));
+    const std::uint64_t key = (static_cast<std::uint64_t>(qx) * 0x9E3779B97F4A7C15ULL) ^ (static_cast<std::uint64_t>(qz) * 0xBF58476D1CE4E5B9ULL);
+    auto it = self->entries.find(key);
+    if (it == self->entries.end())
+    {
+      const MacroCellSample ms = (*self->sampleMacro)(px, pz);
+      Entry e;
+      e.slopeX = ms.slopeDirX;
+      e.slopeZ = ms.slopeDirZ;
+      e.strikeX = ms.strikeX;
+      e.strikeZ = ms.strikeZ;
+      e.windX = ms.windX;
+      e.windZ = ms.windZ;
+      e.windSpeed = ms.windSpeedMS;
+      it = self->entries.emplace(key, e).first;
+    }
+    const Entry& e = it->second;
+    if (mode == Geomorph::AlignMode::Wind)
+    {
+      if (e.windSpeed <= 0.15)
+        return false;
+      ax = e.windX;
+      az = e.windZ;
+      return true;
+    }
+    if (mode == Geomorph::AlignMode::Slope)
+    {
+      ax = e.slopeX;
+      az = e.slopeZ;
+      return true;
+    }
+    if (mode == Geomorph::AlignMode::Strike)
+    {
+      ax = e.strikeX;
+      az = e.strikeZ;
+      return true;
+    }
+    return false;
+  }
+};
+
+Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double wz, const TileAxisCache* axisCache)
 {
   Geomorph::LocalFrame lf{};
   lf.wx = wx;
@@ -2122,6 +2181,11 @@ Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double
   lf.windX = ms.windX;
   lf.windZ = ms.windZ;
   lf.windSpeed = ms.windSpeedMS;
+  if (axisCache && axisCache->sampleMacro && *axisCache->sampleMacro)
+  {
+    lf.axisQuery = &TileAxisCache::Query;
+    lf.axisCtx = axisCache;
+  }
   return lf;
 }
 
@@ -2139,6 +2203,7 @@ void ExecuteGeomorphNode(const GraphNode& n,
                          double step,
                          int stride,
                          std::uint64_t seed,
+                         const TileAxisCache* axisCache,
                          std::string& latestHeightKey)
 {
   const auto nodeSeed = [&](int fallbackOffset, std::uint64_t mul)
@@ -2152,7 +2217,7 @@ void ExecuteGeomorphNode(const GraphNode& n,
       for (int ix = 0; ix < stride; ++ix)
       {
         const int idx = iz * stride + ix;
-        fn(idx, MakeLocalFrame(es.macroGrid[idx], x0 + ix * step, wz));
+        fn(idx, MakeLocalFrame(es.macroGrid[idx], x0 + ix * step, wz, axisCache));
       }
     }
   };
@@ -2422,6 +2487,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
   const double x0 = centerWx - spanM * 0.5;
   const double z0 = centerWz - spanM * 0.5;
   const double vScale = std::max(1.0, verticalScale);
+  const TileAxisCache axisCache{ sampleMacro ? &sampleMacro : nullptr };
 
   // Build input edge lookup: "toNode:toPin" -> {fromNode, fromPin}
   std::unordered_map<std::string, GraphEdge> inEdge;
@@ -3379,13 +3445,17 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const double ripAmp = std::clamp(GetDoubleParam(n, def, "ripple_amp_m", 0.35), 0.0, 3.0);
       const bool alignW = GetBoolParam(n, def, "align_to_wind", true);
       const std::string dunePattern = GetStringParam(n, def, "pattern", "transverse");
-      const double fbRad = GetDoubleParam(n, def, "fallback_wind_deg", 28.0) * (std::numbers::pi / 180.0);
-      const double fbWx = std::cos(fbRad);
-      const double fbWz = std::sin(fbRad);
+      const double fbDeg = GetDoubleParam(n, def, "fallback_wind_deg", 28.0);
       const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 67) * 19793LL));
-      Derivia::Math::FractalParameters fp2{};
-      fp2.octaves = 2;
-      fp2.frequency = 1.0;
+
+      Geomorph::TransverseDuneParams tp{};
+      tp.stossRatio = stossR;
+      tp.crescentBow = bow;
+      tp.interduneFlat = flatF;
+      tp.rippleAmpM = ripAmp;
+      tp.alignToWind = alignW;
+      tp.fallbackWindDeg = fbDeg;
+      tp.seed = ns;
 
       for (int iz = 0; iz < stride; ++iz)
       {
@@ -3395,111 +3465,34 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           const int idx = iz * stride + ix;
           const double wx = x0 + ix * step;
           const auto& ms = es.macroGrid[idx];
-          double ux = (alignW && ms.windSpeedMS > 0.15) ? ms.windX : fbWx;
-          double uz = (alignW && ms.windSpeedMS > 0.15) ? ms.windZ : fbWz;
-          const double uLen = std::hypot(ux, uz);
-          if (uLen > 1e-4)
-          {
-            ux /= uLen;
-            uz /= uLen;
-          }
-          else
-          {
-            ux = fbWx;
-            uz = fbWz;
-          }
-          const double vx = -uz;
-          const double vz = ux;
           const double wl = wl0 * (spMod ? std::clamp(spMod->data[idx], 0.45, 2.4) : 1.0);
           const double hMax = h0 * (ampMod ? std::clamp(ampMod->data[idx], 0.0, 2.5) : 1.0);
-          if (dunePattern != "transverse")
+          Geomorph::LocalFrame lf = MakeLocalFrame(ms, wx, wz, alignW ? &axisCache : nullptr);
+          if (!alignW)
           {
-            Geomorph::LocalFrame lf{};
-            lf.wx = wx;
-            lf.wz = wz;
-            lf.windX = alignW ? ms.windX : fbWx;
-            lf.windZ = alignW ? ms.windZ : fbWz;
-            lf.windSpeed = alignW ? ms.windSpeedMS : 1.0;
-            const auto ds = dunePattern == "linear" ? Geomorph::SampleLinearDune(lf, wl, hMax, flatF, ns) : Geomorph::SampleStarDune(lf, wl, hMax, ns);
-            hOut.data[idx] = std::max(0.0, ds.height);
-            slipOut.data[idx] = std::clamp(ds.slip, 0.0, 1.0);
-            crestOut.data[idx] = std::clamp(ds.crest, 0.0, 1.0);
-            flatOut.data[idx] = std::clamp(ds.interdune, 0.0, 1.0);
-            continue;
+            lf.windX = std::cos(fbDeg * (std::numbers::pi / 180.0));
+            lf.windZ = std::sin(fbDeg * (std::numbers::pi / 180.0));
+            lf.windSpeed = 1.0;
           }
-
-          // Downwind coordinate u and crosswind coordinate v
-          const double u = wx * ux + wz * uz;
-          const double v = wx * vx + wz * vz;
-          const double lobeW = wl * 1.45;
-          const double vWarp = v + Derivia::Math::Fbm2D(u / (wl * 2.6), v / (wl * 2.6), ns ^ 0x1A2BULL, fp2) * (wl * 0.55);
-          const double uShift = Derivia::Math::Fbm2D(v / (wl * 1.9) + 7.3, u / (wl * 3.4) - 4.1, ns ^ 0x3C4DULL, fp2) * (wl * 0.62);
-          // Parabolic crescent-horn advance along crosswind barchanoid lobes
-          const double lobePhase = (vWarp / lobeW) * 2.0 * std::numbers::pi;
-          const double lobeCos = std::cos(lobePhase);
-          const double hornAdvance = bow * wl * 0.42 * (1.0 - lobeCos);
-          // Mild crosswind crest-height modulation (taller central dune body, tapering horns)
-          const double hornHeightEnv = 0.68 + 0.32 * (0.5 + 0.5 * lobeCos);
-
-          const double cyc = (u + uShift - hornAdvance) / wl;
-          const double ph = cyc - std::floor(cyc);
-          double prof = 0.0;
-          double slipM = 0.0;
-          double crestM = 0.0;
-          double interM = 0.0;
-          const double activeSpan = std::max(0.18, 1.0 - flatF);
-          const double crestPh = flatF + activeSpan * stossR;
-          const double slipSpanFrac = std::max(0.08, 1.0 - crestPh);
-          const double slipRunM = wl * slipSpanFrac;
-          // Physical dry-sand angle-of-repose cap (~33 deg, tan(33 deg) = 0.649), accounting for 2D crescent-horn curvature
-          const double crossFactor = std::hypot(1.0, (2.0 * std::numbers::pi * 0.42 * bow) / 1.45);
-          const double maxReposeH = (0.86 * slipRunM * 0.645) / crossFactor;
-          const double hEff = std::min(hMax * hornHeightEnv, maxReposeH);
-          if (ph < flatF)
+          Geomorph::DunePatternSample ds{};
+          if (dunePattern == "linear")
           {
-            prof = 0.0;
-            interM = 1.0 - Smoothstep(flatF * 0.65, flatF, ph) * 0.35;
+            ds = Geomorph::SampleLinearDune(lf, wl, hMax, flatF, ns);
           }
-          else if (ph < crestPh)
+          else if (dunePattern == "star")
           {
-            const double ts = (ph - flatF) / std::max(0.05, crestPh - flatF);
-            // Convex-aerodynamic windward stoss ramp with subtle micro-ripples
-            prof = std::pow(ts, 1.28) * (1.0 - 0.14 * ts * ts) / 0.86;
-            const double ripples = 0.5 + 0.5 * std::sin((u * 0.52 + Derivia::Math::Fbm2D(wx * 0.04, wz * 0.04, ns ^ 0x88ULL, fp2) * 3.5));
-            prof += (ripAmp / std::max(4.0, hEff)) * ripples * Smoothstep(0.12, 0.85, ts);
-            crestM = Smoothstep(0.84, 1.0, ts);
-            interM = (1.0 - Smoothstep(0.0, 0.18, ts)) * 0.65;
+            ds = Geomorph::SampleStarDune(lf, wl, hMax, ns);
           }
           else
           {
-            // C1 rounded-brink planar angle-of-repose leeward avalanche slipface (constant slope across middle 72%)
-            const double tl = std::clamp((ph - crestPh) / slipSpanFrac, 0.0, 1.0);
-            constexpr double c = 0.14;
-            double dropInt = 0.0;
-            if (tl < c)
-            {
-              const double s = tl / c;
-              dropInt = c * (s * s * s - 0.5 * s * s * s * s);
-            }
-            else if (tl <= 1.0 - c)
-            {
-              dropInt = 0.5 * c + (tl - c);
-            }
-            else
-            {
-              const double s = (1.0 - tl) / c;
-              dropInt = (1.0 - c) - c * (s * s * s - 0.5 * s * s * s * s);
-            }
-            prof = 1.0 - dropInt / (1.0 - c);
-            slipM = Smoothstep(0.03, 0.16, tl) * (1.0 - Smoothstep(0.84, 0.98, tl));
-            crestM = 1.0 - Smoothstep(0.0, 0.16, tl);
-            interM = Smoothstep(0.86, 1.0, tl);
+            tp.wavelengthM = wl;
+            tp.heightM = hMax;
+            ds = Geomorph::SampleTransverseDune(tp, lf);
           }
-
-          hOut.data[idx] = std::max(0.0, prof * hEff);
-          slipOut.data[idx] = std::clamp(slipM, 0.0, 1.0);
-          crestOut.data[idx] = std::clamp(crestM, 0.0, 1.0);
-          flatOut.data[idx] = std::clamp(interM, 0.0, 1.0);
+          hOut.data[idx] = std::max(0.0, ds.height);
+          slipOut.data[idx] = std::clamp(ds.slip, 0.0, 1.0);
+          crestOut.data[idx] = std::clamp(ds.crest, 0.0, 1.0);
+          flatOut.data[idx] = std::clamp(ds.interdune, 0.0, 1.0);
         }
       }
       es.scalars[nid + ":dune_height"] = std::move(hOut);
@@ -3627,21 +3620,17 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       auto mrOut = makeScalar(0.0);
       const auto* hIn = getScalarIn(nid, "height");
       const auto* iceMod = getScalarIn(nid, "ice_mod");
-      const double spacing = std::clamp(GetDoubleParam(n, def, "trough_spacing_m", 340.0), 120.0, 2400.0);
-      const double halfW = std::clamp(GetDoubleParam(n, def, "trough_half_width_m", 92.0), 30.0, 640.0);
-      const double depth0 = std::clamp(GetDoubleParam(n, def, "trough_depth_m", 56.0), 8.0, 180.0);
-      const double uExp = std::clamp(GetDoubleParam(n, def, "u_exponent", 2.35), 1.5, 4.0);
-      const double areteH0 = std::clamp(GetDoubleParam(n, def, "arete_height_m", 34.0), 0.0, 140.0);
-      const double areteSharp = std::clamp(GetDoubleParam(n, def, "arete_sharpness", 1.75), 1.0, 3.5);
-      const double cirqueStr = std::clamp(GetDoubleParam(n, def, "cirque_strength", 0.72), 0.0, 1.0);
-      const bool alignSlope = GetBoolParam(n, def, "align_to_slope", true);
-      const double fbRad = GetDoubleParam(n, def, "fallback_slope_deg", 0.0) * (std::numbers::pi / 180.0);
-      const double fbDx = std::cos(fbRad);
-      const double fbDz = std::sin(fbRad);
-      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 103) * 17389LL));
-      Derivia::Math::FractalParameters fp3{};
-      fp3.octaves = 3;
-      fp3.frequency = 1.0;
+      Geomorph::GlacialParams gp{};
+      gp.spacingM = std::clamp(GetDoubleParam(n, def, "trough_spacing_m", 340.0), 120.0, 2400.0);
+      gp.halfWidthM = std::clamp(GetDoubleParam(n, def, "trough_half_width_m", 92.0), 30.0, 640.0);
+      gp.depthM = std::clamp(GetDoubleParam(n, def, "trough_depth_m", 56.0), 8.0, 180.0);
+      gp.uExponent = std::clamp(GetDoubleParam(n, def, "u_exponent", 2.35), 1.5, 4.0);
+      gp.areteHeightM = std::clamp(GetDoubleParam(n, def, "arete_height_m", 34.0), 0.0, 140.0);
+      gp.areteSharpness = std::clamp(GetDoubleParam(n, def, "arete_sharpness", 1.75), 1.0, 3.5);
+      gp.cirqueStrength = std::clamp(GetDoubleParam(n, def, "cirque_strength", 0.72), 0.0, 1.0);
+      gp.alignToSlope = GetBoolParam(n, def, "align_to_slope", true);
+      gp.fallbackSlopeDeg = GetDoubleParam(n, def, "fallback_slope_deg", 0.0);
+      gp.seed = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 103) * 17389LL));
 
       for (int iz = 0; iz < stride; ++iz)
       {
@@ -3653,74 +3642,13 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           const auto& ms = es.macroGrid[idx];
           const double baseH = hIn ? hIn->data[idx] : ms.playableY;
           const double iceS = iceMod ? std::clamp(iceMod->data[idx], 0.15, 2.0) : 1.0;
-
-          // Align main glacial valley down regional slope (or fallback azimuth); cross-axis runs parallel to ridge strike
-          const double dx = alignSlope ? ms.slopeDirX : fbDx;
-          const double dz = alignSlope ? ms.slopeDirZ : fbDz;
-          const double sx = -dz;
-          const double sz = dx;
-          const double uDown = wx * dx + wz * dz;
-          const double vCross = wx * sx + wz * sz;
-          const double warp = Derivia::Math::Fbm2D(wx * 0.0022, wz * 0.0022, ns ^ 0x51CULL, fp3) * (spacing * 0.28);
-          const double phase = (vCross + warp) / spacing;
-          const double distToAxis = std::abs(phase - std::round(phase)) * spacing;
-
-          // Parabolic U-trough cross-section: flat valley floor + over-steepened 50-65 deg walls
-          const double wEff = std::min(halfW * (0.85 + 0.25 * iceS), spacing * 0.44);
-          const double normD = distToAxis / std::max(12.0, wEff);
-          double carve = 0.0;
-          double troughM = 0.0;
-          double moraineM = 0.0;
-          if (normD < 1.35)
-          {
-            const double uProf = std::min(1.0, std::pow(normD, uExp));
-            const double shoulder = Smoothstep(1.0, 1.35, normD);
-            carve = depth0 * iceS * (1.0 - uProf) * (1.0 - shoulder);
-            troughM = 1.0 - Smoothstep(0.45, 0.92, normD);
-            // Lateral moraine bench along trough margin
-            moraineM = Smoothstep(0.78, 1.02, normD) * (1.0 - Smoothstep(1.02, 1.32, normD));
-          }
-
-          // Knife-edge serrated aretes & pyramidal horns along inter-trough divides
-          const double divideT = Smoothstep(wEff * 0.95, spacing * 0.50, distToAxis);
-          const double serration = 0.68 + 0.32 * std::abs(Derivia::Math::Ridged2D(wx * 0.0075, wz * 0.0075, ns ^ 0xA7EULL, fp3));
-          const double areteM = std::pow(divideT, areteSharp);
-          const double areteAdd = areteH0 * iceS * areteM * serration;
-
-          // Over-deepened armchair cirque / riegel tarn basins spaced along the U-trough floor
-          double tarnM = 0.0;
-          double cirqueScoop = 0.0;
-          if (cirqueStr > 1e-4 && troughM > 0.08)
-          {
-            const double cPeriod = spacing * 1.15;
-            const double uWarp = uDown + Derivia::Math::Fbm2D(wx * 0.003, wz * 0.003, ns ^ 0xC12ULL, fp3) * 75.0;
-            const double cCell = std::floor(uWarp / cPeriod);
-            const double cFrac = (uWarp / cPeriod) - cCell;
-            const std::uint64_t ch = HashU64(ns ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(cCell) * 73856093LL));
-            if ((static_cast<double>(ch & 0xFFFFULL) / 65536.0) < 0.52 * cirqueStr)
-            {
-              const double alongBowl = Smoothstep(0.16, 0.38, cFrac) * (1.0 - Smoothstep(0.62, 0.84, cFrac));
-              const double riegelLip = Smoothstep(0.82, 0.91, cFrac) * (1.0 - Smoothstep(0.91, 0.99, cFrac));
-              const double basinMask = alongBowl * Smoothstep(0.35, 0.85, troughM);
-              cirqueScoop = basinMask * (4.5 * cirqueStr) - riegelLip * troughM * (2.6 * cirqueStr);
-              tarnM = Smoothstep(0.38, 0.66, basinMask) * cirqueStr;
-            }
-          }
-
-          double hFinal = baseH - carve + areteAdd + moraineM * 3.2 - cirqueScoop;
-          if (tarnM > 0.005 || cirqueScoop > 0.35)
-          {
-            // Flatten entire tarn basin + rim margin so water triangles sit on a single horizontal mirror plane
-            const double flatWeight = Smoothstep(0.005, 0.28, std::max(tarnM, cirqueScoop * 0.22)) * 0.94;
-            const double refFloor = baseH - depth0 * iceS - 2.6;
-            hFinal = hFinal * (1.0 - flatWeight) + refFloor * flatWeight;
-          }
-
-          hOut.data[idx] = hFinal;
-          trOut.data[idx] = std::clamp(troughM, 0.0, 1.0);
-          arOut.data[idx] = std::clamp(areteM, 0.0, 1.0);
-          tnOut.data[idx] = std::clamp(tarnM, 0.0, 1.0);
-          mrOut.data[idx] = std::clamp(moraineM, 0.0, 1.0);
+          const auto lf = MakeLocalFrame(ms, wx, wz, &axisCache);
+          const auto gs = Geomorph::SampleGlacialTrough(gp, lf, baseH, iceS);
+          hOut.data[idx] = gs.height;
+          trOut.data[idx] = gs.trough;
+          arOut.data[idx] = gs.arete;
+          tnOut.data[idx] = gs.tarn;
+          mrOut.data[idx] = gs.moraine;
         }
       }
       es.scalars[nid + ":height"] = std::move(hOut);
@@ -3872,19 +3800,15 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       auto vlOut = makeScalar(0.0);
       const auto* bIn = getScalarIn(nid, "base_height");
       const auto* stMod = getScalarIn(nid, "strain_mod");
-      const double wl = std::clamp(GetDoubleParam(n, def, "bed_wavelength_m", 155.0), 35.0, 2000.0);
-      const double rel0 = std::clamp(GetDoubleParam(n, def, "relief_m", 42.0), 6.0, 150.0);
-      const double dipR = std::clamp(GetDoubleParam(n, def, "dip_ratio", 0.78), 0.55, 0.92);
-      const double foldW = std::clamp(GetDoubleParam(n, def, "fold_warp_m", 64.0), 0.0, 600.0);
-      const int nSteps = std::clamp(GetIntParam(n, def, "bed_steps", 4), 1, 8);
-      const bool alignS = GetBoolParam(n, def, "align_to_strike", true);
-      const double fbRad = GetDoubleParam(n, def, "fallback_strike_deg", 35.0) * (std::numbers::pi / 180.0);
-      const double fbSx = std::cos(fbRad);
-      const double fbSz = std::sin(fbRad);
-      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 149) * 25117LL));
-      Derivia::Math::FractalParameters fp3{};
-      fp3.octaves = 3;
-      fp3.frequency = 1.0;
+      Geomorph::StrataParams sp{};
+      sp.wavelengthM = std::clamp(GetDoubleParam(n, def, "bed_wavelength_m", 155.0), 35.0, 2000.0);
+      sp.reliefM = std::clamp(GetDoubleParam(n, def, "relief_m", 42.0), 6.0, 150.0);
+      sp.dipRatio = std::clamp(GetDoubleParam(n, def, "dip_ratio", 0.78), 0.55, 0.92);
+      sp.foldWarpM = std::clamp(GetDoubleParam(n, def, "fold_warp_m", 64.0), 0.0, 600.0);
+      sp.bedSteps = std::clamp(GetIntParam(n, def, "bed_steps", 4), 1, 8);
+      sp.alignToStrike = GetBoolParam(n, def, "align_to_strike", true);
+      sp.fallbackStrikeDeg = GetDoubleParam(n, def, "fallback_strike_deg", 35.0);
+      sp.seed = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(n, def, "seed_offset", 149) * 25117LL));
 
       for (int iz = 0; iz < stride; ++iz)
       {
@@ -3896,79 +3820,12 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
           const auto& ms = es.macroGrid[idx];
           const double baseH = bIn ? bIn->data[idx] : ms.playableY;
           const double strainS = stMod ? std::clamp(stMod->data[idx], 0.3, 2.2) : 1.0;
-
-          double sx = alignS ? ms.strikeX : fbSx;
-          double sz = alignS ? ms.strikeZ : fbSz;
-          const double sLen = std::hypot(sx, sz);
-          if (sLen > 1e-4)
-          {
-            sx /= sLen;
-            sz /= sLen;
-          }
-          else
-          {
-            sx = fbSx;
-            sz = fbSz;
-          }
-          // Dip vector perpendicular to strike
-          const double dx = -sz;
-          const double dz = sx;
-          const double uStrike = wx * sx + wz * sz;
-          const double vDip = wx * dx + wz * dz;
-
-          // Plunging fold curvature along strike + transverse water-gap breaches across cuesta ridges
-          const double plungeWarp = Derivia::Math::Fbm2D(uStrike / (wl * 2.4), vDip / (wl * 3.0), ns ^ 0xF01DULL, fp3) * foldW * strainS;
-          const double gapNoise = Derivia::Math::Fbm2D(uStrike / (wl * 1.65) + 11.2, vDip / (wl * 4.5) - 6.7, ns ^ 0x6A9ULL, fp3);
-          const double waterGap = 1.0 - 0.58 * Smoothstep(0.32, 0.62, gapNoise);
-
-          const double cyc = (vDip + plungeWarp) / wl;
-          const int bedIdx = static_cast<int>(std::floor(cyc));
-          const double ph = cyc - std::floor(cyc);
-          // Vary resistant caprock thickness slightly from bed to bed so adjacent cuestas aren't clones
-          const double bedAmp = 0.72 + 0.44 * Hash01(ns ^ static_cast<std::uint64_t>(static_cast<std::int64_t>(bedIdx) * 73856093LL));
-
-          double prof = 0.0;
-          double scarpM = 0.0;
-          double dipM = 0.0;
-          double valeM = 0.0;
-          const double valeF = 0.14;
-          const double crestPh = valeF + (1.0 - valeF) * dipR;
-          if (ph < valeF)
-          {
-            // Strike-parallel soft-shale trellis valley floor
-            prof = 0.0;
-            valeM = 1.0 - Smoothstep(valeF * 0.55, valeF, ph) * 0.4;
-          }
-          else if (ph < crestPh)
-          {
-            // Gentle resistant sandstone dip-slope (7-14 deg) rising smoothly to cuesta crest
-            const double td = (ph - valeF) / std::max(0.1, crestPh - valeF);
-            prof = std::pow(td, 1.12);
-            dipM = Smoothstep(0.10, 0.35, td) * (1.0 - Smoothstep(0.92, 1.0, td));
-            valeM = (1.0 - Smoothstep(0.0, 0.16, td)) * 0.6;
-          }
-          else
-          {
-            // Steep stepped anti-dip escarpment face (38-52 deg) exposing alternating hard/soft sub-ledges
-            const double ts = (ph - crestPh) / std::max(0.05, 1.0 - crestPh);
-            double descend = 1.0 - ts;
-            if (nSteps > 1)
-            {
-              const double sf = descend * static_cast<double>(nSteps);
-              const double si = std::floor(sf);
-              const double rem = sf - si;
-              const double bench = (si + Smoothstep(0.18, 0.82, rem)) / static_cast<double>(nSteps);
-              descend = descend * 0.42 + bench * 0.58;
-            }
-            prof = std::max(0.0, descend);
-            scarpM = Smoothstep(0.03, 0.16, ts) * (1.0 - Smoothstep(0.86, 0.99, ts));
-            valeM = Smoothstep(0.88, 1.0, ts);
-          }
-
-          hOut.data[idx] = baseH + prof * rel0 * strainS * bedAmp * waterGap;
-          scOut.data[idx] = std::clamp(scarpM * waterGap, 0.0, 1.0);
-          dpOut.data[idx] = std::clamp(dipM, 0.0, 1.0);
-          vlOut.data[idx] = std::clamp(valeM + (1.0 - waterGap) * 0.5, 0.0, 1.0);
+          const auto lf = MakeLocalFrame(ms, wx, wz, &axisCache);
+          const auto ss = Geomorph::SampleTiltedStrata(sp, lf, baseH, strainS);
+          hOut.data[idx] = ss.height;
+          scOut.data[idx] = ss.scarp;
+          dpOut.data[idx] = ss.dip;
+          vlOut.data[idx] = ss.vale;
         }
       }
       es.scalars[nid + ":height"] = std::move(hOut);
@@ -3980,7 +3837,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
     else if (n.type == "FoldRidges2D" || n.type == "BraidedChannels2D" || n.type == "DistributaryFan2D" || n.type == "VolcanoCone2D" || n.type == "GullyNetwork2D"
              || n.type == "FaultBlocks2D" || n.type == "IceSheet2D" || n.type == "FeatureStamp2D")
     {
-      ExecuteGeomorphNode(n, def, nid, es, getScalarIn, makeScalar, x0, z0, step, stride, seed, latestHeightKey);
+      ExecuteGeomorphNode(n, def, nid, es, getScalarIn, makeScalar, x0, z0, step, stride, seed, &axisCache, latestHeightKey);
     }
     else if (n.type == "OutputTerrain")
     {
