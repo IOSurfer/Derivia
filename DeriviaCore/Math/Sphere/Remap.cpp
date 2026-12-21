@@ -1,9 +1,12 @@
 #include "Remap.hpp"
+#include "DeriviaCore/Math/Spatial/KdTree.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
 #include <unordered_set>
 
 namespace Derivia::Math
@@ -130,74 +133,105 @@ Remap ConservativeRemap(const SurfaceGrid& grid, std::span<const Vec> sites)
 {
   if (sites.empty())
     throw std::invalid_argument("Missing source sites");
-  std::vector<int> sorted(sites.size());
-  std::iota(sorted.begin(), sorted.end(), 0);
   for (auto& p : sites)
     if (!(std::abs(p.squaredNorm() - 1) < 1e-10))
       throw std::invalid_argument("Expected unit sites");
-  std::stable_sort(sorted.begin(), sorted.end(), [&](int a, int b) { return sites[a].x() < sites[b].x(); });
+
+  Spatial::KdTree3 siteTree;
+  siteTree.Build(sites, 12);
+
   auto cells = CellPolygons(grid);
-  Remap rows(grid.Size());
-  std::vector<double> totals(sites.size());
-  Polygon piece, scratch;
-  std::vector<int> candidates;
-  for (int i = 0; i < grid.Size(); ++i)
+  const int nGrid = grid.Size();
+  Remap rows(nGrid);
+  std::vector<double> totals(sites.size(), 0.0);
+
+  auto processRange = [&](int iBegin, int iEnd, std::vector<double>& localTotals, std::atomic<bool>& failed)
   {
-    const auto& polygon = cells[i];
-    Vec center = grid.Center(i);
-    double r = 0;
-    for (auto& p : polygon)
-      r = std::max(r, (p - center).norm());
-    // A site farther than nearest + 2r cannot win anywhere inside this cap.
-    double nearest = 2;
-    candidates.clear();
-    auto mid = std::lower_bound(sorted.begin(), sorted.end(), center.x(), [&](int j, double x) { return sites[j].x() < x; });
-    auto scan = [&](auto first, auto last)
+    Polygon piece, scratch;
+    std::vector<int> candidates;
+    candidates.reserve(32);
+    for (int i = iBegin; i < iEnd; ++i)
     {
-      for (; first != last; ++first)
+      if (failed.load(std::memory_order_relaxed))
+        return;
+      const auto& polygon = cells[i];
+      Vec center = grid.Center(i);
+      double r = 0.0;
+      for (auto& p : polygon)
+        r = std::max(r, (p - center).norm());
+      // A site farther than nearest + 2r cannot win anywhere inside this cap.
+      const auto nn = siteTree.Nearest(center);
+      const double nearest = (nn.index >= 0) ? std::sqrt(std::max(0.0, nn.distSq)) : 2.0;
+      const double searchR = nearest + 2.0 * r + 1e-12;
+      candidates.clear();
+      siteTree.RadiusSearch(center,
+                            searchR,
+                            [&](int idx, double)
+                            {
+                              candidates.push_back(idx);
+                              return true;
+                            });
+      std::sort(candidates.begin(), candidates.end());
+      double covered = 0.0;
+      for (int j : candidates)
       {
-        int j = *first;
-        if (std::abs(sites[j].x() - center.x()) > nearest + 2 * r + 1e-12)
-          break;
-        double d = (sites[j] - center).norm();
-        nearest = std::min(nearest, d);
-        if (d <= nearest + 2 * r + 1e-12)
-          candidates.push_back(j);
-      }
-    };
-    scan(mid, sorted.end());
-    scan(std::make_reverse_iterator(mid), sorted.rend());
-    std::erase_if(candidates, [&](int j) { return (sites[j] - center).norm() > nearest + 2 * r + 1e-12; });
-    std::sort(candidates.begin(), candidates.end());
-    double covered = 0;
-    for (int j : candidates)
-    {
-      piece = polygon;
-      int copies = 1;
-      for (int k : candidates)
-      {
-        if (j == k)
-          continue;
-        Vec n = sites[j] - sites[k];
-        if (n.isZero(0))
+        piece = polygon;
+        int copies = 1;
+        for (int k : candidates)
         {
-          ++copies;
-          continue;
+          if (j == k)
+            continue;
+          Vec n = sites[j] - sites[k];
+          if (n.isZero(0))
+          {
+            ++copies;
+            continue;
+          }
+          Clip(piece, n, scratch);
+          if (piece.size() < 3)
+            break;
         }
-        Clip(piece, n, scratch);
-        if (piece.size() < 3)
-          break;
+        double a = Area(piece) / copies;
+        if (a <= grid.SolidAngle(i) * 1e-13)
+          continue;
+        rows[i].push_back({ j, a, 0.0 });
+        covered += a;
+        localTotals[j] += a;
       }
-      double a = Area(piece) / copies;
-      if (a <= grid.SolidAngle(i) * 1e-13)
-        continue;
-      rows[i].push_back({ j, a, 0 });
-      covered += a;
-      totals[j] += a;
+      if (std::abs(covered - grid.SolidAngle(i)) > 1e-9 * grid.SolidAngle(i))
+      {
+        failed.store(true, std::memory_order_relaxed);
+        return;
+      }
     }
-    if (std::abs(covered - grid.SolidAngle(i)) > 1e-9 * grid.SolidAngle(i))
-      throw std::runtime_error("Incomplete target coverage");
+  };
+
+  std::atomic<bool> failed{ false };
+  const unsigned int nThreads = (nGrid >= 4096) ? std::min(8u, std::max(1u, std::thread::hardware_concurrency())) : 1u;
+  if (nThreads <= 1u)
+  {
+    processRange(0, nGrid, totals, failed);
   }
+  else
+  {
+    std::vector<std::vector<double>> threadTotals(nThreads, std::vector<double>(sites.size(), 0.0));
+    std::vector<std::thread> workers;
+    workers.reserve(nThreads);
+    for (unsigned int t = 0; t < nThreads; ++t)
+    {
+      const int i0 = static_cast<int>((static_cast<size_t>(nGrid) * t) / nThreads);
+      const int i1 = static_cast<int>((static_cast<size_t>(nGrid) * (t + 1)) / nThreads);
+      workers.emplace_back([&, t, i0, i1]() { processRange(i0, i1, threadTotals[t], failed); });
+    }
+    for (auto& th : workers)
+      th.join();
+    for (unsigned int t = 0; t < nThreads; ++t)
+      for (size_t s = 0; s < sites.size(); ++s)
+        totals[s] += threadTotals[t][s];
+  }
+
+  if (failed.load())
+    throw std::runtime_error("Incomplete target coverage");
   for (double a : totals)
     if (!(a > 0))
       throw std::runtime_error("Unresolved source territory");

@@ -669,6 +669,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   double bestRiverMask = 0.0;
   double bestValleyMask = 0.0;
   double bestRiverQ = 0.0;
+  double bestMonoRiverElevM = macroElevM;
   int bestRiverOrder = 1;
   double bestAbsAxisDist = 1.0e5;
   double bestSignedAxisDist = 1.0e5;
@@ -790,12 +791,17 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         const double vMask = std::exp(-(d * d) / (2.0 * valleyHalfW * valleyHalfW)) * headTaper;
         const double wMask = std::exp(-(d * d) / (2.0 * halfW * halfW)) * headTaper;
         if (vMask > bestValleyMask)
+        {
           bestValleyMask = vMask;
+          // Strictly monotonic interpolated hydraulic elevation along the global Priority-Flood river link
+          bestMonoRiverElevM = rv.elevFromM * (1.0 - t) + rv.elevToM * t;
+        }
         if (wMask > bestRiverMask)
         {
           bestRiverMask = wMask;
           bestRiverQ = rv.discharge;
           bestRiverOrder = rv.strahlerOrder;
+          bestMonoRiverElevM = rv.elevFromM * (1.0 - t) + rv.elevToM * t;
         }
       }
     }
@@ -852,15 +858,26 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
   const double dischBoost = std::clamp(std::log10(std::max(10.0, bestRiverQ)) / 4.5, 0.35, 1.25);
   const double channelDepth = (hydroT.channelBaseDepthM + hydroT.channelDischargeDepthM * dischBoost) * vNorm;
-  const double smoothWaterY = std::max(0.0, macroLandY - hydroT.waterSurfaceBelowLandM * vNorm);
+  const double monoPlayY = std::max(0.5, bestMonoRiverElevM / vScale);
+  const double smoothWaterY = std::max(0.2, monoPlayY - hydroT.waterSurfaceBelowLandM * vNorm);
   out.riverWaterY = smoothWaterY;
+  out.valleyMask = static_cast<float>(bestValleyMask);
+  out.riverOrder = bestRiverOrder;
+  if (drv && cell >= 0 && cell < static_cast<int>(drv->hydro.cellLakeSurfaceM.size()) && drv->hydro.cellLakeSurfaceM[cell] > -1.0e5)
+    out.lakeWaterY = std::max(0.5, drv->hydro.cellLakeSurfaceM[cell] / vScale);
 
-  if (bestValleyMask > 0.05)
+  // NOTE: Continental trunk river carving is intentionally applied AFTER landform rule-graph synthesis
+  // in BuildChunkData (post-terrain local valley optimization) so rule graphs cannot bury or disconnect rivers.
+  // For standalone fallback terrain without rule graphs, apply gentle base corridor depression here only when
+  // no landform rule graph owns this cell.
+  const bool hasActiveLandformGraph = (ctx.worldgen && !out.landformId.empty() && FindLandformById(*ctx.worldgen, out.landformId) != nullptr
+                                       && !FindLandformById(*ctx.worldgen, out.landformId)->terrainGraphJson.empty());
+  if (!hasActiveLandformGraph && bestValleyMask > 0.05)
   {
     const double valleyT = std::clamp((bestValleyMask - 0.05) / 0.67, 0.0, 1.0);
     const double smoothValley = valleyT * valleyT * (3.0 - 2.0 * valleyT);
     const double orderDepthBoost = 0.72 + 0.16 * static_cast<double>(std::clamp(bestRiverOrder, 1, 6));
-    const double channelFloor = (macroElevM < 180.0) ? std::max(0.2, smoothWaterY - channelDepth * orderDepthBoost) : std::max(0.8, smoothWaterY - channelDepth * orderDepthBoost);
+    const double channelFloor = std::max(0.15, smoothWaterY - channelDepth * orderDepthBoost);
     landH = landH * (1.0 - smoothValley) + channelFloor * smoothValley;
 
     if (bestRiverMask > 0.35)
@@ -1607,10 +1624,69 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         }
         if (sumWaterW > 1.0e-6)
         {
+          // Rule-graph water represents local micro-water (cirque tarns, karst pools, crater lakes);
+          // combine via max so rule graphs never erase topologically solved global trunk rivers.
           const double wClamped = std::clamp(sumWaterW, 0.0, 1.0);
           const double scale = (sumWaterW > 1.0) ? (1.0 / sumWaterW) : 1.0;
-          pRiverMasks[static_cast<size_t>(pIdx)] = static_cast<float>(pRiverMasks[static_cast<size_t>(pIdx)] * (1.0 - wClamped) + sumGraphWater * scale);
+          const float microWater = static_cast<float>(std::clamp(sumGraphWater * scale * wClamped, 0.0, 1.0));
+          pRiverMasks[static_cast<size_t>(pIdx)] = std::max(pRiverMasks[static_cast<size_t>(pIdx)], microWater);
         }
+      }
+    }
+  }
+
+  // Post-terrain local hydrological optimization & monotonic carving:
+  // Runs strictly AFTER landform rule graphs so global rivers always cut cleanly through
+  // valleys, sit strictly below monotonic hydraulic water levels, and never disconnect at chunk seams.
+  {
+    const auto& hydroT = (ctx.worldgen ? ctx.worldgen->tuning : DefaultTuning()).hydrology;
+    const double vNorm = 5.0 / vScale;
+    for (int pIdx = 0; pIdx < pVerts; ++pIdx)
+    {
+      const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+      if (det.isOcean || det.wonderBlend > 0.35f || det.settlementPadBlend > 0.65f)
+        continue;
+
+      // 1) Great Lakes / Endorheic Basins: smooth submerged bed strictly below flat lake water surface
+      if (det.lakeWaterY > -1.0e5 && det.macroElevM > 0.0)
+      {
+        const double bedY = std::min(pHeights[static_cast<size_t>(pIdx)], det.lakeWaterY - 2.2 * vNorm);
+        const double shoreBlend = std::clamp((det.lakeWaterY - pHeights[static_cast<size_t>(pIdx)] + 4.0) / 8.0, 0.0, 1.0);
+        if (shoreBlend > 0.01)
+        {
+          const double s = shoreBlend * shoreBlend * (3.0 - 2.0 * shoreBlend);
+          pHeights[static_cast<size_t>(pIdx)] = pHeights[static_cast<size_t>(pIdx)] * (1.0 - s) + bedY * s;
+          pRiverMasks[static_cast<size_t>(pIdx)] = std::max(pRiverMasks[static_cast<size_t>(pIdx)], static_cast<float>(s));
+        }
+      }
+
+      // 2) Global-to-local monotonic continental river corridor carving
+      if (det.valleyMask > 0.04f)
+      {
+        const double dischBoost = std::clamp(std::log10(std::max(10.0, static_cast<double>(det.riverDischargeM3S))) / 4.5, 0.35, 1.25);
+        const double orderDepthBoost = 0.72 + 0.16 * static_cast<double>(std::clamp(det.riverOrder, 1, 6));
+        const double channelDepth = (hydroT.channelBaseDepthM + hydroT.channelDischargeDepthM * dischBoost) * vNorm * orderDepthBoost;
+        const double waterY = det.riverWaterY;
+        const double floodplainY = waterY + 1.4 * vNorm;
+        const double channelFloor = std::max(0.10, waterY - channelDepth);
+
+        const double valleyT = std::clamp((static_cast<double>(det.valleyMask) - 0.04) / 0.66, 0.0, 1.0);
+        const double smoothValley = valleyT * valleyT * (3.0 - 2.0 * valleyT);
+        // Carve valley walls down toward gentle floodplain (never raise low valleys artificially)
+        double hCur = pHeights[static_cast<size_t>(pIdx)];
+        if (hCur > floodplainY)
+          hCur = hCur * (1.0 - smoothValley) + floodplainY * smoothValley;
+
+        // Carve active wet channel strictly below monotonic water surface
+        if (det.riverMask > 0.02f)
+        {
+          const double bedT = std::clamp(static_cast<double>(det.riverMask), 0.0, 1.0);
+          const double smoothBed = bedT * bedT * (3.0 - 2.0 * bedT);
+          const double targetBed = std::min(hCur, channelFloor);
+          hCur = hCur * (1.0 - smoothBed) + targetBed * smoothBed;
+          pRiverMasks[static_cast<size_t>(pIdx)] = std::max(pRiverMasks[static_cast<size_t>(pIdx)], det.riverMask);
+        }
+        pHeights[static_cast<size_t>(pIdx)] = hCur;
       }
     }
   }

@@ -57,6 +57,7 @@ public:
   ChunkIndex(const Math::SurfaceGrid& grid, const State& state, double radiusMeters);
   double RadiusMeters() const { return radiusMeters; }
   const Math::Remap& Weights() const { return rows; }
+  const State& Snapshot() const { return snapshot; }
   Chunk Generate(int cell) const;
   LocalChunk Subdivide(int cell, int resolution) const;
 

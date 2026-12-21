@@ -3,15 +3,19 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <map>
+#include <cstdint>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace Derivia::Math
 {
 namespace
 {
 using Face = std::array<int, 3>;
-using Pair = std::pair<int, int>;
+inline std::uint64_t EdgeKey(int u, int v) noexcept
+{
+  return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(u)) << 32) | static_cast<std::uint64_t>(static_cast<std::uint32_t>(v));
+}
 double Arc(Vec a, Vec b)
 {
   return std::atan2(a.cross(b).norm(), a.dot(b));
@@ -33,12 +37,15 @@ Icosphere::Icosphere(int level)
 {
   if (level < 0 || level > 7)
     throw std::invalid_argument("Invalid icosphere level");
+  const size_t finalSiteCount = static_cast<size_t>(10) * (size_t{ 1 } << (2 * level)) + 2;
+  sites.reserve(finalSiteCount);
   const double phi = (1 + std::sqrt(5.)) / 2;
   for (double x : { -1., 1. })
     for (double y : { -phi, phi })
       for (Vec p : { Vec(0, x, y), Vec(x, y, 0), Vec(y, 0, x) })
         sites.push_back(p.normalized());
   std::vector<Face> faces;
+  faces.reserve(20);
   auto linked = [&](int a, int b) { return sites[a].dot(sites[b]) > 0; };
   for (int i = 0; i < 12; ++i)
     for (int j = 0; j < i; ++j)
@@ -46,14 +53,25 @@ Icosphere::Icosphere(int level)
         if (linked(i, j) && linked(j, k) && linked(i, k))
           faces.push_back({ i, j, k });
 
+  levels.reserve(static_cast<size_t>(level) + 1);
   for (int depth = 0; depth <= level; ++depth)
   {
     auto& neighbors = levels.emplace_back(Size());
-    std::map<Pair, int> halves;
+    for (auto& nb : neighbors)
+      nb.reserve(6);
+    std::unordered_map<std::uint64_t, int> halves;
+    halves.reserve(faces.size() * 2);
     std::vector<Face> next;
-    if (depth == level)
+    if (depth < level)
+      next.reserve(faces.size() * 4);
+    else
+    {
       areas.resize(Size());
-    std::map<Pair, Vec> first;
+      edges.reserve((faces.size() * 3) / 2);
+    }
+    std::unordered_map<std::uint64_t, Vec> first;
+    if (depth == level)
+      first.reserve(faces.size() * 2);
     for (auto face : faces)
     {
       auto [a, b, c] = face;
@@ -64,7 +82,8 @@ Icosphere::Icosphere(int level)
       for (int i = 0; i < 3; ++i)
       {
         auto [u, v] = std::minmax(face[i], face[(i + 1) % 3]);
-        auto [it, fresh] = halves.emplace(Pair{ u, v }, Size());
+        const std::uint64_t key = EdgeKey(u, v);
+        auto [it, fresh] = halves.emplace(key, Size());
         if (fresh)
         {
           neighbors[u].push_back(v);
@@ -72,11 +91,11 @@ Icosphere::Icosphere(int level)
           if (depth < level)
             sites.push_back((sites[u] + sites[v]).normalized());
           else
-            first.emplace(it->first, corner);
+            first.emplace(key, corner);
         }
         else if (depth == level)
         {
-          const auto& other = first.at(it->first);
+          const auto& other = first.at(key);
           edges.push_back({ u, v, other, corner, Arc(other, corner), Arc(sites[u], sites[v]) });
           for (int id : { u, v })
             areas[id] += Triangle(sites[id], other, corner);

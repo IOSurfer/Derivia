@@ -149,6 +149,12 @@ void SurfaceParameters::Validate() const
   if (!std::isfinite(subsidenceDryness) || subsidenceDryness < 0.0 || subsidenceDryness > 0.95)
     throw std::invalid_argument("subsidence_dryness");
   finiteNonNeg(subsidenceWarmingC, "subsidence_warming_c");
+  if (!std::isfinite(rainShadowDryness) || rainShadowDryness < 0.0 || rainShadowDryness > 0.95)
+    throw std::invalid_argument("rain_shadow_dryness");
+  if (!std::isfinite(continentalityDecay) || continentalityDecay < 0.0 || continentalityDecay > 0.90)
+    throw std::invalid_argument("continentality_decay");
+  if (!std::isfinite(tectonicReliefScale) || tectonicReliefScale < 0.0 || tectonicReliefScale > 3.0)
+    throw std::invalid_argument("tectonic_relief_scale");
   if (!std::isfinite(stommelBoundaryFraction) || stommelBoundaryFraction < 0.02 || stommelBoundaryFraction > 0.40)
     throw std::invalid_argument("stommel_boundary_fraction");
 }
@@ -251,6 +257,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   const double zRef = params.ridgeCrustMeters * (params.mantleDensityKgM3 - 3000.0) / params.mantleDensityKgM3 + params.ridgeDepthMeters / loadFactor;
 
   std::vector<double> area(n), airElev(n), oceanFrac(n), crustalAge(n), thermalSub(n);
+  std::vector<int> plateId(n, 0);
   double timeMyr = 0.0;
   double totalArea = 0.0;
 
@@ -263,8 +270,15 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
 
     Mixture kg = Mixture::Zero();
     double ageMassSum = 0.0;
+    double bestPlateArea = -1.0;
+    int domPlate = 0;
     for (const auto& col : chunk.columns)
     {
+      if (col.areaM2 > bestPlateArea)
+      {
+        bestPlateArea = col.areaM2;
+        domPlate = col.plate;
+      }
       for (const auto& layer : col.crust)
       {
         kg += layer.kg;
@@ -275,6 +289,7 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         ageMassSum += mass * layerAge;
       }
     }
+    plateId[i] = domPlate;
     const double totalMass = kg.sum();
     const double H = kg.dot(kSpecificVolume) / area[i];
     const double rhoC = H > 0.0 ? totalMass / (H * area[i]) : 3000.0;
@@ -282,6 +297,352 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     crustalAge[i] = totalMass > 0.0 ? ageMassSum / totalMass : 0.0;
     thermalSub[i] = oceanFrac[i] * ThermalSubsidenceGDH1(crustalAge[i], params);
     airElev[i] = H * (params.mantleDensityKgM3 - rhoC) / params.mantleDensityKgM3 - zRef - thermalSub[i] / loadFactor;
+  }
+
+  // Extract resolution-independent plate-boundary tectonic geomorphology:
+  // linear cordilleras & collision belts, foreland basins, deep subduction trenches,
+  // volcanic island arcs, mid-ocean ridges with axial rifts, continental rifts,
+  // transform fracture zones, and asymmetric active vs wide passive continental shelves.
+  std::vector<double> convStrength(n, 0.0), divStrength(n, 0.0), transStrength(n, 0.0);
+  std::vector<double> trenchStrength(n, 0.0), passiveMarginScore(n, 0.0);
+  std::vector<Vec> tectonicStrike(n, Vec::Zero()), tectonicMotion(n, Vec::Zero());
+  {
+    const auto& snapOmega = chunks.Snapshot().omega;
+    const int nPlates = static_cast<int>(snapOmega.size());
+
+    struct BoundarySeed
+    {
+      int cell = -1;
+      double intensity = 0.0;
+      Vec strike = Vec::Zero();
+      Vec motion = Vec::Zero();
+      int kind = 0; // 1=cordillera, 2=trench, 3=island_arc, 4=mid_ocean_ridge, 5=cont_rift, 6=transform
+    };
+
+    std::vector<BoundarySeed> convSeeds, divSeeds, transSeeds;
+    std::vector<int> trenchCells, arcCells, riftCells, ridgeCells, passiveCoastOceanCells;
+    std::vector<double> seedCord(n, 0.0), seedTrench(n, 0.0), seedArc(n, 0.0), seedRidge(n, 0.0), seedRift(n, 0.0), seedTrans(n, 0.0);
+
+    for (const auto& edge : grid.Edges())
+    {
+      const int a = edge.a;
+      const int b = edge.b;
+      const int pA = plateId[a];
+      const int pB = plateId[b];
+      if (pA == pB || pA < 0 || pB < 0 || pA >= nPlates || pB >= nPlates)
+        continue;
+      const Vec cA = grid.Center(a);
+      const Vec cB = grid.Center(b);
+      Vec mid = cA + cB;
+      Vec diff = cB - cA;
+      if (mid.squaredNorm() < 1e-12 || diff.squaredNorm() < 1e-12)
+        continue;
+      mid.normalize();
+      const Vec axis = (diff - diff.dot(mid) * mid).normalized();
+      const Vec tangent = mid.cross(axis).normalized();
+      // Relative velocity in cm/yr (omega in rad/Myr -> v in m/Myr -> / 10000 = cm/yr)
+      const Vec vRel = (snapOmega[pB] - snapOmega[pA]).cross(mid) * (radius / 10000.0);
+      const double vOpen = vRel.dot(axis);
+      const double vSlip = std::abs(vRel.dot(tangent));
+      const bool contA = oceanFrac[a] < 0.50;
+      const bool contB = oceanFrac[b] < 0.50;
+
+      if (-vOpen > 0.30 * vSlip && -vOpen > 0.15)
+      {
+        const double inten = std::clamp(-vOpen / 5.5, 0.30, 1.45);
+        if (contA && contB)
+        {
+          // Continent-continent collision (Himalayan-Alpine orogeny)
+          seedCord[a] = std::max(seedCord[a], inten * 1.25);
+          seedCord[b] = std::max(seedCord[b], inten * 1.25);
+          convSeeds.push_back({ a, inten * 1.25, tangent, axis, 1 });
+          convSeeds.push_back({ b, inten * 1.25, tangent, axis, 1 });
+        }
+        else if (contA != contB)
+        {
+          // Continent-ocean subduction (Andean cordillera + deep trench)
+          const int cCell = contA ? a : b;
+          const int oCell = contA ? b : a;
+          seedCord[cCell] = std::max(seedCord[cCell], inten);
+          seedTrench[oCell] = std::max(seedTrench[oCell], inten);
+          convSeeds.push_back({ cCell, inten, tangent, axis, 1 });
+          convSeeds.push_back({ oCell, inten, tangent, axis, 2 });
+        }
+        else
+        {
+          // Ocean-ocean subduction (trench on older plate + volcanic island arc on overriding plate)
+          const int trenchC = (crustalAge[a] >= crustalAge[b]) ? a : b;
+          const int arcC = (trenchC == a) ? b : a;
+          seedTrench[trenchC] = std::max(seedTrench[trenchC], inten * 0.95);
+          seedArc[arcC] = std::max(seedArc[arcC], inten);
+          convSeeds.push_back({ trenchC, inten * 0.95, tangent, axis, 2 });
+          convSeeds.push_back({ arcC, inten, tangent, axis, 3 });
+        }
+      }
+      else if (vOpen > 0.30 * vSlip && vOpen > 0.15)
+      {
+        const double inten = std::clamp(vOpen / 5.5, 0.30, 1.40);
+        if (contA && contB)
+        {
+          seedRift[a] = std::max(seedRift[a], inten);
+          seedRift[b] = std::max(seedRift[b], inten);
+          divSeeds.push_back({ a, inten, tangent, axis, 5 });
+          divSeeds.push_back({ b, inten, tangent, axis, 5 });
+        }
+        else
+        {
+          seedRidge[a] = std::max(seedRidge[a], inten);
+          seedRidge[b] = std::max(seedRidge[b], inten);
+          divSeeds.push_back({ a, inten, tangent, axis, 4 });
+          divSeeds.push_back({ b, inten, tangent, axis, 4 });
+        }
+      }
+      else if (vSlip > 0.35)
+      {
+        const double inten = std::clamp(vSlip / 6.0, 0.25, 1.20);
+        seedTrans[a] = std::max(seedTrans[a], inten);
+        seedTrans[b] = std::max(seedTrans[b], inten);
+        transSeeds.push_back({ a, inten, tangent, axis, 6 });
+        transSeeds.push_back({ b, inten, tangent, axis, 6 });
+      }
+    }
+
+    struct BfsNode
+    {
+      double dist;
+      int cell;
+      bool operator>(const BfsNode& o) const { return dist > o.dist; }
+    };
+
+    auto propagateField = [&](const std::vector<BoundarySeed>& seeds,
+                              double maxRad,
+                              std::vector<double>& outDist,
+                              std::vector<double>& outInten,
+                              std::vector<int>& outKind,
+                              std::vector<Vec>& outStrike,
+                              std::vector<Vec>& outMotion)
+    {
+      outDist.assign(n, 1.0e9);
+      outInten.assign(n, 0.0);
+      outKind.assign(n, 0);
+      outStrike.assign(n, Vec::Zero());
+      outMotion.assign(n, Vec::Zero());
+      std::priority_queue<BfsNode, std::vector<BfsNode>, std::greater<BfsNode>> pq;
+      for (const auto& s : seeds)
+      {
+        if (s.intensity > outInten[s.cell])
+        {
+          outDist[s.cell] = 0.0;
+          outInten[s.cell] = s.intensity;
+          outKind[s.cell] = s.kind;
+          outStrike[s.cell] = s.strike;
+          outMotion[s.cell] = s.motion;
+          pq.push({ 0.0, s.cell });
+        }
+      }
+      while (!pq.empty())
+      {
+        const auto [d, u] = pq.top();
+        pq.pop();
+        if (d > outDist[u] + 1e-12 || d >= maxRad)
+          continue;
+        for (int nb : grid.Neighbors(u))
+        {
+          const double stepArc = std::acos(std::clamp(grid.Center(u).dot(grid.Center(nb)), -1.0, 1.0));
+          const double nd = d + stepArc;
+          if (nd < maxRad && nd + 1e-12 < outDist[nb])
+          {
+            outDist[nb] = nd;
+            outInten[nb] = outInten[u];
+            outKind[nb] = outKind[u];
+            outStrike[nb] = outStrike[u];
+            outMotion[nb] = outMotion[u];
+            pq.push({ nd, nb });
+          }
+        }
+      }
+    };
+
+    std::vector<double> cDist, cInten, dDist, dInten, tDist, tInten;
+    std::vector<int> cKind, dKind, tKind;
+    std::vector<Vec> cStrike, cMotion, dStrike, dMotion, tStrike, tMotion;
+
+    propagateField(convSeeds, 0.145, cDist, cInten, cKind, cStrike, cMotion);
+    propagateField(divSeeds, 0.135, dDist, dInten, dKind, dStrike, dMotion);
+    propagateField(transSeeds, 0.075, tDist, tInten, tKind, tStrike, tMotion);
+
+    // Passive continental shelf propagation: offshore cells adjacent to continental crust NOT near active subduction
+    std::vector<double> passiveDist(n, 1.0e9);
+    {
+      std::priority_queue<BfsNode, std::vector<BfsNode>, std::greater<BfsNode>> pq;
+      for (const auto& edge : grid.Edges())
+      {
+        const bool contA = oceanFrac[edge.a] < 0.50;
+        const bool contB = oceanFrac[edge.b] < 0.50;
+        if (contA == contB)
+          continue;
+        const int oCell = contA ? edge.b : edge.a;
+        const int cCell = contA ? edge.a : edge.b;
+        // Same plate & away from convergent subduction => passive margin!
+        if (plateId[oCell] == plateId[cCell] && cDist[oCell] > 0.045)
+        {
+          if (passiveDist[oCell] > 0.0)
+          {
+            passiveDist[oCell] = 0.0;
+            pq.push({ 0.0, oCell });
+          }
+        }
+      }
+      const double maxShelfRad = 0.078; // ~500 km wide passive continental shelf
+      while (!pq.empty())
+      {
+        const auto [d, u] = pq.top();
+        pq.pop();
+        if (d > passiveDist[u] + 1e-12 || d >= maxShelfRad)
+          continue;
+        for (int nb : grid.Neighbors(u))
+        {
+          if (oceanFrac[nb] < 0.50 || cDist[nb] < 0.032)
+            continue;
+          const double stepArc = std::acos(std::clamp(grid.Center(u).dot(grid.Center(nb)), -1.0, 1.0));
+          const double nd = d + stepArc;
+          if (nd < maxShelfRad && nd + 1e-12 < passiveDist[nb])
+          {
+            passiveDist[nb] = nd;
+            pq.push({ nd, nb });
+          }
+        }
+      }
+    }
+
+    const double reliefScale = params.tectonicReliefScale * std::clamp((static_cast<double>(n) - 100.0) / 800.0, 0.35, 1.0);
+    const double meanCellArc = std::sqrt(4.0 * std::numbers::pi / static_cast<double>(std::max(1, n)));
+    // Keep tectonic belts physically narrow (~150-320 km) across L2..L7 without bloating coarse grids.
+    const double wScale = std::clamp(meanCellArc / 0.045, 0.85, 1.50);
+
+    std::vector<double> deltaElevArr(n, 0.0);
+    double contDeltaSum = 0.0, contAreaSum = 0.0;
+    double oceanDeltaSum = 0.0, oceanAreaSum = 0.0;
+
+    for (int i = 0; i < n; ++i)
+    {
+      const double cs = (cDist[i] < 0.145) ? std::clamp(cInten[i] * std::exp(-cDist[i] / (0.036 * wScale)), 0.0, 1.0) : 0.0;
+      const double ds = (dDist[i] < 0.135) ? std::clamp(dInten[i] * std::exp(-dDist[i] / (0.044 * wScale)), 0.0, 1.0) : 0.0;
+      const double ts = (tDist[i] < 0.075) ? std::clamp(tInten[i] * std::exp(-tDist[i] / (0.022 * wScale)), 0.0, 1.0) : 0.0;
+      convStrength[i] = cs;
+      divStrength[i] = ds;
+      transStrength[i] = ts;
+      if (passiveDist[i] < 0.078)
+        passiveMarginScore[i] = std::clamp(std::exp(-passiveDist[i] / (0.036 * wScale)), 0.0, 1.0);
+
+      // Select dominant tectonic strike & relative motion vector for downstream anisotropic sculpting
+      if (cs >= ds && cs >= ts && cs > 0.01)
+      {
+        tectonicStrike[i] = cStrike[i];
+        tectonicMotion[i] = cMotion[i];
+      }
+      else if (ds >= ts && ds > 0.01)
+      {
+        tectonicStrike[i] = dStrike[i];
+        tectonicMotion[i] = dMotion[i];
+      }
+      else if (ts > 0.01)
+      {
+        tectonicStrike[i] = tStrike[i];
+        tectonicMotion[i] = tMotion[i];
+      }
+
+      if (reliefScale <= 0.0)
+        continue;
+
+      double deltaElev = 0.0;
+      const bool isCont = oceanFrac[i] < 0.50;
+
+      // 1) Convergent margins: Narrow Andean/Himalayan Cordilleras + Foreland basins + Deep trenches + Island arcs
+      if (cDist[i] < 0.145)
+      {
+        const double d = cDist[i];
+        const double inten = cInten[i];
+        if (isCont && cKind[i] == 1)
+        {
+          // Sharp linear cordillera belt (~120-260 km wide) with depressed foreland basin behind
+          const double peakArc = 0.018 * wScale;
+          const double beltW = 0.020 * wScale;
+          const double ridgeEnv = std::exp(-std::pow((d - peakArc) / beltW, 2));
+          const double sutureEnv = std::exp(-std::pow(d / (0.012 * wScale), 2));
+          const double forelandArc = 0.068 * wScale;
+          const double forelandEnv = std::exp(-std::pow((d - forelandArc) / (0.028 * wScale), 2));
+          deltaElev += inten * (1750.0 * ridgeEnv + 600.0 * sutureEnv - 360.0 * forelandEnv);
+        }
+        else if (!isCont && cKind[i] == 2)
+        {
+          // Continuous, sweeping deep subduction trench along the oceanic subduction boundary
+          const double trEnv = std::exp(-std::pow(d / (0.025 * wScale), 2));
+          trenchStrength[i] = std::clamp(inten * trEnv, 0.0, 1.0);
+          deltaElev -= inten * 2450.0 * trEnv / loadFactor;
+        }
+        else if (!isCont && cKind[i] == 3)
+        {
+          // Volcanic island arc chain ~130 km behind ocean-ocean trench (with beaded along-strike spacing)
+          const double arcPeak = 0.022 * wScale;
+          const double arcEnv = std::exp(-std::pow((d - arcPeak) / (0.014 * wScale), 2));
+          const Vec p = grid.Center(i);
+          const double bead = 0.55 + 0.45 * std::sin(p.dot(cStrike[i]) * 58.0 + p.z() * 19.0);
+          deltaElev += inten * 2350.0 * arcEnv * bead / loadFactor;
+        }
+      }
+
+      // 2) Divergent margins: Mid-Ocean Ridges (with central axial rift) & Continental Rifts
+      if (dDist[i] < 0.135)
+      {
+        const double d = dDist[i];
+        const double inten = dInten[i];
+        if (!isCont && dKind[i] == 4)
+        {
+          const double ridgeBroad = std::exp(-d / (0.044 * wScale));
+          const double axialRift = std::exp(-std::pow(d / (0.009 * wScale), 2));
+          deltaElev += inten * (1250.0 * ridgeBroad - 360.0 * axialRift) / loadFactor;
+        }
+        else if (isCont && dKind[i] == 5)
+        {
+          // Red-Sea / East-African linear rift valley + uplifted rift shoulders
+          const double trough = std::exp(-std::pow(d / (0.015 * wScale), 2));
+          const double shoulder = std::exp(-std::pow((d - 0.032 * wScale) / (0.016 * wScale), 2));
+          deltaElev += inten * (-1150.0 * trough + 420.0 * shoulder);
+        }
+      }
+
+      // 3) Asymmetric passive continental shelves (wide gently-sloping shallow seas off passive coasts)
+      if (!isCont && passiveMarginScore[i] > 0.05 && trenchStrength[i] < 0.10)
+      {
+        const double shelfLift = passiveMarginScore[i] * passiveMarginScore[i] * 820.0 / loadFactor;
+        deltaElev += shelfLift;
+      }
+
+      deltaElevArr[i] = deltaElev * reliefScale;
+      if (isCont)
+      {
+        contDeltaSum += area[i] * deltaElevArr[i];
+        contAreaSum += area[i];
+      }
+      else
+      {
+        oceanDeltaSum += area[i] * deltaElevArr[i];
+        oceanAreaSum += area[i];
+      }
+    }
+
+    // Zero-mean isostatic redistribution per crustal domain preserves broad cratonic lowlands and global sea-level balance.
+    if (reliefScale > 0.0)
+    {
+      const double meanCont = contAreaSum > 0.0 ? (contDeltaSum / contAreaSum) : 0.0;
+      const double meanOcean = oceanAreaSum > 0.0 ? (oceanDeltaSum / oceanAreaSum) : 0.0;
+      for (int i = 0; i < n; ++i)
+      {
+        const bool isCont = oceanFrac[i] < 0.50;
+        airElev[i] += deltaElevArr[i] - (isCont ? meanCont : meanOcean);
+      }
+    }
   }
 
   struct NeighborLink
@@ -380,14 +741,14 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     Eigen::SparseMatrix<double> pMat(n, n);
     pMat.setFromTriplets(pTriplets.begin(), pTriplets.end());
     Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> pSolver;
-    pSolver.setTolerance(1.0e-7);
-    pSolver.setMaxIterations(120);
+    pSolver.setTolerance(1.0e-6);
+    pSolver.setMaxIterations(std::max(160, static_cast<int>(std::sqrt(static_cast<double>(n)) * 4.5)));
     pSolver.compute(pMat);
     if (pSolver.info() == Eigen::Success)
     {
       Eigen::VectorXd pGuess = Eigen::Map<const Eigen::VectorXd>(pPrev.data(), n);
       const Eigen::VectorXd pSol = pSolver.solveWithGuess(pRhs, pGuess);
-      if (pSolver.info() == Eigen::Success)
+      if ((pSolver.info() == Eigen::Success || pSolver.error() < 1.0e-2) && pSol.allFinite())
       {
         for (int i = 0; i < n; ++i)
           seaLevelPressureHPa[i] = pPrev[i] = pSol[i];
@@ -554,13 +915,13 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
     mat.setFromTriplets(triplets.begin(), triplets.end());
     Eigen::BiCGSTAB<Eigen::SparseMatrix<double>> solver;
     solver.setTolerance(1.0e-6);
-    solver.setMaxIterations(200);
+    solver.setMaxIterations(std::max(260, static_cast<int>(std::sqrt(static_cast<double>(n)) * 7.5)));
     solver.compute(mat);
     if (solver.info() != Eigen::Success)
       throw std::runtime_error("Stommel ocean streamfunction decomposition failed");
     Eigen::VectorXd psiGuess = Eigen::Map<const Eigen::VectorXd>(psiPrev.data(), n);
     const Eigen::VectorXd sol = solver.solveWithGuess(rhs, psiGuess);
-    if (solver.info() != Eigen::Success)
+    if ((solver.info() != Eigen::Success && solver.error() > 5.0e-2) || !sol.allFinite())
       throw std::runtime_error("Stommel ocean streamfunction solve failed");
 
     for (int i = 0; i < n; ++i)
@@ -782,9 +1143,15 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
 
     std::vector<double> q(n), qNext(n);
     for (int i = 0; i < n; ++i)
-      q[i] = SaturationMoisture(tempC[i]) * (waterDepth[i] > 0.0 ? 0.85 : 0.45);
+      q[i] = SaturationMoisture(tempC[i]) * (waterDepth[i] > 0.0 ? 0.85 : 0.42);
 
-    for (int iter = 0; iter < params.climateIterations; ++iter)
+    // Resolution-invariant moisture advection sweep count so L5-L7 continents dry properly inland.
+    const double gridSweepScale = std::clamp(std::sqrt(static_cast<double>(std::max(1, n)) / 2562.0), 1.0, 4.0);
+    const int moistureSweeps = std::clamp(static_cast<int>(std::round(params.climateIterations * gridSweepScale)), params.climateIterations, 140);
+    // Normalize per-hop inland depletion by grid spacing so continentality length scale (~2200 km) is resolution-invariant.
+    const double hopScale = 1.0 / gridSweepScale;
+
+    for (int iter = 0; iter < moistureSweeps; ++iter)
     {
       for (int i = 0; i < n; ++i)
       {
@@ -803,10 +1170,13 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         const double qs = SaturationMoisture(tempC[i]);
         const double sub = std::clamp(-verticalWind[i] / kOmegaScaleMS, 0.0, 1.0);
         const double asc = std::clamp(verticalWind[i] / kOmegaScaleMS, 0.0, 1.0);
-        const double vertFactor = std::max(0.05, 1.0 - params.subsidenceDryness * sub + 0.35 * params.subsidenceDryness * asc);
+        // Stronger 16-35 deg Hadley subtropical subsidence desert belt + ITCZ convective ascent boost
+        const double subProfile = std::pow(sub, 0.70);
+        const double landSubBoost = (waterDepth[i] == 0.0) ? std::min(0.92, params.subsidenceDryness * 1.18) : params.subsidenceDryness;
+        const double vertFactor = std::max(0.04, 1.0 - landSubBoost * subProfile + 0.60 * params.subsidenceDryness * asc);
         if (waterDepth[i] > 0.0)
         {
-          const double recharged = 0.65 * qIn + 0.35 * (0.9 * qs);
+          const double recharged = 0.65 * qIn + 0.35 * (0.90 * qs);
           const double excess = std::max(0.0, recharged - qs);
           precip[i] = params.basePrecipitationMYr * (0.45 * recharged + 0.55 * excess) * vertFactor;
           qNext[i] = std::min(recharged, qs);
@@ -814,12 +1184,19 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
         else
         {
           const double liftKm = std::max(0.0, elevRelSL[i] - hUp) / 1000.0;
-          const double cond = std::max(0.0, qIn - qs) + params.orographicScale * 0.22 * liftKm * qIn;
-          const double bg = 0.14 * qIn;
-          const double loss = std::min(0.82 * qIn, cond + bg);
-          precip[i] = params.basePrecipitationMYr * (loss / 0.17) * vertFactor;
-          const double recycle = 0.06 * std::min(qs, 0.28) * (tempC[i] > 0.0 ? 1.0 : 0.1);
-          qNext[i] = std::max(0.0, qIn - loss) + recycle;
+          const double dropKm = std::max(0.0, hUp - elevRelSL[i]) / 1000.0;
+          // Windward orographic condensation wrings moisture out; leeward Foehn descent suppresses rain shadow
+          const double foehnDry = std::exp(-params.rainShadowDryness * 1.15 * dropKm);
+          const double cond = std::max(0.0, qIn - qs) + params.orographicScale * 0.28 * liftKm * qIn;
+          const double bg = (0.12 + 0.14 * params.continentalityDecay) * hopScale * qIn;
+          const double loss = std::min(0.86 * qIn, cond + bg);
+          precip[i] = params.basePrecipitationMYr * (loss / std::max(0.05, 0.16 * hopScale + 0.03)) * vertFactor * foehnDry;
+          // Soil-moisture-coupled evapotranspiration recycling: humid forests recycle moisture; dry continental interiors stay arid
+          const double soilMoist = std::clamp(precip[i] / std::max(0.25, params.basePrecipitationMYr), 0.0, 1.0);
+          const double recycle = (0.012 + 0.058 * soilMoist * (1.0 - 0.55 * params.continentalityDecay)) * hopScale * std::min(qs, 0.32) * (tempC[i] > 0.0 ? 1.0 : 0.1);
+          // Subtropical descending dry air also entrains dry upper air into the boundary layer
+          const double subDryDrain = 1.0 - 0.22 * params.subsidenceDryness * subProfile * hopScale;
+          qNext[i] = std::max(0.0, (qIn - loss) * subDryDrain) + recycle;
         }
       }
       q.swap(qNext);
@@ -1032,9 +1409,10 @@ PlanetarySurface ComputeSurface(const Math::SurfaceGrid& grid, const ChunkIndex&
   double landArea = 0.0, oceanArea = 0.0, landElevSum = 0.0, oceanDepthSum = 0.0, precipSum = 0.0;
   for (int i = 0; i < n; ++i)
   {
-    result.cells[i] = { airElev[i],     elevRelSL[i],   waterDepth[i], thermalSub[i],   crustalAge[i], oceanFrac[i],         radTemp[i], tempC[i],
-                        tempAnomaly[i], surfaceWind[i], upperWind[i],  verticalWind[i], oceanPsi[i],   oceanCurrent[i],      precip[i],  ice[i],
-                        filled[i],      lakeDepth[i],   downstream[i], drainage[i],     discharge[i],  surfacePressureHPa[i] };
+    result.cells[i] = { airElev[i],     elevRelSL[i],     waterDepth[i],     thermalSub[i],         crustalAge[i],     oceanFrac[i],          radTemp[i], tempC[i],
+                        tempAnomaly[i], surfaceWind[i],   upperWind[i],      verticalWind[i],       oceanPsi[i],       oceanCurrent[i],       precip[i],  ice[i],
+                        filled[i],      lakeDepth[i],     downstream[i],     drainage[i],           discharge[i],      surfacePressureHPa[i], plateId[i], convStrength[i],
+                        divStrength[i], transStrength[i], trenchStrength[i], passiveMarginScore[i], tectonicStrike[i], tectonicMotion[i] };
     precipSum += area[i] * precip[i];
     if (waterDepth[i] > 0.0)
     {

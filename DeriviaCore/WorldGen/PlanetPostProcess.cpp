@@ -153,8 +153,9 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
     rl.nextCell = (!toOcean) ? flowDown[to] : -1;
     rl.isDeltaMouth = isDelta;
     rl.isHeadwater = (dominantPrev[i] < 0);
-    rl.elevFromM = c.elevationMeters;
-    rl.elevToM = sc[to].elevationMeters;
+    // Strictly monotonic Priority-Flood hydraulic elevation profile from headwater to ocean
+    rl.elevFromM = std::max(0.0, filledElev[i]);
+    rl.elevToM = toOcean ? 0.0 : std::min(rl.elevFromM, std::max(0.0, filledElev[to]));
     rawRivers.push_back(rl);
 
     hydro.orderCounts[ord] += 1;
@@ -195,15 +196,79 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
                 return a.strahlerOrder > b.strahlerOrder;
               return a.discharge > b.discharge;
             });
-  if (static_cast<int>(rawRivers.size()) > ht.maxTerrainRivers)
-    rawRivers.resize(static_cast<size_t>(ht.maxTerrainRivers));
+  // Scale river capacity cleanly with grid resolution (L4 keeps tuning defaults; L5-L7 preserve continental detail).
+  const int effMaxTerrain = std::max(ht.maxTerrainRivers, std::min(24000, nCells / 2));
+  const int effMaxDisplay = std::max(ht.maxDisplayRivers, std::min(5500, nCells / 4));
+  if (static_cast<int>(rawRivers.size()) > effMaxTerrain)
+    rawRivers.resize(static_cast<size_t>(effMaxTerrain));
   hydro.terrainRivers = rawRivers;
 
-  hydro.rivers.reserve(std::min<size_t>(static_cast<size_t>(ht.maxDisplayRivers), rawRivers.size()));
+  hydro.rivers.reserve(std::min<size_t>(static_cast<size_t>(effMaxDisplay), rawRivers.size()));
   for (const auto& rv : rawRivers)
   {
-    if ((rv.strahlerOrder >= 2 || rv.discharge >= ht.displayMinDischargeM3S) && static_cast<int>(hydro.rivers.size()) < ht.maxDisplayRivers)
+    if ((rv.strahlerOrder >= 2 || rv.discharge >= ht.displayMinDischargeM3S) && static_cast<int>(hydro.rivers.size()) < effMaxDisplay)
       hydro.rivers.push_back(rv);
+  }
+
+  // Extract persistent Great Lakes & endorheic basins from Priority-Flood depression fill depth.
+  hydro.cellLakeSurfaceM.assign(nCells, -1.0e9);
+  {
+    std::vector<uint8_t> lakeSeen(nCells, 0);
+    int nextLakeId = 1;
+    const double cellAreaApproxKm2 = (4.0 * std::numbers::pi * 6371.0 * 6371.0) / static_cast<double>(std::max(1, nCells));
+    for (int i = 0; i < nCells; ++i)
+    {
+      if (lakeSeen[i] || sc[i].waterDepthMeters > 0.0 || sc[i].elevationMeters <= 0.0)
+        continue;
+      if (sc[i].lakeDepthMeters < 22.0)
+        continue;
+      std::vector<int> cluster;
+      std::queue<int> q;
+      q.push(i);
+      lakeSeen[i] = 1;
+      double maxDepth = 0.0;
+      double maxQ = 0.0;
+      double sumSurf = 0.0;
+      int bestAnchor = i;
+      while (!q.empty())
+      {
+        const int u = q.front();
+        q.pop();
+        cluster.push_back(u);
+        if (sc[u].lakeDepthMeters > maxDepth)
+        {
+          maxDepth = sc[u].lakeDepthMeters;
+          bestAnchor = u;
+        }
+        maxQ = std::max(maxQ, accumQ[u]);
+        sumSurf += sc[u].filledElevationMeters;
+        for (int nb : grid.Neighbors(u))
+        {
+          if (nb < 0 || nb >= nCells || lakeSeen[nb])
+            continue;
+          if (sc[nb].waterDepthMeters <= 0.0 && sc[nb].elevationMeters > 0.0 && sc[nb].lakeDepthMeters >= 14.0)
+          {
+            lakeSeen[nb] = 1;
+            q.push(nb);
+          }
+        }
+      }
+      // Keep lakes with genuine hydrological supply or deep tectonic/glacial basins
+      if (maxDepth >= 40.0 || (maxDepth >= 22.0 && maxQ >= 25.0))
+      {
+        PlanetaryLake lk{};
+        lk.id = nextLakeId++;
+        lk.anchorCell = bestAnchor;
+        lk.waterElevM = sumSurf / static_cast<double>(cluster.size());
+        lk.maxDepthM = maxDepth;
+        lk.areaKm2 = static_cast<double>(cluster.size()) * cellAreaApproxKm2;
+        lk.isEndorheic = (sc[bestAnchor].precipitationMetersYr < 0.55 || maxDepth >= 120.0);
+        lk.cells = std::move(cluster);
+        for (int c : lk.cells)
+          hydro.cellLakeSurfaceM[c] = lk.waterElevM;
+        hydro.lakes.push_back(std::move(lk));
+      }
+    }
   }
 
   // Deduplicated 2-ring incident river index for O(1) chunk lookup without edge clipping.

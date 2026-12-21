@@ -27,8 +27,11 @@ struct SurfaceParameters
   int climateIterations = 28;                 ///< Upwind moisture and thermal advection relaxation sweeps.
   double oceanHeatTransport = 0.55;           ///< Oceanic thermal advection-diffusion strength (0 disables ocean heat transport).
   double atmosphereHeatTransport = 0.45;      ///< Atmospheric wind thermal advection-diffusion strength (0 disables).
-  double subsidenceDryness = 0.45;            ///< Fractional precipitation suppression under subtropical subsidence.
-  double subsidenceWarmingC = 4.0;            ///< Adiabatic warming amplitude in descending branches (deg C).
+  double subsidenceDryness = 0.72;            ///< Fractional precipitation suppression under subtropical subsidence.
+  double subsidenceWarmingC = 4.5;            ///< Adiabatic warming amplitude in descending branches (deg C).
+  double rainShadowDryness = 0.65;            ///< Leeward Foehn precipitation suppression strength in [0, 0.95].
+  double continentalityDecay = 0.22;          ///< Inland moisture depletion & soil-coupled recycling control in [0, 0.90].
+  double tectonicReliefScale = 1.0;           ///< Plate-boundary orogeny, trench, ridge and passive-shelf relief scale in [0, 3.0].
   double stommelBoundaryFraction = 0.08;      ///< Stommel western boundary width fraction delta_S / R in [0.02, 0.40].
   void Validate() const;
 
@@ -40,28 +43,36 @@ struct SurfaceParameters
 
 struct CellSurface
 {
-  double airLoadedElevationMeters;     ///< Unloaded Airy + thermal elevation relative to reference datum (m).
-  double elevationMeters;              ///< Water-loaded bedrock elevation relative to solved sea level (m; < 0 is ocean).
-  double waterDepthMeters;             ///< Ocean water column depth (m; 0 on land).
-  double thermalSubsidenceMeters;      ///< Water-loaded GDH1 oceanic thermal subsidence contribution (m).
-  double crustalAgeMyr;                ///< Mass-weighted crustal age (Myr).
-  double oceanFraction;                ///< NMORB mass fraction in [0, 1].
-  double radiativeTempC;               ///< Uncoupled radiative equilibrium surface temperature (deg C).
-  double temperatureC;                 ///< Coupled surface air temperature (deg C).
-  double temperatureAnomalyC;          ///< Coupled thermal anomaly relative to radiative equilibrium (deg C).
-  Math::Vec surfaceWindMS;             ///< Horizontal surface wind velocity in 3D Cartesian coordinates (m / s).
-  Math::Vec upperWindMS;               ///< Horizontal upper-tropospheric wind velocity with jets in 3D Cartesian coordinates (m / s).
-  double verticalWindMS;               ///< 3-cell overturning vertical motion (> 0 ascent, < 0 subsidence, m / s).
-  double oceanStreamfunction;          ///< Stommel barotropic ocean transport streamfunction Psi (0 on land, Sv).
-  Math::Vec oceanCurrentMS;            ///< Near-surface ocean current velocity in 3D Cartesian coordinates (0 on land, m / s).
-  double precipitationMetersYr;        ///< Mean annual precipitation (m / yr).
-  double iceThicknessMeters;           ///< Equilibrium continental glacier thickness (m).
-  double filledElevationMeters;        ///< Priority-Flood hydrologically conditioned surface relative to sea level (m).
-  double lakeDepthMeters;              ///< Endorheic depression fill depth (m; >= 0).
-  int downstreamCell;                  ///< Downstream neighbor cell index on SurfaceGrid, or -1 at ocean/global sink.
-  double drainageAreaM2;               ///< Upstream contributing land area routed through this cell (m^2).
-  double dischargeM3S;                 ///< Mean river discharge routed through this cell (m^3 / s).
-  double surfacePressureHPa = 1013.25; ///< Barometric surface air pressure (hPa).
+  double airLoadedElevationMeters;                 ///< Unloaded Airy + thermal elevation relative to reference datum (m).
+  double elevationMeters;                          ///< Water-loaded bedrock elevation relative to solved sea level (m; < 0 is ocean).
+  double waterDepthMeters;                         ///< Ocean water column depth (m; 0 on land).
+  double thermalSubsidenceMeters;                  ///< Water-loaded GDH1 oceanic thermal subsidence contribution (m).
+  double crustalAgeMyr;                            ///< Mass-weighted crustal age (Myr).
+  double oceanFraction;                            ///< NMORB mass fraction in [0, 1].
+  double radiativeTempC;                           ///< Uncoupled radiative equilibrium surface temperature (deg C).
+  double temperatureC;                             ///< Coupled surface air temperature (deg C).
+  double temperatureAnomalyC;                      ///< Coupled thermal anomaly relative to radiative equilibrium (deg C).
+  Math::Vec surfaceWindMS;                         ///< Horizontal surface wind velocity in 3D Cartesian coordinates (m / s).
+  Math::Vec upperWindMS;                           ///< Horizontal upper-tropospheric wind velocity with jets in 3D Cartesian coordinates (m / s).
+  double verticalWindMS;                           ///< 3-cell overturning vertical motion (> 0 ascent, < 0 subsidence, m / s).
+  double oceanStreamfunction;                      ///< Stommel barotropic ocean transport streamfunction Psi (0 on land, Sv).
+  Math::Vec oceanCurrentMS;                        ///< Near-surface ocean current velocity in 3D Cartesian coordinates (0 on land, m / s).
+  double precipitationMetersYr;                    ///< Mean annual precipitation (m / yr).
+  double iceThicknessMeters;                       ///< Equilibrium continental glacier thickness (m).
+  double filledElevationMeters;                    ///< Priority-Flood hydrologically conditioned surface relative to sea level (m).
+  double lakeDepthMeters;                          ///< Endorheic depression fill depth (m; >= 0).
+  int downstreamCell;                              ///< Downstream neighbor cell index on SurfaceGrid, or -1 at ocean/global sink.
+  double drainageAreaM2;                           ///< Upstream contributing land area routed through this cell (m^2).
+  double dischargeM3S;                             ///< Mean river discharge routed through this cell (m^3 / s).
+  double surfacePressureHPa = 1013.25;             ///< Barometric surface air pressure (hPa).
+  int plateId = 0;                                 ///< Dominant tectonic plate index at this cell.
+  double convergentStrength = 0.0;                 ///< Geodesic proximity & intensity of subduction/collision belt in [0, 1].
+  double divergentStrength = 0.0;                  ///< Geodesic proximity & intensity of mid-ocean ridge or continental rift in [0, 1].
+  double transformStrength = 0.0;                  ///< Geodesic proximity & intensity of transform fracture zone in [0, 1].
+  double trenchStrength = 0.0;                     ///< Subduction trench intensity on oceanic side in [0, 1].
+  double passiveMarginScore = 0.0;                 ///< Passive continental shelf proximity score in [0, 1].
+  Math::Vec tectonicStrikeDir = Math::Vec::Zero(); ///< Unit tangent direction along nearest plate boundary (3D unit sphere).
+  Math::Vec tectonicMotionDir = Math::Vec::Zero(); ///< Unit relative plate motion / spreading direction (3D unit sphere).
 };
 
 /// Earth-benchmark hypsometric summary computed in 500 m elevation bins.

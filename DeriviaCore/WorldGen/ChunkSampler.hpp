@@ -53,10 +53,13 @@ struct SampleDetail
 {
   double height = 0.0;              ///< Playable surface elevation (m).
   double macroElevM = 0.0;          ///< Unscaled planetary elevation (m).
-  double riverWaterY = 0.0;         ///< Playable river water surface elevation (m).
+  double riverWaterY = 0.0;         ///< Playable monotonic river water surface elevation (m).
+  double lakeWaterY = -1.0e6;       ///< Playable Great Lake water surface elevation (m), or < -1e5 when absent.
   double snowlineSimM = 3200.0;     ///< Unscaled local equilibrium snowline (m).
   double snowlinePlayableY = 640.0; ///< Scaled playable snowline height (m).
   float riverMask = 0.0f;
+  float valleyMask = 0.0f; ///< Smooth fluvial valley corridor mask for post-rule-graph river optimization.
+  int riverOrder = 1;      ///< Dominant Strahler order of the active river corridor.
   float roadMask = 0.0f;
   bool isOcean = false;
   int cell = 0;

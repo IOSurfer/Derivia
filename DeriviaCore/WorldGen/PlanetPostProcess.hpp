@@ -29,12 +29,26 @@ struct RiverLink
   double elevToM = 0.0;   ///< Downstream cell elevation (m).
 };
 
-/// Planetary river network and 2-ring incident cell index derived from Priority-Flood drainage.
+/// Persistent continental Great Lake or endorheic sea derived from Priority-Flood depressions.
+struct PlanetaryLake
+{
+  int id = 0;
+  int anchorCell = 0;
+  double waterElevM = 0.0; ///< Flat lake surface elevation relative to sea level (m).
+  double maxDepthM = 0.0;  ///< Maximum bathymetric depression depth (m).
+  double areaKm2 = 0.0;    ///< Total lake surface area (km^2).
+  bool isEndorheic = false;
+  std::vector<int> cells;
+};
+
+/// Planetary river network, Great Lakes, and 2-ring incident cell index derived from Priority-Flood drainage.
 struct HydrologyNetwork
 {
-  std::vector<RiverLink> rivers;        ///< Display subset (at most 550 major segments).
-  std::vector<RiverLink> terrainRivers; ///< Terrain carving subset (at most 2400 sorted segments).
+  std::vector<RiverLink> rivers;        ///< Display subset (scales with grid level).
+  std::vector<RiverLink> terrainRivers; ///< Terrain carving subset (scales with grid level).
   std::vector<std::vector<int>> cellRivers;
+  std::vector<PlanetaryLake> lakes;     ///< Persistent Great Lakes and endorheic seas.
+  std::vector<double> cellLakeSurfaceM; ///< Per-cell lake surface elevation (m), or -1e9 when dry.
   int maxStrahler = 1;
   int continentalTrunks = 0;
   int maxChainCells = 0;

@@ -11,7 +11,7 @@ namespace Derivia::WorldGen
 namespace
 {
 constexpr char kPlanetMagic[8] = { 'D', 'R', 'V', 'P', 'L', 'N', 'T', '1' };
-constexpr std::uint32_t kPlanetSchemaVersion = 1;
+constexpr std::uint32_t kPlanetSchemaVersion = 2;
 constexpr std::uint32_t kMaxVecLen = 16u * 1024u * 1024u;
 constexpr std::uint32_t kMaxStrLen = 8u * 1024u * 1024u;
 
@@ -421,6 +421,14 @@ bool SavePlanetSnapshotFile(const std::filesystem::path& path, const PlanetSnaps
       w.F64(c.drainageAreaM2);
       w.F64(c.dischargeM3S);
       w.F64(c.surfacePressureHPa);
+      w.I32(c.plateId);
+      w.F64(c.convergentStrength);
+      w.F64(c.divergentStrength);
+      w.F64(c.transformStrength);
+      w.F64(c.trenchStrength);
+      w.F64(c.passiveMarginScore);
+      w.Vec3(c.tectonicStrikeDir);
+      w.Vec3(c.tectonicMotionDir);
     }
 
     // Biosphere + Civilization when hasEras
@@ -563,6 +571,18 @@ bool SavePlanetSnapshotFile(const std::filesystem::path& path, const PlanetSnaps
       w.I32(k);
       w.I32(v);
     }
+    w.U32(static_cast<std::uint32_t>(d.hydro.lakes.size()));
+    for (const auto& lk : d.hydro.lakes)
+    {
+      w.I32(lk.id);
+      w.I32(lk.anchorCell);
+      w.F64(lk.waterElevM);
+      w.F64(lk.maxDepthM);
+      w.F64(lk.areaKm2);
+      w.Bool(lk.isEndorheic);
+      w.I32Vec(lk.cells);
+    }
+    w.F64Vec(d.hydro.cellLakeSurfaceM);
     WriteIndexVec(w, d.cellRoads);
 
     w.F64Vec(d.topology.coastalDistNorm);
@@ -715,7 +735,7 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
     if (std::memcmp(magic, kPlanetMagic, sizeof(kPlanetMagic)) != 0)
       throw std::runtime_error("Invalid planet snapshot magic header");
     const std::uint32_t ver = r.U32();
-    if (ver != kPlanetSchemaVersion)
+    if (ver != 1u && ver != kPlanetSchemaVersion)
       throw std::runtime_error("Unsupported planet snapshot schema version");
 
     a = PlanetSnapshotArchive{};
@@ -804,6 +824,17 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
       c.drainageAreaM2 = r.F64();
       c.dischargeM3S = r.F64();
       c.surfacePressureHPa = r.F64();
+      if (ver >= 2u)
+      {
+        c.plateId = r.I32();
+        c.convergentStrength = r.F64();
+        c.divergentStrength = r.F64();
+        c.transformStrength = r.F64();
+        c.trenchStrength = r.F64();
+        c.passiveMarginScore = r.F64();
+        c.tectonicStrikeDir = r.Vec3();
+        c.tectonicMotionDir = r.Vec3();
+      }
     }
 
     if (a.hasEras)
@@ -980,6 +1011,25 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
       const int k = r.I32();
       const int v = r.I32();
       d.hydro.orderCounts[k] = v;
+    }
+    if (ver >= 2u)
+    {
+      const std::uint32_t lkN = r.U32();
+      if (lkN > kMaxVecLen)
+        throw std::runtime_error("Invalid lake count");
+      d.hydro.lakes.resize(lkN);
+      for (std::uint32_t i = 0; i < lkN; ++i)
+      {
+        auto& lk = d.hydro.lakes[i];
+        lk.id = r.I32();
+        lk.anchorCell = r.I32();
+        lk.waterElevM = r.F64();
+        lk.maxDepthM = r.F64();
+        lk.areaKm2 = r.F64();
+        lk.isEndorheic = r.Bool();
+        lk.cells = r.I32Vec();
+      }
+      d.hydro.cellLakeSurfaceM = r.F64Vec();
     }
     ReadIndexVec(r, d.cellRoads);
 
