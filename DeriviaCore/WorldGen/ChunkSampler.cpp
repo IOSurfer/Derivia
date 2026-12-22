@@ -2832,8 +2832,23 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
     standParams.lacunarity = 2.0;
     standParams.gain = 0.5;
 
-    // 1. Ecological 6-mode flora scattering engine.
+    // 1. Ecological 6-mode flora scattering engine (coupled to post-terrain surface cover: soil depth, wetness & rock exposure).
     const double soilBase = midBiome ? midBiome->soilDepthM : 0.8;
+    const auto sampleLocalField = [&](const std::vector<float>& gridVals, double lx, double lz, double fallback) -> double
+    {
+      if (static_cast<int>(gridVals.size()) != stride * stride)
+        return fallback;
+      const double fx = std::clamp(lx / step, 0.0, static_cast<double>(res));
+      const double fz = std::clamp(lz / step, 0.0, static_cast<double>(res));
+      const int gx = std::min(res - 1, static_cast<int>(std::floor(fx)));
+      const int gz = std::min(res - 1, static_cast<int>(std::floor(fz)));
+      const double tx = fx - gx;
+      const double tz = fz - gz;
+      const int i00 = gz * stride + gx;
+      const double v0 = gridVals[i00] * (1.0 - tx) + gridVals[i00 + 1] * tx;
+      const double v1 = gridVals[i00 + stride] * (1.0 - tx) + gridVals[i00 + stride + 1] * tx;
+      return v0 * (1.0 - tz) + v1 * tz;
+    };
     int totalFloraInChunk = 0;
     const int maxFloraPerChunk = spT.maxFloraPerChunk;
 
@@ -2937,6 +2952,14 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         if (slopeDeg > rule.pred.maxSlopeDeg)
           continue;
 
+        const double localSoilM = sampleLocalField(cd.soilDepthsM, lx, lz, soilBase);
+        const double localWet = sampleLocalField(cd.groundWetnesses, lx, lz, 0.25);
+        const double localRockExp = sampleLocalField(cd.rockExposureBiases, lx, lz, 0.0);
+        if (!isUnder && !isSparse && !isRiparian && (localSoilM < 0.14 || localRockExp > 0.42))
+          continue;
+        if (rule.pred.minSoilM > 0.01 && localSoilM < rule.pred.minSoilM)
+          continue;
+
         if (activeWonder)
         {
           const double wrn = std::hypot(wx - activeWonderWx, wz - activeWonderWz) / std::max(1.0, activeWonder->radiusM);
@@ -2958,7 +2981,7 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * patchFreq + ruleHashOff, wz * patchFreq - ruleHashOff, regionSeed ^ kSaltStandNoise, standParams);
         if (isRiparian)
         {
-          const bool nearWater = (rivM > 0.04f || py < kGlobalWaterY + 16.0);
+          const bool nearWater = (rivM > 0.04f || localWet > 0.48 || py < kGlobalWaterY + 16.0);
           if (!nearWater && standN < spT.floraStandNoiseRiparian)
             continue;
         }
@@ -3005,7 +3028,7 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         const double skewedMat = std::pow(uMat, 1.35);
         double maturity = pick->minMaturity + skewedMat * (pick->maxMaturity - pick->minMaturity);
         const double treelinePenalty = std::clamp((snowY - py) / 48.0, 0.55, 1.0);
-        const double soilVigor = std::clamp(0.75 + soilBase * 0.25, 0.70, 1.18);
+        const double soilVigor = std::clamp(0.72 + localSoilM * 0.26 + localWet * 0.08, 0.68, 1.20);
         maturity = std::clamp(maturity * treelinePenalty * soilVigor, 0.35, 1.68);
         if (mults.count(pick->id))
           maturity *= std::clamp(0.85 + mults[pick->id] * 0.12, 0.80, 1.30);

@@ -4,6 +4,7 @@
 #include "DeriviaCore/Geoscience/Surface.hpp"
 #include "DeriviaCore/Math/Sphere/Grid.hpp"
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
+#include "DeriviaCore/WorldGen/WorldCatalog.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -105,7 +106,9 @@ std::shared_ptr<SphericalSplineGrid> BuildSphericalSplineGrid(const Math::Surfac
                                                               const std::vector<Geo::BiosphereCellState>* bioCells,
                                                               bool hasEras,
                                                               const Geo::BiomeCatalog& bioCat,
-                                                              std::uint64_t planetKey);
+                                                              std::uint64_t planetKey,
+                                                              const PlanetDerivedData* derived = nullptr,
+                                                              const WorldGenCatalogs* wg = nullptr);
 
 /// Evaluate the periodic uniform cubic B-spline macro fields at (lon, lat) in radians.
 MacroSplineSample SampleMacroCubicBSpline(const SphericalSplineGrid& sg, double lon, double lat) noexcept;

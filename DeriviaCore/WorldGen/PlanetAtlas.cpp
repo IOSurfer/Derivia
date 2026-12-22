@@ -195,7 +195,9 @@ std::shared_ptr<SphericalSplineGrid> BuildSphericalSplineGrid(const Math::Surfac
                                                               const std::vector<Geo::BiosphereCellState>* bioCells,
                                                               bool hasEras,
                                                               const Geo::BiomeCatalog& bioCat,
-                                                              std::uint64_t planetKey)
+                                                              std::uint64_t planetKey,
+                                                              const PlanetDerivedData* derived,
+                                                              const WorldGenCatalogs* wg)
 {
   auto sg = std::make_shared<SphericalSplineGrid>();
   sg->planetKey = planetKey;
@@ -225,19 +227,36 @@ std::shared_ptr<SphericalSplineGrid> BuildSphericalSplineGrid(const Math::Surfac
   const auto& cells = surface.cells;
   const int nCells = grid.Size();
   std::vector<float> cellBioR(nCells), cellBioG(nCells), cellBioB(nCells), cellMin(nCells);
+  const bool hasSolvedBiomes = (derived && wg && static_cast<int>(derived->cellBiomePrimary.size()) == nCells && !wg->biomes.empty());
   for (int c = 0; c < nCells; ++c)
   {
     const auto& cs = cells[c];
-    Geo::BiomeClass bc = Geo::BiomeClass::TemperateForest;
-    if (hasEras && bioCells && c < static_cast<int>(bioCells->size()))
+    bool setFromWg = false;
+    if (hasSolvedBiomes)
     {
-      if (const auto* br = bioCat.Find((*bioCells)[c].biomeId))
-        bc = br->legacyClass;
+      const int bIdx = derived->cellBiomePrimary[c];
+      if (bIdx >= 0 && bIdx < static_cast<int>(wg->biomes.size()))
+      {
+        const auto& bdef = wg->biomes[bIdx];
+        cellBioR[c] = bdef.surfaceR;
+        cellBioG[c] = bdef.surfaceG;
+        cellBioB[c] = bdef.surfaceB;
+        setFromWg = true;
+      }
     }
-    const RgbFloat bcol = BiomeAtlasColor(bc, false, std::max(0.0, cs.elevationMeters));
-    cellBioR[c] = bcol.r;
-    cellBioG[c] = bcol.g;
-    cellBioB[c] = bcol.b;
+    if (!setFromWg)
+    {
+      Geo::BiomeClass bc = Geo::BiomeClass::TemperateForest;
+      if (hasEras && bioCells && c < static_cast<int>(bioCells->size()))
+      {
+        if (const auto* br = bioCat.Find((*bioCells)[c].biomeId))
+          bc = br->legacyClass;
+      }
+      const RgbFloat bcol = BiomeAtlasColor(bc, cs.waterDepthMeters > 0.0, cs.elevationMeters);
+      cellBioR[c] = bcol.r;
+      cellBioG[c] = bcol.g;
+      cellBioB[c] = bcol.b;
+    }
     cellMin[c] = static_cast<float>(std::clamp((cs.elevationMeters / 4500.0) * 0.65 + (cs.oceanFraction < 0.25 ? 0.35 : 0.10), 0.0, 1.0));
   }
 
@@ -598,6 +617,11 @@ RgbFloat EvaluateGlobeAlbedo(const GlobePointSample& gp, const std::string& mode
     const float trenchDark = static_cast<float>(std::clamp(gp.trenchStr * 0.42, 0.0, 0.45));
     const float bMod = std::clamp(1.0f + reliefContrast * 0.22f + ridgeGlow - trenchDark, 0.62f, 1.26f);
     col = { col.r * bMod, col.g * bMod, col.b * bMod };
+    if (mode == "biome")
+    {
+      const RgbFloat marineCol{ gp.biomeR, gp.biomeG, gp.biomeB };
+      col = LerpRgb(col, marineCol, 0.78f);
+    }
     if (gp.iceFrac > 0.02)
       col = LerpRgb(col, { 0.86f, 0.92f, 0.98f }, static_cast<float>(gp.iceFrac * 0.92));
     return col;
