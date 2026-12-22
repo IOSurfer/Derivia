@@ -945,6 +945,10 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "ice_thickness_m", PinType::Scalar },
         { "wind_speed", PinType::Scalar },
         { "subsidence", PinType::Scalar },
+        { "aridity_index", PinType::Scalar },
+        { "continentality", PinType::Scalar },
+        { "ocean_depth_m", PinType::Scalar },
+        { "is_land", PinType::Scalar },
       },
       {} },
     { "InputPlanetGlobal",
@@ -969,6 +973,16 @@ const std::vector<InternalNodeDef>& GetRegistry()
       { { "match", PinType::Scalar } },
       {
         { "lithology", "enum", "Sedimentary", 0.0, 0.0, { "Sedimentary", "Granitic", "Basaltic", "Limestone", "Gneiss", "HydrothermalVein" } },
+        { "fallback_floor", "float", 0.15, 0.0, 1.0, {} },
+      } },
+    { "InputLandformMask",
+      "PlanetInput",
+      "Landform Mask",
+      {},
+      { { "match", PinType::Scalar } },
+      {
+        { "landform_id", "string", "", 0.0, 0.0, {} },
+        { "tag", "string", "", 0.0, 0.0, {} },
         { "fallback_floor", "float", 0.15, 0.0, 1.0, {} },
       } },
     { "SphereNeighborhood",
@@ -1012,6 +1026,51 @@ const std::vector<InternalNodeDef>& GetRegistry()
       {
         { "weight", "float", 1.0, 0.0, 5.0, {} },
         { "coherence", "float", 1.0, 0.0, 3.0, {} },
+        { "domain", "enum", "land", 0.0, 0.0, { "land", "ocean", "any" } },
+      } },
+    // Local Surface Cover Graph (post-terrain biome surface cover, vertical zonation & water optics)
+    { "InputSurfaceContext",
+      "Surface",
+      "Surface Context",
+      {},
+      {
+        { "local_elev_m", PinType::Scalar },
+        { "local_temp_c", PinType::Scalar },
+        { "precip_m", PinType::Scalar },
+        { "slope_deg", PinType::Scalar },
+        { "aspect_sun", PinType::Scalar },
+        { "tpi_local", PinType::Scalar },
+        { "river_mask", PinType::Scalar },
+        { "valley_mask", PinType::Scalar },
+        { "ice_mask", PinType::Scalar },
+        { "snowline_m", PinType::Scalar },
+        { "talus_mask", PinType::Scalar },
+        { "flow_mask", PinType::Scalar },
+        { "weathering", PinType::Scalar },
+        { "coastal_dist", PinType::Scalar },
+      },
+      {} },
+    { "OutputSurface",
+      "Output",
+      "Surface Cover Output",
+      {
+        { "veg_cover", PinType::Scalar },
+        { "dry_blend", PinType::Scalar },
+        { "wetness", PinType::Scalar },
+        { "rock_exposure", PinType::Scalar },
+        { "soil_depth", PinType::Scalar },
+        { "snow_bias", PinType::Scalar },
+        { "water_turbidity", PinType::Scalar },
+      },
+      {},
+      {
+        { "veg_r", "float", 0.26, 0.0, 1.0, {} },    { "veg_g", "float", 0.56, 0.0, 1.0, {} },       { "veg_b", "float", 0.30, 0.0, 1.0, {} },
+        { "dry_r", "float", 0.62, 0.0, 1.0, {} },    { "dry_g", "float", 0.54, 0.0, 1.0, {} },       { "dry_b", "float", 0.40, 0.0, 1.0, {} },
+        { "wet_r", "float", 0.18, 0.0, 1.0, {} },    { "wet_g", "float", 0.34, 0.0, 1.0, {} },       { "wet_b", "float", 0.24, 0.0, 1.0, {} },
+        { "shore_r", "float", 0.82, 0.0, 1.0, {} },  { "shore_g", "float", 0.74, 0.0, 1.0, {} },     { "shore_b", "float", 0.52, 0.0, 1.0, {} },
+        { "water_r", "float", 0.11, 0.0, 1.0, {} },  { "water_g", "float", 0.48, 0.0, 1.0, {} },     { "water_b", "float", 0.68, 0.0, 1.0, {} },
+        { "turbid_r", "float", 0.26, 0.0, 1.0, {} }, { "turbid_g", "float", 0.44, 0.0, 1.0, {} },    { "turbid_b", "float", 0.36, 0.0, 1.0, {} },
+        { "ground_fabric_id", "int", 0, 0, 7, {} },  { "soil_base_m", "float", 0.85, 0.0, 4.0, {} },
       } },
   };
   return kDefs;
@@ -1111,6 +1170,8 @@ ParsedGraph ParseGraph(const std::string& graphJson)
           gn.params["weight"] = doc["weight"];
         if (!gn.params.contains("coherence") && doc.contains("coherence") && doc["coherence"].is_number())
           gn.params["coherence"] = doc["coherence"];
+        if (!gn.params.contains("domain") && doc.contains("domain") && doc["domain"].is_string())
+          gn.params["domain"] = doc["domain"];
       }
       if (gn.id.empty())
       {
@@ -1791,6 +1852,8 @@ bool ParseMacroJson(const std::string& raw, MacroDef& out, std::string& err)
           gn.params["weight"] = doc["weight"];
         if (!gn.params.contains("coherence") && doc.contains("coherence") && doc["coherence"].is_number())
           gn.params["coherence"] = doc["coherence"];
+        if (!gn.params.contains("domain") && doc.contains("domain") && doc["domain"].is_string())
+          gn.params["domain"] = doc["domain"];
       }
       if (gn.id.empty() || gn.type.empty())
       {
@@ -5436,6 +5499,15 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       res.nodeOutputs[nid + ":ice_thickness_m"] = copyVec(planet.iceThicknessM, 0.0);
       res.nodeOutputs[nid + ":wind_speed"] = copyVec(planet.windSpeedMS, 6.0);
       res.nodeOutputs[nid + ":subsidence"] = copyVec(planet.subsidenceMS, 0.0);
+      res.nodeOutputs[nid + ":aridity_index"] = copyVec(planet.aridityIndex, 1.0);
+      res.nodeOutputs[nid + ":continentality"] = copyVec(planet.continentality, 0.5);
+      res.nodeOutputs[nid + ":ocean_depth_m"] = copyVec(planet.oceanDepthM, 0.0);
+      {
+        std::vector<double> landV(n, 0.0);
+        for (int i = 0; i < n; ++i)
+          landV[i] = isLandCell(i) ? 1.0 : 0.0;
+        res.nodeOutputs[nid + ":is_land"] = std::move(landV);
+      }
       latestKey = nid + ":elev_m";
     }
     else if (gn.type == "InputPlanetGlobal")
@@ -5458,6 +5530,34 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       for (int i = 0; i < n; ++i)
       {
         if (i < static_cast<int>(planet.lithology.size()) && planet.lithology[i] == want)
+          out[i] = 1.0;
+      }
+      latestKey = nid + ":match";
+      res.nodeOutputs[latestKey] = std::move(out);
+    }
+    else if (gn.type == "InputLandformMask")
+    {
+      const std::string wantId = GetStringParam(gn, def, "landform_id", "");
+      const std::string wantTag = GetStringParam(gn, def, "tag", "");
+      const double floorVal = std::clamp(GetDoubleParam(gn, def, "fallback_floor", 0.15), 0.0, 1.0);
+      std::vector<double> out(n, floorVal);
+      for (int i = 0; i < n; ++i)
+      {
+        bool matched = false;
+        if (!wantId.empty() && i < static_cast<int>(planet.landformId.size()) && planet.landformId[i] == wantId)
+          matched = true;
+        if (!matched && !wantTag.empty() && i < static_cast<int>(planet.landformTags.size()))
+        {
+          for (const auto& t : planet.landformTags[i])
+          {
+            if (t == wantTag)
+            {
+              matched = true;
+              break;
+            }
+          }
+        }
+        if (matched)
           out[i] = 1.0;
       }
       latestKey = nid + ":match";
@@ -5741,6 +5841,7 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
         outSuitKey = it->second.fromNode + ":" + it->second.fromPin;
       res.outputWeight = std::max(0.0, GetDoubleParam(gn, def, "weight", 1.0));
       res.outputCoherence = std::clamp(GetDoubleParam(gn, def, "coherence", 1.0), 0.0, 3.0);
+      res.outputDomain = GetStringParam(gn, def, "domain", "land");
       res.hasWeightOverride = true;
       res.hasCoherenceOverride = true;
     }
@@ -5754,10 +5855,345 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
   if (!chosenKey.empty() && res.nodeOutputs.count(chosenKey))
   {
     const auto& src = res.nodeOutputs.at(chosenKey);
+    const bool allowOcean = (res.outputDomain == "ocean" || res.outputDomain == "any");
+    const bool allowLand = (res.outputDomain != "ocean");
     for (int i = 0; i < n; ++i)
-      res.suitability[i] = isLandCell(i) ? std::clamp(src[i], 0.0, 1.0) : 0.0;
+    {
+      const bool okDomain = isLandCell(i) ? allowLand : allowOcean;
+      res.suitability[i] = okDomain ? std::clamp(src[i], 0.0, 1.0) : 0.0;
+    }
   }
   res.ok = true;
+  const auto tEnd = std::chrono::steady_clock::now();
+  res.evalMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+  return res;
+}
+
+SurfaceGridResult RuleGraphEngine::EvaluateSurfaceGrid(const std::string& graphJson,
+                                                       int stride,
+                                                       const std::vector<SurfaceContextSample>& samples,
+                                                       std::uint64_t seed,
+                                                       bool keepNodeOutputs)
+{
+  const auto tStart = std::chrono::steady_clock::now();
+  SurfaceGridResult res{};
+  const int n = static_cast<int>(samples.size());
+  if (n <= 0 || stride <= 0)
+  {
+    res.errors.push_back("Empty surface sample grid.");
+    return res;
+  }
+
+  ParsedGraph pg;
+  ValidationResult vr;
+  {
+    std::lock_guard<std::mutex> lk(s_heightGraphCacheMutex);
+    auto it = s_heightGraphCache.find(graphJson);
+    if (it != s_heightGraphCache.end())
+    {
+      pg = it->second.pg;
+      vr = it->second.vr;
+    }
+    else
+    {
+      pg = ParseGraph(graphJson);
+      std::string expErr;
+      ExpandMacros(pg, expErr);
+      vr = ValidateParsed(pg);
+      if (s_heightGraphCache.size() < 256)
+        s_heightGraphCache.emplace(graphJson, CachedHeightGraph{ pg, vr });
+    }
+  }
+
+  res.errors = vr.errors;
+  res.warnings = vr.warnings;
+  if (!vr.ok)
+    return res;
+
+  std::unordered_map<std::string, GraphEdge> inEdge;
+  for (const auto& e : pg.edges)
+    inEdge[e.toNode + ":" + e.toPin] = e;
+
+  std::unordered_map<std::string, std::vector<double>> outputs;
+  auto getIn = [&](const std::string& nid, const std::string& pin) -> const std::vector<double>*
+  {
+    auto it = inEdge.find(nid + ":" + pin);
+    if (it == inEdge.end())
+      return nullptr;
+    auto sit = outputs.find(it->second.fromNode + ":" + it->second.fromPin);
+    return sit != outputs.end() ? &sit->second : nullptr;
+  };
+
+  res.stride = stride;
+  res.surfR.assign(n, 0.30f);
+  res.surfG.assign(n, 0.56f);
+  res.surfB.assign(n, 0.32f);
+  res.shoreR.assign(n, 0.82f);
+  res.shoreG.assign(n, 0.74f);
+  res.shoreB.assign(n, 0.52f);
+  res.waterR.assign(n, 0.11f);
+  res.waterG.assign(n, 0.48f);
+  res.waterB.assign(n, 0.68f);
+  res.soilDepthM.assign(n, 0.85f);
+  res.rockExposure.assign(n, 0.0f);
+  res.wetness.assign(n, 0.0f);
+  res.snowBias.assign(n, 0.0f);
+  res.vegCover.assign(n, 0.65f);
+  res.groundFabricId.assign(n, 0);
+
+  bool sawOutput = false;
+  for (const auto& nid : vr.topoOrder)
+  {
+    const auto& gn = pg.nodes[pg.nodeIndex.at(nid)];
+    const auto* def = FindNodeDef(gn.type);
+    if (!def)
+      continue;
+
+    if (gn.type == "InputSurfaceContext")
+    {
+      auto fillField = [&](const char* pin, auto getter)
+      {
+        std::vector<double> v(n, 0.0);
+        for (int i = 0; i < n; ++i)
+          v[i] = getter(samples[i]);
+        outputs[nid + ":" + pin] = std::move(v);
+      };
+      fillField("local_elev_m", [](const SurfaceContextSample& s) { return s.localElevM; });
+      fillField("local_temp_c", [](const SurfaceContextSample& s) { return s.localTempC; });
+      fillField("precip_m", [](const SurfaceContextSample& s) { return s.precipM; });
+      fillField("slope_deg", [](const SurfaceContextSample& s) { return s.slopeDeg; });
+      fillField("aspect_sun", [](const SurfaceContextSample& s) { return s.aspectSun; });
+      fillField("tpi_local", [](const SurfaceContextSample& s) { return s.tpiLocalM; });
+      fillField("river_mask", [](const SurfaceContextSample& s) { return s.riverMask; });
+      fillField("valley_mask", [](const SurfaceContextSample& s) { return s.valleyMask; });
+      fillField("ice_mask", [](const SurfaceContextSample& s) { return s.iceMask; });
+      fillField("snowline_m", [](const SurfaceContextSample& s) { return s.snowlineM; });
+      fillField("talus_mask", [](const SurfaceContextSample& s) { return s.talusMask; });
+      fillField("flow_mask", [](const SurfaceContextSample& s) { return s.flowMask; });
+      fillField("weathering", [](const SurfaceContextSample& s) { return s.weathering01; });
+      fillField("coastal_dist", [](const SurfaceContextSample& s) { return s.coastalDistNorm; });
+    }
+    else if (gn.type == "NoiseFbm2D" || gn.type == "NoiseRidged2D" || gn.type == "NoiseBillow2D")
+    {
+      const auto* ampMod = getIn(nid, "amp_mod");
+      const auto* freqMod = getIn(nid, "freq_mod");
+      const double freq = GetDoubleParam(gn, def, "freq", 0.008);
+      const int octaves = std::clamp(GetIntParam(gn, def, "octaves", 3), 1, 8);
+      const double lac = GetDoubleParam(gn, def, "lacunarity", 2.0);
+      const double gain = GetDoubleParam(gn, def, "gain", 0.5);
+      const double amp = GetDoubleParam(gn, def, "amp", 1.0);
+      const std::uint64_t ns = HashU64(seed ^ static_cast<std::uint64_t>(GetIntParam(gn, def, "seed_offset", 11) * 10007LL));
+      Derivia::Math::FractalParameters fp{};
+      fp.octaves = octaves;
+      fp.lacunarity = lac;
+      fp.gain = gain;
+      std::vector<double> out(n, 0.0);
+      const bool isRidged = (gn.type == "NoiseRidged2D");
+      const bool isBillow = (gn.type == "NoiseBillow2D");
+      const double ridgePow = isRidged ? GetDoubleParam(gn, def, "power", 1.5) : 1.0;
+      for (int i = 0; i < n; ++i)
+      {
+        const double fEff = freq * (freqMod ? std::clamp((*freqMod)[i], 0.1, 8.0) : 1.0);
+        const double aEff = amp * (ampMod ? (*ampMod)[i] : 1.0);
+        double v = 0.0;
+        if (isRidged)
+          v = std::pow(std::max(0.0, Derivia::Math::Ridged2D(samples[i].wx * fEff, samples[i].wz * fEff, ns, fp)), ridgePow);
+        else if (isBillow)
+          v = std::abs(Derivia::Math::Fbm2D(samples[i].wx * fEff, samples[i].wz * fEff, ns, fp));
+        else
+          v = Derivia::Math::Fbm2D(samples[i].wx * fEff, samples[i].wz * fEff, ns, fp);
+        out[i] = v * aEff;
+      }
+      outputs[nid + ":value"] = std::move(out);
+    }
+    else if (gn.type == "MathCombine")
+    {
+      const auto* a = getIn(nid, "a");
+      const auto* b = getIn(nid, "b");
+      const std::string op = GetStringParam(gn, def, "op", "add");
+      const double w = GetDoubleParam(gn, def, "weight", 1.0);
+      const double bias = GetDoubleParam(gn, def, "bias", 0.0);
+      std::vector<double> out(n, 0.0);
+      for (int i = 0; i < n; ++i)
+      {
+        const double va = a ? (*a)[i] : 0.0;
+        const double vb = b ? (*b)[i] : 0.0;
+        double r = va;
+        if (op == "add")
+          r = va + vb * w;
+        else if (op == "sub")
+          r = va - vb * w;
+        else if (op == "mul")
+          r = va * (b ? vb : 1.0) * w;
+        else if (op == "min")
+          r = std::min(va, vb);
+        else if (op == "max")
+          r = std::max(va, vb);
+        else if (op == "lerp")
+          r = va + (vb - va) * std::clamp(w, 0.0, 1.0);
+        out[i] = r + bias;
+      }
+      outputs[nid + ":out"] = std::move(out);
+    }
+    else if (gn.type == "CustomExpr")
+    {
+      const auto* a = getIn(nid, "a");
+      const auto* b = getIn(nid, "b");
+      const auto* c = getIn(nid, "c");
+      const auto* d = getIn(nid, "d");
+      const std::string expr = GetStringParam(gn, def, "expr", "a + b * p1");
+      const double p1 = GetDoubleParam(gn, def, "p1", 1.0);
+      const double p2 = GetDoubleParam(gn, def, "p2", 0.0);
+      std::vector<double> out(n, 0.0);
+      CompiledExpr ce;
+      std::string exprErr;
+      if (CompileExpr(expr, ce, exprErr))
+      {
+        for (int i = 0; i < n; ++i)
+          out[i] = EvalExpr(ce, a ? (*a)[i] : 0.0, b ? (*b)[i] : 0.0, c ? (*c)[i] : 0.0, d ? (*d)[i] : 0.0, p1, p2, samples[i].wx, samples[i].wz);
+      }
+      outputs[nid + ":out"] = std::move(out);
+    }
+    else if (gn.type == "ResponseCurve")
+    {
+      const auto* fIn = getIn(nid, "field");
+      const std::string mode = GetStringParam(gn, def, "mode", "bell");
+      const double mn = GetDoubleParam(gn, def, "min_val", 0.0);
+      const double ol = GetDoubleParam(gn, def, "opt_low", 0.25);
+      const double oh = GetDoubleParam(gn, def, "opt_high", 0.75);
+      const double mx = GetDoubleParam(gn, def, "max_val", 1.0);
+      std::vector<double> out(n, 0.0);
+      if (fIn)
+      {
+        for (int i = 0; i < n; ++i)
+          out[i] = EvalResponseCurve((*fIn)[i], mode, mn, ol, oh, mx);
+      }
+      outputs[nid + ":fitness"] = std::move(out);
+    }
+    else if (gn.type == "ClampRemap")
+    {
+      const auto* fIn = getIn(nid, "field");
+      const double inMin = GetDoubleParam(gn, def, "in_min", 0.0);
+      const double inMax = GetDoubleParam(gn, def, "in_max", 1.0);
+      const double gamma = std::clamp(GetDoubleParam(gn, def, "gamma", 1.0), 0.15, 6.0);
+      const double outMin = GetDoubleParam(gn, def, "out_min", 0.0);
+      const double outMax = GetDoubleParam(gn, def, "out_max", 1.0);
+      const bool sm = GetBoolParam(gn, def, "smooth", true);
+      const double denom = (std::abs(inMax - inMin) < 1e-6) ? 1.0 : (inMax - inMin);
+      std::vector<double> out(n, outMin);
+      if (fIn)
+      {
+        for (int i = 0; i < n; ++i)
+        {
+          double t = std::clamp(((*fIn)[i] - inMin) / denom, 0.0, 1.0);
+          if (sm)
+            t = t * t * (3.0 - 2.0 * t);
+          t = std::pow(t, gamma);
+          out[i] = outMin + t * (outMax - outMin);
+        }
+      }
+      outputs[nid + ":field"] = std::move(out);
+    }
+    else if (gn.type == "MaskBlend")
+    {
+      const auto* a = getIn(nid, "a");
+      const auto* b = getIn(nid, "b");
+      const auto* m = getIn(nid, "mask");
+      const bool inv = GetBoolParam(gn, def, "invert_mask", false);
+      const double bias = GetDoubleParam(gn, def, "bias", 0.0);
+      const double gain = GetDoubleParam(gn, def, "gain", 1.0);
+      std::vector<double> out(n, 0.0);
+      for (int i = 0; i < n; ++i)
+      {
+        const double va = a ? (*a)[i] : 0.0;
+        const double vb = b ? (*b)[i] : 0.0;
+        double t = m ? std::clamp((*m)[i] * gain + bias, 0.0, 1.0) : 0.5;
+        if (inv)
+          t = 1.0 - t;
+        out[i] = va * (1.0 - t) + vb * t;
+      }
+      outputs[nid + ":out"] = std::move(out);
+    }
+    else if (gn.type == "OutputSurface")
+    {
+      sawOutput = true;
+      const auto* vegIn = getIn(nid, "veg_cover");
+      const auto* dryIn = getIn(nid, "dry_blend");
+      const auto* wetIn = getIn(nid, "wetness");
+      const auto* rockIn = getIn(nid, "rock_exposure");
+      const auto* soilIn = getIn(nid, "soil_depth");
+      const auto* snowIn = getIn(nid, "snow_bias");
+      const auto* turbIn = getIn(nid, "water_turbidity");
+
+      const float vegR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "veg_r", 0.26), 0.0, 1.0));
+      const float vegG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "veg_g", 0.56), 0.0, 1.0));
+      const float vegB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "veg_b", 0.30), 0.0, 1.0));
+      const float dryR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "dry_r", 0.62), 0.0, 1.0));
+      const float dryG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "dry_g", 0.54), 0.0, 1.0));
+      const float dryB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "dry_b", 0.40), 0.0, 1.0));
+      const float wetR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "wet_r", 0.18), 0.0, 1.0));
+      const float wetG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "wet_g", 0.34), 0.0, 1.0));
+      const float wetB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "wet_b", 0.24), 0.0, 1.0));
+      const float shR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "shore_r", 0.82), 0.0, 1.0));
+      const float shG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "shore_g", 0.74), 0.0, 1.0));
+      const float shB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "shore_b", 0.52), 0.0, 1.0));
+      const float wtR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "water_r", 0.11), 0.0, 1.0));
+      const float wtG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "water_g", 0.48), 0.0, 1.0));
+      const float wtB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "water_b", 0.68), 0.0, 1.0));
+      const float tbR = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "turbid_r", 0.26), 0.0, 1.0));
+      const float tbG = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "turbid_g", 0.44), 0.0, 1.0));
+      const float tbB = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "turbid_b", 0.36), 0.0, 1.0));
+      const int fabricId = std::clamp(GetIntParam(gn, def, "ground_fabric_id", 0), 0, 7);
+      const float soilBase = static_cast<float>(std::clamp(GetDoubleParam(gn, def, "soil_base_m", 0.85), 0.0, 4.0));
+
+      for (int i = 0; i < n; ++i)
+      {
+        const float veg = vegIn ? static_cast<float>(std::clamp((*vegIn)[i], 0.0, 1.0)) : 0.75f;
+        const float dry = dryIn ? static_cast<float>(std::clamp((*dryIn)[i], 0.0, 1.0)) : 0.0f;
+        const float wet = wetIn ? static_cast<float>(std::clamp((*wetIn)[i], 0.0, 1.0)) : 0.0f;
+        const float rock = rockIn ? static_cast<float>(std::clamp((*rockIn)[i], -0.5, 0.5)) : 0.0f;
+        const float soil = soilIn ? static_cast<float>(std::clamp((*soilIn)[i], 0.0, 4.0)) : (soilBase * (0.30f + 0.70f * veg));
+        const float snb = snowIn ? static_cast<float>(std::clamp((*snowIn)[i], -0.5, 0.5)) : 0.0f;
+        const float turb = turbIn ? static_cast<float>(std::clamp((*turbIn)[i], 0.0, 1.0)) : 0.0f;
+
+        float cr = dryR * (1.0f - veg) + vegR * veg;
+        float cg = dryG * (1.0f - veg) + vegG * veg;
+        float cb = dryB * (1.0f - veg) + vegB * veg;
+        if (dryIn)
+        {
+          cr = cr * (1.0f - dry) + dryR * dry;
+          cg = cg * (1.0f - dry) + dryG * dry;
+          cb = cb * (1.0f - dry) + dryB * dry;
+        }
+        const float wm = wet * 0.72f;
+        cr = cr * (1.0f - wm) + wetR * wm;
+        cg = cg * (1.0f - wm) + wetG * wm;
+        cb = cb * (1.0f - wm) + wetB * wm;
+
+        res.surfR[i] = cr;
+        res.surfG[i] = cg;
+        res.surfB[i] = cb;
+        res.shoreR[i] = shR;
+        res.shoreG[i] = shG;
+        res.shoreB[i] = shB;
+        res.waterR[i] = wtR * (1.0f - turb) + tbR * turb;
+        res.waterG[i] = wtG * (1.0f - turb) + tbG * turb;
+        res.waterB[i] = wtB * (1.0f - turb) + tbB * turb;
+        res.soilDepthM[i] = soil;
+        res.rockExposure[i] = rock;
+        res.wetness[i] = wet;
+        res.snowBias[i] = snb;
+        res.vegCover[i] = veg;
+        res.groundFabricId[i] = fabricId;
+      }
+    }
+  }
+
+  if (keepNodeOutputs)
+    res.nodeOutputs = std::move(outputs);
+  res.ok = sawOutput;
+  if (!sawOutput)
+    res.errors.push_back("Surface graph missing OutputSurface node.");
   const auto tEnd = std::chrono::steady_clock::now();
   res.evalMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
   return res;

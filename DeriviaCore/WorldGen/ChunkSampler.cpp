@@ -355,6 +355,20 @@ int ResolveCellPrimaryLandformRule(const Math::SurfaceGrid& grid,
   return (pIdx >= 0 && pIdx < nRules) ? pIdx : -1;
 }
 
+const BiomeDef* ResolveCellPrimaryBiome(const WorldGenCatalogs& wg, const PlanetDerivedData* drv, const Geo::CellSurface& cs, int cell)
+{
+  if (drv && cell >= 0 && cell < static_cast<int>(drv->cellBiomePrimary.size()))
+  {
+    const int bRule = drv->cellBiomePrimary[cell];
+    if (bRule >= 0 && bRule < static_cast<int>(wg.biomeCompetition.rules.size()))
+    {
+      if (const auto* bm = FindBiomeById(wg, wg.biomeCompetition.rules[bRule].landformId))
+        return bm;
+    }
+  }
+  return MatchWorldgenBiome(wg, cs);
+}
+
 /// Authoritative post-terrain hydrology carving (Great Lakes + forced monotonic coastal rivers/estuaries)
 /// and physical cryosphere freezing pass shared bit-for-bit by BuildChunkData and SampleAuthoritativeSurface.
 void ApplyPostTerrainHydrologyAndCryosphere(const SampleDetail& det,
@@ -713,6 +727,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
     double sCanyonD = 0.0, sKarstW = 0.0, sGlacC = 0.0, sFlat = 0.0, sReliefA = 0.0;
     double sGrain = 0.0, sFold = 0.0, sFault = 0.0, sDiff = 0.0;
     double sWaterR = 0.0, sWaterG = 0.0, sWaterB = 0.0;
+    double sSoilDepth = 0.0;
 
     struct RawLfAcc
     {
@@ -721,6 +736,8 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
     };
     std::array<RawLfAcc, 16> lfAcc{};
     int nLfAcc = 0;
+    std::array<RawLfAcc, 16> bioAcc{};
+    int nBioAcc = 0;
 
     for (int bi = 0; bi < cellBlend.count; ++bi)
     {
@@ -758,19 +775,41 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
       float surfR = baseSt.surfaceR, surfG = baseSt.surfaceG, surfB = baseSt.surfaceB;
       float shoreR = baseSt.shoreR, shoreG = baseSt.shoreG, shoreB = baseSt.shoreB;
       float snowR = baseSt.snowR, snowG = baseSt.snowG, snowB = baseSt.snowB;
-      if (const auto* bm = MatchWorldgenBiome(wg, cSurf))
+      const BiomeDef* cBm = ResolveCellPrimaryBiome(wg, drv, cSurf, cid);
+      if (cBm)
       {
         if (cid == cell)
-          out.biomeId = bm->id;
-        surfR = bm->surfaceR;
-        surfG = bm->surfaceG;
-        surfB = bm->surfaceB;
-        shoreR = bm->shoreR;
-        shoreG = bm->shoreG;
-        shoreB = bm->shoreB;
-        snowR = bm->snowR;
-        snowG = bm->snowG;
-        snowB = bm->snowB;
+        {
+          out.biomeId = cBm->id;
+          out.groundFabricId = cBm->groundFabricId;
+        }
+        surfR = cBm->surfaceR;
+        surfG = cBm->surfaceG;
+        surfB = cBm->surfaceB;
+        shoreR = cBm->shoreR;
+        shoreG = cBm->shoreG;
+        shoreB = cBm->shoreB;
+        snowR = cBm->snowR;
+        snowG = cBm->snowG;
+        snowB = cBm->snowB;
+        sSoilDepth += wc * cBm->soilDepthM;
+
+        bool mergedBio = false;
+        for (int m = 0; m < nBioAcc; ++m)
+        {
+          if (bioAcc[m].id == cBm->id)
+          {
+            bioAcc[m].w += wc;
+            mergedBio = true;
+            break;
+          }
+        }
+        if (!mergedBio && nBioAcc < static_cast<int>(bioAcc.size()))
+          bioAcc[nBioAcc++] = { cBm->id, wc };
+      }
+      else
+      {
+        sSoilDepth += wc * 0.8;
       }
 
       sSurfR += wc * surfR;
@@ -796,10 +835,10 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
       const int pIdx = ResolveCellPrimaryLandformRule(grid, surface, wg, drv, cSurf, cSrcLith, locWeath, cCoast, cid, dirUnit, regionSeed);
       const LandformDef* lf = (pIdx >= 0 && pIdx < static_cast<int>(lRules.size())) ? FindLandformById(wg, lRules[pIdx].landformId) : nullptr;
-      const auto* cBm = MatchWorldgenBiome(wg, cSurf);
       const std::string cBioId = cBm ? cBm->id : out.biomeId;
       const std::string cLfId = lf ? lf->id : out.landformId;
-      const auto cWt = ComputeBiomeWaterTint(cBioId, cLfId, cSurf.temperatureC, cSurf.precipitationMetersYr);
+      const auto cWt = (cBm && cBm->hasWaterTint) ? std::array<float, 3>{ cBm->waterTintR, cBm->waterTintG, cBm->waterTintB }
+                                                  : ComputeBiomeWaterTint(cBioId, cLfId, cSurf.temperatureC, cSurf.precipitationMetersYr);
       sWaterR += wc * cWt[0];
       sWaterG += wc * cWt[1];
       sWaterB += wc * cWt[2];
@@ -875,6 +914,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
     blendFaultSusc = sFault;
     blendDiffus = sDiff;
     out.waterTintRgb = { static_cast<float>(std::clamp(sWaterR, 0.0, 1.0)), static_cast<float>(std::clamp(sWaterG, 0.0, 1.0)), static_cast<float>(std::clamp(sWaterB, 0.0, 1.0)) };
+    out.soilDepthM = static_cast<float>(std::clamp(sSoilDepth, 0.02, 4.0));
 
     std::sort(lfAcc.begin(), lfAcc.begin() + nLfAcc, [](const RawLfAcc& a, const RawLfAcc& b) { return a.w > b.w; });
     out.landformBlendCount = std::min(nLfAcc, static_cast<int>(out.landformBlends.size()));
@@ -890,6 +930,23 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         out.landformBlends[m].weight /= lfKeepSum;
       out.landformId = out.landformBlends[0].landformId;
       out.landformPrimaryWeight = out.landformBlends[0].weight;
+    }
+
+    std::sort(bioAcc.begin(), bioAcc.begin() + nBioAcc, [](const RawLfAcc& a, const RawLfAcc& b) { return a.w > b.w; });
+    out.biomeBlendCount = std::min(nBioAcc, static_cast<int>(out.biomeBlends.size()));
+    double bioKeepSum = 0.0;
+    for (int m = 0; m < out.biomeBlendCount; ++m)
+    {
+      out.biomeBlends[m] = { bioAcc[m].id, bioAcc[m].w };
+      bioKeepSum += bioAcc[m].w;
+    }
+    if (bioKeepSum > 1.0e-9)
+    {
+      for (int m = 0; m < out.biomeBlendCount; ++m)
+        out.biomeBlends[m].weight /= bioKeepSum;
+      out.biomeId = out.biomeBlends[0].biomeId;
+      if (const auto* domBm = FindBiomeById(wg, out.biomeId))
+        out.groundFabricId = domBm->groundFabricId;
     }
   }
   const BlendedStrategy& st = out.strategy;
@@ -1784,6 +1841,87 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
   ApplyPostTerrainHydrologyAndCryosphere(det, hydroT, vScale, wx, wz, regionSeed, det.height, det.riverMask, outIce, outLocalTemp);
   det.iceMask = outIce;
   det.localTempC = outLocalTemp;
+
+  // Post-terrain local surface cover rule-graph blend for SampleAuthoritativeSurface (matches BuildChunkData).
+  if (ctx.worldgen && det.biomeBlendCount > 0)
+  {
+    SurfaceContextSample sc{};
+    sc.wx = wx;
+    sc.wz = wz;
+    sc.localElevM = det.height * vScale;
+    sc.localTempC = static_cast<double>(det.localTempC);
+    sc.precipM = (ctx.surface && det.cell >= 0 && det.cell < static_cast<int>(ctx.surface->cells.size())) ? ctx.surface->cells[det.cell].precipitationMetersYr : 1.0;
+    sc.slopeDeg = 6.0;
+    sc.aspectSun = 0.5;
+    sc.tpiLocalM = 0.0;
+    sc.riverMask = static_cast<double>(det.riverMask);
+    sc.valleyMask = static_cast<double>(det.valleyMask);
+    sc.iceMask = static_cast<double>(det.iceMask);
+    sc.snowlineM = det.snowlineSimM;
+    sc.weathering01 = static_cast<double>(det.weathering01);
+    sc.coastalDistNorm = static_cast<double>(det.coastalDistNorm);
+    const std::vector<SurfaceContextSample> oneSample{ sc };
+
+    double sumSw = 0.0;
+    double sr = 0.0, sg = 0.0, sb = 0.0;
+    double shr = 0.0, shg = 0.0, shb = 0.0;
+    double wr = 0.0, wgC = 0.0, wb = 0.0;
+    double soilSum = 0.0, rockSum = 0.0, wetSum = 0.0, snowSum = 0.0;
+    int bestFab = det.groundFabricId;
+    double bestFabW = -1.0;
+
+    for (int m = 0; m < det.biomeBlendCount; ++m)
+    {
+      const double alpha = det.biomeBlends[m].weight;
+      if (alpha <= 1.0e-4)
+        continue;
+      const BiomeDef* bm = FindBiomeById(*ctx.worldgen, det.biomeBlends[m].biomeId);
+      if (!bm || bm->surfaceGraphJson.empty())
+        continue;
+      const auto sgRes = RuleGraphEngine::EvaluateSurfaceGrid(bm->surfaceGraphJson, 1, oneSample, regionSeed, false);
+      if (!sgRes.ok || sgRes.surfR.empty())
+        continue;
+      sumSw += alpha;
+      sr += alpha * sgRes.surfR[0];
+      sg += alpha * sgRes.surfG[0];
+      sb += alpha * sgRes.surfB[0];
+      shr += alpha * sgRes.shoreR[0];
+      shg += alpha * sgRes.shoreG[0];
+      shb += alpha * sgRes.shoreB[0];
+      wr += alpha * sgRes.waterR[0];
+      wgC += alpha * sgRes.waterG[0];
+      wb += alpha * sgRes.waterB[0];
+      soilSum += alpha * sgRes.soilDepthM[0];
+      rockSum += alpha * sgRes.rockExposure[0];
+      wetSum += alpha * sgRes.wetness[0];
+      snowSum += alpha * sgRes.snowBias[0];
+      if (alpha > bestFabW)
+      {
+        bestFabW = alpha;
+        bestFab = sgRes.groundFabricId[0];
+      }
+    }
+    if (sumSw > 1.0e-5)
+    {
+      const float t = static_cast<float>(std::clamp(sumSw, 0.0, 1.0));
+      const double inv = 1.0 / sumSw;
+      det.strategy.surfaceR = det.strategy.surfaceR * (1.0f - t) + static_cast<float>(sr * inv) * t;
+      det.strategy.surfaceG = det.strategy.surfaceG * (1.0f - t) + static_cast<float>(sg * inv) * t;
+      det.strategy.surfaceB = det.strategy.surfaceB * (1.0f - t) + static_cast<float>(sb * inv) * t;
+      det.strategy.shoreR = det.strategy.shoreR * (1.0f - t) + static_cast<float>(shr * inv) * t;
+      det.strategy.shoreG = det.strategy.shoreG * (1.0f - t) + static_cast<float>(shg * inv) * t;
+      det.strategy.shoreB = det.strategy.shoreB * (1.0f - t) + static_cast<float>(shb * inv) * t;
+      det.waterTintRgb[0] = det.waterTintRgb[0] * (1.0f - t) + static_cast<float>(wr * inv) * t;
+      det.waterTintRgb[1] = det.waterTintRgb[1] * (1.0f - t) + static_cast<float>(wgC * inv) * t;
+      det.waterTintRgb[2] = det.waterTintRgb[2] * (1.0f - t) + static_cast<float>(wb * inv) * t;
+      det.soilDepthM = det.soilDepthM * (1.0f - t) + static_cast<float>(soilSum * inv) * t;
+      det.rockExposureBias = static_cast<float>(rockSum * inv) * t;
+      det.groundWetness = static_cast<float>(wetSum * inv) * t;
+      det.snowBias = static_cast<float>(snowSum * inv) * t;
+      if (t >= 0.45f)
+        det.groundFabricId = bestFab;
+    }
+  }
   return det;
 }
 
@@ -1866,6 +2004,11 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   cd.iceMasks.assign(nVerts, 0.0f);
   cd.localTempsC.assign(nVerts, 14.0f);
   cd.waterTints.assign(nVerts, { 0.11f, 0.48f, 0.68f });
+  cd.groundFabricIds.assign(nVerts, 0);
+  cd.groundWetnesses.assign(nVerts, 0.0f);
+  cd.soilDepthsM.assign(nVerts, 0.8f);
+  cd.rockExposureBiases.assign(nVerts, 0.0f);
+  cd.snowBiases.assign(nVerts, 0.0f);
 
   // Sample a 1-cell-padded grid [x0 - step .. x0 + chunkSize + step] so multi-landform rule-graph blends
   // AND central-difference border vertex normals are 100% chunk-independent and bit-exact across chunk seams.
@@ -2154,12 +2297,175 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       cd.faultVals[idx] = det.faultIntensity;
       cd.diffVals[idx] = det.diffusivity;
       cd.strats[idx] = det.strategy;
+      cd.groundFabricIds[idx] = det.groundFabricId;
+      cd.groundWetnesses[idx] = det.groundWetness;
+      cd.soilDepthsM[idx] = det.soilDepthM;
+      cd.rockExposureBiases[idx] = det.rockExposureBias;
+      cd.snowBiases[idx] = det.snowBias;
 
       const double dhX = pHeights[static_cast<size_t>(pIdx - 1)] - pHeights[static_cast<size_t>(pIdx + 1)];
       const double dhZ = pHeights[static_cast<size_t>(pIdx - pStride)] - pHeights[static_cast<size_t>(pIdx + pStride)];
       Eigen::Vector3f n(static_cast<float>(dhX), static_cast<float>(2.0 * step), static_cast<float>(dhZ));
       const float len = n.norm();
       cd.smoothNormals[idx] = (len > 1e-6f) ? (n / len) : Eigen::Vector3f(0.0f, 1.0f, 0.0f);
+    }
+  }
+
+  // Post-terrain local biome surface cover rule graphs (.surface.json):
+  // Runs directly over the finalized (stride x stride) vertex grid with zero halo (fast for all LOD0-4 chunks).
+  if (ctx.worldgen)
+  {
+    std::vector<std::string> activeSurfaceBiomes;
+    activeSurfaceBiomes.reserve(4);
+    for (int iz = 0; iz <= res; ++iz)
+    {
+      for (int ix = 0; ix <= res; ++ix)
+      {
+        const SampleDetail& det = pDets[static_cast<size_t>((iz + 1) * pStride + (ix + 1))];
+        for (int m = 0; m < det.biomeBlendCount; ++m)
+        {
+          if (det.biomeBlends[m].weight <= 1.0e-4)
+            continue;
+          const std::string& bId = det.biomeBlends[m].biomeId;
+          if (std::find(activeSurfaceBiomes.begin(), activeSurfaceBiomes.end(), bId) == activeSurfaceBiomes.end())
+          {
+            const BiomeDef* bm = FindBiomeById(*ctx.worldgen, bId);
+            if (bm && !bm->surfaceGraphJson.empty())
+              activeSurfaceBiomes.push_back(bId);
+          }
+        }
+      }
+    }
+
+    if (!activeSurfaceBiomes.empty())
+    {
+      std::vector<SurfaceContextSample> surfSamples(static_cast<size_t>(nVerts));
+      const double hemiSign = (frame.originDir.z() >= 0.0) ? 1.0 : -1.0;
+      for (int iz = 0; iz <= res; ++iz)
+      {
+        const double wz = z0 + iz * step;
+        for (int ix = 0; ix <= res; ++ix)
+        {
+          const double wx = x0 + ix * step;
+          const int idx = iz * stride + ix;
+          const int pIdx = (iz + 1) * pStride + (ix + 1);
+          const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+          const Eigen::Vector3f& sn = cd.smoothNormals[idx];
+          const double slopeDeg = std::acos(std::clamp(static_cast<double>(sn.y()), 0.0, 1.0)) * kRadToDeg;
+          const double aspectSun = std::clamp(0.5 + 0.5 * static_cast<double>(sn.z()) * hemiSign, 0.0, 1.0);
+          const double nbAvgH = 0.25
+                                * (pHeights[static_cast<size_t>(pIdx - 1)] + pHeights[static_cast<size_t>(pIdx + 1)] + pHeights[static_cast<size_t>(pIdx - pStride)]
+                                   + pHeights[static_cast<size_t>(pIdx + pStride)]);
+          SurfaceContextSample& sc = surfSamples[static_cast<size_t>(idx)];
+          sc.wx = wx;
+          sc.wz = wz;
+          sc.localElevM = cd.heights[idx] * vScale;
+          sc.localTempC = static_cast<double>(cd.localTempsC[idx]);
+          sc.precipM = (det.cell >= 0 && det.cell < static_cast<int>(surface.cells.size())) ? surface.cells[det.cell].precipitationMetersYr : 1.0;
+          sc.slopeDeg = slopeDeg;
+          sc.aspectSun = aspectSun;
+          sc.tpiLocalM = cd.heights[idx] - nbAvgH;
+          sc.riverMask = static_cast<double>(cd.riverMasks[idx]);
+          sc.valleyMask = static_cast<double>(cd.valleyMasks[idx]);
+          sc.iceMask = static_cast<double>(cd.iceMasks[idx]);
+          sc.snowlineM = cd.snowlineYs[idx] * vScale;
+          sc.talusMask = std::clamp((slopeDeg - 26.0) / 22.0, 0.0, 1.0);
+          sc.flowMask = std::clamp(sc.riverMask + sc.valleyMask * 0.5, 0.0, 1.0);
+          sc.weathering01 = static_cast<double>(cd.weatherVals[idx]);
+          sc.coastalDistNorm = static_cast<double>(det.coastalDistNorm);
+        }
+      }
+
+      std::vector<SurfaceGridResult> evaluatedSurfaces;
+      evaluatedSurfaces.reserve(activeSurfaceBiomes.size());
+      std::vector<std::string> evaluatedIds;
+      evaluatedIds.reserve(activeSurfaceBiomes.size());
+      for (const auto& bId : activeSurfaceBiomes)
+      {
+        const BiomeDef* bm = FindBiomeById(*ctx.worldgen, bId);
+        if (!bm || bm->surfaceGraphJson.empty())
+          continue;
+        auto sgRes = RuleGraphEngine::EvaluateSurfaceGrid(bm->surfaceGraphJson, stride, surfSamples, regionSeed, false);
+        if (sgRes.ok && static_cast<int>(sgRes.surfR.size()) == nVerts)
+        {
+          evaluatedSurfaces.push_back(std::move(sgRes));
+          evaluatedIds.push_back(bId);
+        }
+      }
+
+      if (!evaluatedSurfaces.empty())
+      {
+        for (int iz = 0; iz <= res; ++iz)
+        {
+          for (int ix = 0; ix <= res; ++ix)
+          {
+            const int idx = iz * stride + ix;
+            const SampleDetail& det = pDets[static_cast<size_t>((iz + 1) * pStride + (ix + 1))];
+            double sumW = 0.0;
+            double sr = 0.0, sg = 0.0, sb = 0.0;
+            double shr = 0.0, shg = 0.0, shb = 0.0;
+            double wr = 0.0, wgC = 0.0, wb = 0.0;
+            double soilS = 0.0, rockS = 0.0, wetS = 0.0, snowS = 0.0;
+            int bestFab = cd.groundFabricIds[idx];
+            double bestFabW = -1.0;
+
+            for (size_t gi = 0; gi < evaluatedSurfaces.size(); ++gi)
+            {
+              double alpha = 0.0;
+              for (int m = 0; m < det.biomeBlendCount; ++m)
+              {
+                if (det.biomeBlends[m].biomeId == evaluatedIds[gi])
+                {
+                  alpha = det.biomeBlends[m].weight;
+                  break;
+                }
+              }
+              if (alpha <= 1.0e-5)
+                continue;
+              const auto& sgRes = evaluatedSurfaces[gi];
+              sumW += alpha;
+              sr += alpha * sgRes.surfR[idx];
+              sg += alpha * sgRes.surfG[idx];
+              sb += alpha * sgRes.surfB[idx];
+              shr += alpha * sgRes.shoreR[idx];
+              shg += alpha * sgRes.shoreG[idx];
+              shb += alpha * sgRes.shoreB[idx];
+              wr += alpha * sgRes.waterR[idx];
+              wgC += alpha * sgRes.waterG[idx];
+              wb += alpha * sgRes.waterB[idx];
+              soilS += alpha * sgRes.soilDepthM[idx];
+              rockS += alpha * sgRes.rockExposure[idx];
+              wetS += alpha * sgRes.wetness[idx];
+              snowS += alpha * sgRes.snowBias[idx];
+              if (alpha > bestFabW)
+              {
+                bestFabW = alpha;
+                bestFab = sgRes.groundFabricId[idx];
+              }
+            }
+            if (sumW > 1.0e-5)
+            {
+              const float t = static_cast<float>(std::clamp(sumW, 0.0, 1.0));
+              const double inv = 1.0 / sumW;
+              cd.strats[idx].surfaceR = cd.strats[idx].surfaceR * (1.0f - t) + static_cast<float>(sr * inv) * t;
+              cd.strats[idx].surfaceG = cd.strats[idx].surfaceG * (1.0f - t) + static_cast<float>(sg * inv) * t;
+              cd.strats[idx].surfaceB = cd.strats[idx].surfaceB * (1.0f - t) + static_cast<float>(sb * inv) * t;
+              cd.strats[idx].shoreR = cd.strats[idx].shoreR * (1.0f - t) + static_cast<float>(shr * inv) * t;
+              cd.strats[idx].shoreG = cd.strats[idx].shoreG * (1.0f - t) + static_cast<float>(shg * inv) * t;
+              cd.strats[idx].shoreB = cd.strats[idx].shoreB * (1.0f - t) + static_cast<float>(shb * inv) * t;
+              cd.waterTints[idx][0] = cd.waterTints[idx][0] * (1.0f - t) + static_cast<float>(wr * inv) * t;
+              cd.waterTints[idx][1] = cd.waterTints[idx][1] * (1.0f - t) + static_cast<float>(wgC * inv) * t;
+              cd.waterTints[idx][2] = cd.waterTints[idx][2] * (1.0f - t) + static_cast<float>(wb * inv) * t;
+              cd.soilDepthsM[idx] = cd.soilDepthsM[idx] * (1.0f - t) + static_cast<float>(soilS * inv) * t;
+              cd.rockExposureBiases[idx] = static_cast<float>(rockS * inv) * t;
+              cd.groundWetnesses[idx] = static_cast<float>(wetS * inv) * t;
+              cd.snowBiases[idx] = static_cast<float>(snowS * inv) * t;
+              if (t >= 0.45f)
+                cd.groundFabricIds[idx] = bestFab;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2190,7 +2496,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         return true;
       };
 
-      const auto* midBiome = MatchWorldgenBiome(wg, midCsI);
+      const auto* midBiome = ResolveCellPrimaryBiome(wg, drv, midCsI, cd.midCell);
       const std::string midBiomeId = midBiome ? midBiome->id : "";
       std::vector<std::string> suppressed;
       for (const auto& ov : wg.biomeFloraOverrides)
@@ -2424,7 +2730,7 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
     const auto& midCsW = surface.cells[cd.midCell];
     const std::string midSrcLith =
       (drv && cd.midCell < static_cast<int>(drv->cellSourceLith.size())) ? drv->cellSourceLith[cd.midCell] : CellLithologyGuess(midCsW, &wg.tuning.geochemistry);
-    const auto* midBiome = MatchWorldgenBiome(wg, midCsW);
+    const auto* midBiome = ResolveCellPrimaryBiome(wg, drv, midCsW, cd.midCell);
     const std::string midBiomeId = midBiome ? midBiome->id : "";
 
     auto sampleIceMask = [&](double lx, double lz) -> float

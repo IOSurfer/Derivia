@@ -220,20 +220,25 @@ struct PlanetCellInputs
   std::vector<double> crustAgeNorm;    ///< Normalized crustal age in [0, 1].
   std::vector<double> coastalDistNorm; ///< Normalized BFS coastal distance in [0, 1].
   std::vector<std::string> lithology;
-  std::vector<double> tpi1Ring;        ///< 1-ring Topographic Position Index (m).
-  std::vector<double> tpi3Ring;        ///< 3-ring Topographic Position Index (m).
-  std::vector<double> relief1Ring;     ///< 1-ring elevation range max - min (m).
-  std::vector<double> basinEnclosure;  ///< Fraction of 1-ring neighbors above center cell.
-  std::vector<double> riverOrder;      ///< Maximum incident Strahler stream order.
-  std::vector<double> riverDischarge;  ///< Maximum incident stream discharge (m^3 / s).
-  std::vector<double> latitudeAbs;     ///< Absolute geographic latitude (deg).
-  std::vector<double> rainShadow;      ///< Upwind barrier rain-shadow index in [0, 1].
-  std::vector<double> sedimentIndex;   ///< Alluvial sediment / regolith accumulation index in [0, 1].
-  std::vector<double> snowlineM;       ///< Equilibrium snowline elevation above sea level (m).
-  std::vector<double> snowlineExcessM; ///< Bedrock elevation minus equilibrium snowline (m; > 0 glaciated).
-  std::vector<double> iceThicknessM;   ///< Equilibrium continental glacier ice thickness (m).
-  std::vector<double> windSpeedMS;     ///< Mean horizontal surface wind speed (m / s).
-  std::vector<double> subsidenceMS;    ///< Subtropical descending air subsidence speed (m / s; >= 0).
+  std::vector<double> tpi1Ring;                       ///< 1-ring Topographic Position Index (m).
+  std::vector<double> tpi3Ring;                       ///< 3-ring Topographic Position Index (m).
+  std::vector<double> relief1Ring;                    ///< 1-ring elevation range max - min (m).
+  std::vector<double> basinEnclosure;                 ///< Fraction of 1-ring neighbors above center cell.
+  std::vector<double> riverOrder;                     ///< Maximum incident Strahler stream order.
+  std::vector<double> riverDischarge;                 ///< Maximum incident stream discharge (m^3 / s).
+  std::vector<double> latitudeAbs;                    ///< Absolute geographic latitude (deg).
+  std::vector<double> rainShadow;                     ///< Upwind barrier rain-shadow index in [0, 1].
+  std::vector<double> sedimentIndex;                  ///< Alluvial sediment / regolith accumulation index in [0, 1].
+  std::vector<double> snowlineM;                      ///< Equilibrium snowline elevation above sea level (m).
+  std::vector<double> snowlineExcessM;                ///< Bedrock elevation minus equilibrium snowline (m; > 0 glaciated).
+  std::vector<double> iceThicknessM;                  ///< Equilibrium continental glacier ice thickness (m).
+  std::vector<double> windSpeedMS;                    ///< Mean horizontal surface wind speed (m / s).
+  std::vector<double> subsidenceMS;                   ///< Subtropical descending air subsidence speed (m / s; >= 0).
+  std::vector<double> aridityIndex;                   ///< Holdridge/UNESCO P / PET aridity ratio (higher = wetter).
+  std::vector<double> continentality;                 ///< Normalized continental seasonality index in [0, 1].
+  std::vector<double> oceanDepthM;                    ///< Ocean water depth below sea level (m; 0 on land).
+  std::vector<std::string> landformId;                ///< Primary landform ID winner per cell (for Landform -> Biome coupling).
+  std::vector<std::vector<std::string>> landformTags; ///< Primary landform tags per cell.
 };
 
 struct PlanetGraphEvalResult
@@ -246,9 +251,51 @@ struct PlanetGraphEvalResult
   double outputCoherence = 1.0;
   bool hasWeightOverride = false;
   bool hasCoherenceOverride = false;
-  std::vector<double> suitability; ///< Land cell suitability clamped to [0, 1] (0 on ocean).
+  std::string outputDomain = "land"; ///< Competition domain: "land", "ocean", or "any".
+  std::vector<double> suitability;   ///< Cell suitability clamped to [0, 1] (0 outside domain).
   std::unordered_map<std::string, std::vector<double>> nodeOutputs;
   std::map<std::string, double> nodeTimingsMs;
+};
+
+/// Post-terrain local vertex context passed into a biome .surface.json cover DAG.
+struct SurfaceContextSample
+{
+  double wx = 0.0;
+  double wz = 0.0;
+  double localElevM = 100.0;    ///< Actual local elevation in world meters (y * verticalScale).
+  double localTempC = 14.0;     ///< Altitude-lapsed local air temperature (deg C).
+  double precipM = 1.0;         ///< Mean annual precipitation (m / yr).
+  double slopeDeg = 8.0;        ///< Local terrain slope angle (deg).
+  double aspectSun = 0.5;       ///< Equator-facing solar exposure in [0, 1].
+  double tpiLocalM = 0.0;       ///< Local ridge (+) vs hollow (-) topographic position (m).
+  double riverMask = 0.0;       ///< River water mask in [0, 1].
+  double valleyMask = 0.0;      ///< Fluvial valley corridor mask in [0, 1].
+  double iceMask = 0.0;         ///< Frozen ice cover mask in [0, 1].
+  double snowlineM = 2400.0;    ///< Local equilibrium snowline elevation (m).
+  double talusMask = 0.0;       ///< Scree/talus apron mask in [0, 1].
+  double flowMask = 0.0;        ///< Rainwash/gully flow mask in [0, 1].
+  double weathering01 = 0.45;   ///< Chemical/physical weathering index in [0, 1].
+  double coastalDistNorm = 0.5; ///< Normalized coastal distance in [0, 1].
+};
+
+/// Evaluated local surface cover fields produced by a biome .surface.json DAG.
+struct SurfaceGridResult
+{
+  bool ok = false;
+  int stride = 0;
+  std::vector<std::string> errors;
+  std::vector<std::string> warnings;
+  double evalMs = 0.0; ///< Evaluation duration (ms).
+  std::vector<float> surfR, surfG, surfB;
+  std::vector<float> shoreR, shoreG, shoreB;
+  std::vector<float> waterR, waterG, waterB;
+  std::vector<float> soilDepthM;
+  std::vector<float> rockExposure;
+  std::vector<float> wetness;
+  std::vector<float> snowBias;
+  std::vector<float> vegCover;
+  std::vector<int> groundFabricId; ///< Procedural flat-ground fabric ID in [0, 7].
+  std::unordered_map<std::string, std::vector<double>> nodeOutputs;
 };
 
 const char* PinTypeToString(PinType t);
@@ -300,5 +347,11 @@ public:
                                  std::vector<double>* outGradXZ = nullptr);
 
   static PlanetGraphEvalResult EvaluatePlanetGraph(const std::string& graphJson, const PlanetCellInputs& planet, std::uint64_t seed);
+
+  static SurfaceGridResult EvaluateSurfaceGrid(const std::string& graphJson,
+                                               int stride,
+                                               const std::vector<SurfaceContextSample>& samples,
+                                               std::uint64_t seed,
+                                               bool keepNodeOutputs = false);
 };
 } // namespace Derivia::WorldGen

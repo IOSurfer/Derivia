@@ -318,16 +318,20 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
   out.weights.assign(nRules, 1.0);
 
   std::vector<double> cohMult(nRules, 1.0);
+  std::vector<uint8_t> ruleAllowLand(nRules, 1);
+  std::vector<uint8_t> ruleAllowOcean(nRules, 0);
+  bool hasAnyOceanRule = false;
   std::unordered_map<std::string, int> ruleByLfId;
   for (int k = 0; k < nRules; ++k)
     ruleByLfId[config.rules[k].landformId] = k;
 
-  // Stage A: evaluate suitability s_k(i) in [0, 1] for all rules.
+  // Stage A: evaluate suitability s_k(i) in [0, 1] for all rules (supports land, ocean, and any domains).
   for (int k = 0; k < nRules; ++k)
   {
     const auto& r = (k == overrideRuleIdx && overrideRule != nullptr) ? *overrideRule : config.rules[k];
     out.weights[k] = std::max(0.0, r.weight);
     cohMult[k] = std::clamp(r.coherenceMult, 0.0, 3.0);
+    std::string effDomain = r.domain.empty() ? std::string("land") : r.domain;
 
     const std::string* gJsonPtr = nullptr;
     if (k == overrideRuleIdx && overrideGraphJson != nullptr)
@@ -344,24 +348,52 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
       if (gr.ok && static_cast<int>(gr.suitability.size()) == nCells)
       {
         usedGraph = true;
+        if (!gr.outputDomain.empty())
+          effDomain = gr.outputDomain;
         if (gr.hasWeightOverride && !(k == overrideRuleIdx && overrideRule != nullptr))
           out.weights[k] = std::max(0.0, gr.outputWeight);
         if (gr.hasCoherenceOverride)
           cohMult[k] = std::clamp(gr.outputCoherence, 0.0, 3.0);
+        const bool aLand = (effDomain != "ocean");
+        const bool aOcean = (effDomain == "ocean" || effDomain == "any");
+        ruleAllowLand[k] = aLand ? 1 : 0;
+        ruleAllowOcean[k] = aOcean ? 1 : 0;
+        if (aOcean)
+          hasAnyOceanRule = true;
         for (int i = 0; i < nCells; ++i)
-          out.suits[static_cast<size_t>(k) * nCells + i] = planet.isLand[i] ? std::clamp(gr.suitability[i], 0.0, 1.0) : 0.0;
+        {
+          const bool okD = planet.isLand[i] ? aLand : aOcean;
+          out.suits[static_cast<size_t>(k) * nCells + i] = okD ? std::clamp(gr.suitability[i], 0.0, 1.0) : 0.0;
+        }
       }
     }
     if (!usedGraph)
     {
+      const bool aLand = (effDomain != "ocean");
+      const bool aOcean = (effDomain == "ocean" || effDomain == "any");
+      ruleAllowLand[k] = aLand ? 1 : 0;
+      ruleAllowOcean[k] = aOcean ? 1 : 0;
+      if (aOcean)
+        hasAnyOceanRule = true;
       for (int i = 0; i < nCells; ++i)
       {
-        if (!planet.isLand[i])
+        const bool okD = planet.isLand[i] ? aLand : aOcean;
+        if (!okD)
           continue;
         out.suits[static_cast<size_t>(k) * nCells + i] =
           ComputeLandformRuleSuitability(r, planet.tempC[i], planet.precipM[i], planet.elevM[i], planet.lithology[i], planet.weathering01[i], planet.coastalDistNorm[i]);
       }
     }
+  }
+
+  int fallbackLandRule = -1;
+  int fallbackOceanRule = -1;
+  for (int k = nRules - 1; k >= 0; --k)
+  {
+    if (fallbackLandRule < 0 && ruleAllowLand[k])
+      fallbackLandRule = k;
+    if (fallbackOceanRule < 0 && ruleAllowOcean[k])
+      fallbackOceanRule = k;
   }
 
   // Stage B: Pass 0 initial Softmax with mild 3D spherical coherence tie-breaker.
@@ -377,13 +409,19 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
 
   for (int i = 0; i < nCells; ++i)
   {
-    if (!planet.isLand[i])
+    const bool isL = (planet.isLand[i] != 0);
+    if (!isL && !hasAnyOceanRule)
       continue;
     const Eigen::Vector3d p3(planet.dirX[i] * freq, planet.dirY[i] * freq, planet.dirZ[i] * freq);
     double maxZ = -1e9;
     bool anyFeas = false;
     for (int k = 0; k < nRules; ++k)
     {
+      if (isL ? !ruleAllowLand[k] : !ruleAllowOcean[k])
+      {
+        logits[k] = -1e9;
+        continue;
+      }
       const double ws = out.suits[static_cast<size_t>(k) * nCells + i] * out.weights[k];
       if (ws <= 1e-6)
       {
@@ -399,7 +437,9 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
     }
     if (!anyFeas)
     {
-      curP[static_cast<size_t>(nRules - 1) * nCells + i] = 1.0;
+      const int fb = isL ? fallbackLandRule : fallbackOceanRule;
+      if (fb >= 0)
+        curP[static_cast<size_t>(fb) * nCells + i] = 1.0;
       continue;
     }
     double sumE = 0.0;
@@ -431,28 +471,29 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
       adjList[itF->second].push_back({ itT->second, a.bonus });
   }
 
-  // Stage C: Mean-Field Potts / cross-landform adjacency relaxation.
+  // Stage C: Mean-Field Potts / cross-rule adjacency relaxation (within same land/ocean domain).
   std::vector<double> nbMean(nRules, 0.0);
   for (int it = 0; it < mrfIters; ++it)
   {
     std::fill(nxtP.begin(), nxtP.end(), 0.0);
     for (int i = 0; i < nCells; ++i)
     {
-      if (!planet.isLand[i])
+      const bool isL = (planet.isLand[i] != 0);
+      if (!isL && !hasAnyOceanRule)
         continue;
       std::fill(nbMean.begin(), nbMean.end(), 0.0);
-      int landNb = 0;
+      int sameNb = 0;
       for (int nb : planet.neighbors[i])
       {
-        if (nb < 0 || nb >= nCells || !planet.isLand[nb])
+        if (nb < 0 || nb >= nCells || ((planet.isLand[nb] != 0) != isL))
           continue;
-        ++landNb;
+        ++sameNb;
         for (int k = 0; k < nRules; ++k)
           nbMean[k] += curP[static_cast<size_t>(k) * nCells + nb];
       }
-      if (landNb > 0)
+      if (sameNb > 0)
       {
-        const double invNb = 1.0 / static_cast<double>(landNb);
+        const double invNb = 1.0 / static_cast<double>(sameNb);
         for (int k = 0; k < nRules; ++k)
           nbMean[k] *= invNb;
       }
@@ -461,6 +502,11 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
       bool anyFeas = false;
       for (int k = 0; k < nRules; ++k)
       {
+        if (isL ? !ruleAllowLand[k] : !ruleAllowOcean[k])
+        {
+          logits[k] = -1e9;
+          continue;
+        }
         const double ws = out.suits[static_cast<size_t>(k) * nCells + i] * out.weights[k];
         if (ws <= 1e-6)
         {
@@ -478,7 +524,9 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
       }
       if (!anyFeas)
       {
-        nxtP[static_cast<size_t>(nRules - 1) * nCells + i] = 1.0;
+        const int fb = isL ? fallbackLandRule : fallbackOceanRule;
+        if (fb >= 0)
+          nxtP[static_cast<size_t>(fb) * nCells + i] = 1.0;
         continue;
       }
       double sumE = 0.0;
@@ -500,12 +548,15 @@ PlanetLandformField ComputePlanetLandformField(const LandformCompetitionConfig& 
 
   for (int i = 0; i < nCells; ++i)
   {
-    if (!planet.isLand[i])
+    const bool isL = (planet.isLand[i] != 0);
+    if (!isL && !hasAnyOceanRule)
       continue;
     double b1 = -1.0, b2 = -1.0;
     int i1 = -1, i2 = -1;
     for (int k = 0; k < nRules; ++k)
     {
+      if (isL ? !ruleAllowLand[k] : !ruleAllowOcean[k])
+        continue;
       const double p = out.probs[static_cast<size_t>(k) * nCells + i];
       if (p > b1)
       {
@@ -548,12 +599,15 @@ CellCompetitionReport ExplainPlanetCell(const LandformCompetitionConfig& config,
   rep.basin = cid < static_cast<int>(planet.basinEnclosure.size()) ? planet.basinEnclosure[cid] : 0.0;
   rep.rainShadow = cid < static_cast<int>(planet.rainShadow.size()) ? planet.rainShadow[cid] : 0.0;
   rep.riverOrder = cid < static_cast<int>(planet.riverOrder.size()) ? planet.riverOrder[cid] : 0.0;
+  rep.aridity = cid < static_cast<int>(planet.aridityIndex.size()) ? planet.aridityIndex[cid] : 1.0;
+  rep.oceanDepthM = cid < static_cast<int>(planet.oceanDepthM.size()) ? planet.oceanDepthM[cid] : 0.0;
 
   std::ostringstream oss;
   oss << "Cell #" << cid << " (" << (rep.isLand ? "Land" : "Ocean") << ")\n";
   oss << "  elev=" << std::fixed << std::setprecision(0) << rep.elevM << "m"
       << " temp=" << std::setprecision(1) << rep.tempC << "C"
-      << " precip=" << std::setprecision(2) << rep.precipM << "m\n";
+      << " precip=" << std::setprecision(2) << rep.precipM << "m"
+      << " aridity=" << std::setprecision(2) << rep.aridity << "\n";
   oss << "  TPI1=" << std::setprecision(0) << rep.tpi1 << "m Relief1=" << rep.relief1 << "m Basin=" << std::setprecision(2) << rep.basin << " Shadow=" << rep.rainShadow
       << " RivOrd=" << std::setprecision(0) << rep.riverOrder << "\n";
 

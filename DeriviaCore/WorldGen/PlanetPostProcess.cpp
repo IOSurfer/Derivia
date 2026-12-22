@@ -361,7 +361,7 @@ std::vector<std::vector<int>> BuildRoadCellIndex(const Math::SurfaceGrid& grid, 
   return cellRoads;
 }
 
-PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const PlanetDerivedData& derived)
+PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const PlanetDerivedData& derived, const WorldGenCatalogs* wg)
 {
   PlanetCellInputs pi{};
   const int n = grid.Size();
@@ -395,6 +395,11 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
   pi.iceThicknessM.resize(n);
   pi.windSpeedMS.resize(n);
   pi.subsidenceMS.resize(n);
+  pi.aridityIndex.resize(n);
+  pi.continentality.resize(n);
+  pi.oceanDepthM.resize(n);
+  pi.landformId.resize(n);
+  pi.landformTags.resize(n);
   for (int i = 0; i < n; ++i)
   {
     const auto& nbs = grid.Neighbors(i);
@@ -428,6 +433,23 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
     pi.iceThicknessM[i] = std::max(0.0, cs.iceThicknessMeters);
     pi.windSpeedMS[i] = cs.surfaceWindMS.norm();
     pi.subsidenceMS[i] = std::max(0.0, -cs.verticalWindMS);
+    const double tPos = std::max(0.0, cs.temperatureC + 5.0);
+    const double petM = std::max(0.18, 0.055 * tPos + 0.0022 * tPos * tPos);
+    pi.aridityIndex[i] = std::clamp(cs.precipitationMetersYr / petM, 0.0, 6.0);
+    const double midLatFactor = std::sin(std::clamp(pi.latitudeAbs[i] / 90.0, 0.0, 1.0) * std::numbers::pi);
+    pi.continentality[i] = pi.isLand[i] ? std::clamp(pi.coastalDistNorm[i] * (0.45 + 0.55 * midLatFactor), 0.0, 1.0) : 0.0;
+    pi.oceanDepthM[i] = pi.isLand[i] ? 0.0 : std::max(0.0, cs.waterDepthMeters > 0.0 ? cs.waterDepthMeters : -cs.elevationMeters);
+    if (wg && i < static_cast<int>(derived.cellLandformPrimary.size()))
+    {
+      const int lfRule = derived.cellLandformPrimary[i];
+      if (lfRule >= 0 && lfRule < static_cast<int>(wg->competition.rules.size()))
+      {
+        const std::string& lfId = wg->competition.rules[lfRule].landformId;
+        pi.landformId[i] = lfId;
+        if (const auto* lfDef = FindLandformById(*wg, lfId))
+          pi.landformTags[i] = lfDef->tags;
+      }
+    }
     if (pi.isLand[i] != 0)
     {
       const double drainSupply = std::clamp(std::log10(1.0 + std::max(0.0, cs.drainageAreaM2) / 1.0e8) / 4.0, 0.0, 1.0);
@@ -448,13 +470,26 @@ void RecomputePlanetLandforms(const Math::SurfaceGrid& grid, const Geo::Planetar
 {
   if (wg.competition.rules.empty())
     return;
-  const auto pi = BuildPlanetCellInputs(grid, surface, derived);
+  const auto pi = BuildPlanetCellInputs(grid, surface, derived, &wg);
   if (pi.nCells <= 0)
     return;
   auto field = ComputePlanetLandformField(wg.competition, pi, seed);
   derived.cellLandformPrimary = std::move(field.primaryRule);
   derived.cellLandformSecondary = std::move(field.secondaryRule);
   derived.cellLandformPrimaryWeight = std::move(field.primaryBlendWeight);
+}
+
+void RecomputePlanetBiomes(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, std::uint64_t seed, const WorldGenCatalogs& wg, PlanetDerivedData& derived)
+{
+  if (wg.biomeCompetition.rules.empty())
+    return;
+  const auto pi = BuildPlanetCellInputs(grid, surface, derived, &wg);
+  if (pi.nCells <= 0)
+    return;
+  auto field = ComputePlanetLandformField(wg.biomeCompetition, pi, seed ^ 0x42494F4DULL);
+  derived.cellBiomePrimary = std::move(field.primaryRule);
+  derived.cellBiomeSecondary = std::move(field.secondaryRule);
+  derived.cellBiomePrimaryWeight = std::move(field.primaryBlendWeight);
 }
 
 void RebuildPlanetSpatialIndices(PlanetDerivedData& derived)
@@ -594,6 +629,8 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
 
   if (wg && !wg->competition.rules.empty())
     RecomputePlanetLandforms(grid, surface, seed, *wg, derived);
+  if (wg && !wg->biomeCompetition.rules.empty())
+    RecomputePlanetBiomes(grid, surface, seed, *wg, derived);
 
   derived.placedWonders.clear();
   derived.wonderCandidateCounts.clear();

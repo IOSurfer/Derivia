@@ -118,6 +118,14 @@ struct BiomeDef
   float surfaceR = 0.30f, surfaceG = 0.60f, surfaceB = 0.32f;
   float shoreR = 0.82f, shoreG = 0.74f, shoreB = 0.52f;
   float snowR = 0.94f, snowG = 0.97f, snowB = 1.0f;
+  bool hasWaterTint = false;
+  float waterTintR = 0.11f, waterTintG = 0.48f, waterTintB = 0.68f;
+  int groundFabricId = 0;      ///< Procedural flat-ground fabric ID in [0, 7].
+  std::string domain = "land"; ///< Competition domain: "land" or "ocean".
+  std::string distGraphFile;
+  std::string distGraphJson;
+  std::string surfaceGraphFile;
+  std::string surfaceGraphJson;
   std::vector<std::string> tags;
 };
 
@@ -244,6 +252,7 @@ struct WorldGenCatalogs
   std::vector<PropDef> props;
   std::vector<WonderDef> wonders;
   LandformCompetitionConfig competition;
+  LandformCompetitionConfig biomeCompetition;
   std::vector<FloraBindingRule> floraRules;
   std::vector<BiomeFloraOverride> biomeFloraOverrides;
   std::vector<PropVibeRule> propRules;
@@ -279,6 +288,9 @@ const LithologyDef* FindLithologyForSource(const WorldGenCatalogs& wg, const std
 
 /// Find a landform catalog entry by ID (falling back to the first entry if present).
 const LandformDef* FindLandformById(const WorldGenCatalogs& wg, const std::string& id);
+
+/// Find a biome catalog entry by ID (returns nullptr if absent).
+const BiomeDef* FindBiomeById(const WorldGenCatalogs& wg, const std::string& id);
 
 /// Match the highest-priority biome envelope for a planetary cell surface.
 const BiomeDef* MatchWorldgenBiome(const WorldGenCatalogs& wg, const Geo::CellSurface& cs);

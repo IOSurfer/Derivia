@@ -128,6 +128,9 @@ struct PlanetDerivedData
   std::vector<int> cellLandformPrimary;
   std::vector<int> cellLandformSecondary;
   std::vector<double> cellLandformPrimaryWeight;
+  std::vector<int> cellBiomePrimary;
+  std::vector<int> cellBiomeSecondary;
+  std::vector<double> cellBiomePrimaryWeight;
   std::vector<PlacedWonder> placedWonders;
   std::vector<PlacedSettlementPad> placedSettlements;
   std::map<std::string, int> wonderCandidateCounts;
@@ -147,10 +150,13 @@ HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo:
 std::vector<std::vector<int>> BuildRoadCellIndex(const Math::SurfaceGrid& grid, const std::vector<Geo::RoadLink>& roads);
 
 /// Assemble flat PlanetCellInputs arrays for spherical rule-graph and MRF Softmax evaluation.
-PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const PlanetDerivedData& derived);
+PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const PlanetDerivedData& derived, const WorldGenCatalogs* wg = nullptr);
 
 /// Run full-planet landform competition and update primary/secondary winner arrays in derived.
 void RecomputePlanetLandforms(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, std::uint64_t seed, const WorldGenCatalogs& wg, PlanetDerivedData& derived);
+
+/// Run full-planet terrestrial + marine biome competition and update primary/secondary winner arrays in derived.
+void RecomputePlanetBiomes(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, std::uint64_t seed, const WorldGenCatalogs& wg, PlanetDerivedData& derived);
 
 /// Populate topology, weathering, geochemistry, alteration/vein signatures, landforms, wonders, and settlement pads.
 void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,

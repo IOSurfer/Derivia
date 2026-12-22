@@ -110,6 +110,11 @@ struct SampleDetail
   float iceThicknessM = 0.0f;
   float iceMask = 0.0f;
   std::array<float, 3> waterTintRgb{ 0.11f, 0.48f, 0.68f }; ///< Smooth biome-driven river/lake water color (sRGB).
+  int groundFabricId = 0;                                   ///< Procedural flat-ground fabric ID in [0, 7].
+  float groundWetness = 0.0f;                               ///< Local surface cover wetness in [0, 1].
+  float soilDepthM = 0.8f;                                  ///< Local biome-driven soil depth (m).
+  float rockExposureBias = 0.0f;                            ///< Local surface cover rock exposure adjustment in [-0.5, 0.5].
+  float snowBias = 0.0f;                                    ///< Local snow cover offset in [-0.5, 0.5].
   double landformPrimaryWeight = 1.0;
   struct LandformBlendWeight
   {
@@ -118,6 +123,13 @@ struct SampleDetail
   };
   int landformBlendCount = 0;
   std::array<LandformBlendWeight, 4> landformBlends{};
+  struct BiomeBlendWeight
+  {
+    std::string biomeId;
+    double weight = 0.0;
+  };
+  int biomeBlendCount = 0;
+  std::array<BiomeBlendWeight, 4> biomeBlends{};
   BlendedStrategy strategy{};
 };
 
@@ -239,6 +251,11 @@ struct ChunkData
   std::vector<float> iceMasks;
   std::vector<float> localTempsC;
   std::vector<std::array<float, 3>> waterTints;
+  std::vector<int> groundFabricIds;
+  std::vector<float> groundWetnesses;
+  std::vector<float> soilDepthsM;
+  std::vector<float> rockExposureBiases;
+  std::vector<float> snowBiases;
 
   int midCell = 0;
   SampleDetail midDetail{};

@@ -309,6 +309,43 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       ReadRgb3(j, "surface_rgb", b.surfaceR, b.surfaceG, b.surfaceB);
       ReadRgb3(j, "shore_rgb", b.shoreR, b.shoreG, b.shoreB);
       ReadRgb3(j, "snow_rgb", b.snowR, b.snowG, b.snowB);
+      ReadRgb3(j, "water_tint_rgb", b.waterTintR, b.waterTintG, b.waterTintB, &b.hasWaterTint);
+      b.groundFabricId = std::clamp(j.value("ground_fabric_id", 0), 0, 7);
+      b.domain = j.value("domain", "land");
+      const fs::path bioDistDir = root / "biomes_dist";
+      const fs::path surfDir = root / "surfaces";
+      if (j.contains("dist_graph_file") && j["dist_graph_file"].is_string())
+      {
+        b.distGraphFile = j["dist_graph_file"].get<std::string>();
+        const fs::path gp = bioDistDir / b.distGraphFile;
+        if (fs::exists(gp))
+          b.distGraphJson = ReadFileText(gp);
+      }
+      else
+      {
+        const fs::path autoGp = bioDistDir / (b.id + ".biome.dist.json");
+        if (fs::exists(autoGp))
+        {
+          b.distGraphFile = b.id + ".biome.dist.json";
+          b.distGraphJson = ReadFileText(autoGp);
+        }
+      }
+      if (j.contains("surface_graph_file") && j["surface_graph_file"].is_string())
+      {
+        b.surfaceGraphFile = j["surface_graph_file"].get<std::string>();
+        const fs::path sp = surfDir / b.surfaceGraphFile;
+        if (fs::exists(sp))
+          b.surfaceGraphJson = ReadFileText(sp);
+      }
+      else
+      {
+        const fs::path autoSp = surfDir / (b.id + ".surface.json");
+        if (fs::exists(autoSp))
+        {
+          b.surfaceGraphFile = b.id + ".surface.json";
+          b.surfaceGraphJson = ReadFileText(autoSp);
+        }
+      }
       wg.biomes.push_back(std::move(b));
     }
   }
@@ -515,7 +552,100 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
         }
       }
       ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+      r.domain = j.value("domain", "land");
       wg.competition.rules.push_back(std::move(r));
+    }
+  }
+  // Biome competition: load optional bindings/biome_selection.json and auto-fill remaining biomes from biomes.json.
+  {
+    wg.biomeCompetition.competitionTemp = 0.26;
+    wg.biomeCompetition.coherenceFreq = 2.2;
+    wg.biomeCompetition.mrfIterations = 2;
+    wg.biomeCompetition.mrfCoherence = 1.15;
+    wg.biomeCompetition.mrfAdjacencyStrength = 0.55;
+    std::map<std::string, bool> seenBiomeRules;
+    const fs::path bioDistDir = root / "biomes_dist";
+    if (fs::exists(bindDir / "biome_selection.json"))
+    {
+      const auto doc = Json::parse(ReadFileText(bindDir / "biome_selection.json"));
+      wg.biomeCompetition.competitionTemp = std::clamp(doc.value("competition_temp", 0.26), 0.08, 1.5);
+      wg.biomeCompetition.coherenceFreq = std::clamp(doc.value("coherence_freq", 2.2), 0.5, 10.0);
+      wg.biomeCompetition.mrfIterations = std::clamp(doc.value("mrf_iterations", 2), 0, 5);
+      wg.biomeCompetition.mrfCoherence = std::clamp(doc.value("mrf_coherence", 1.15), 0.0, 5.0);
+      wg.biomeCompetition.mrfAdjacencyStrength = std::clamp(doc.value("mrf_adjacency_strength", 0.55), 0.0, 4.0);
+      for (const auto& ja : doc.value("adjacency_affinities", Json::array()))
+      {
+        if (!ja.is_object())
+          continue;
+        LandformAdjacency adj{};
+        adj.fromId = ja.value("from", "");
+        adj.toId = ja.value("to", "");
+        adj.bonus = std::clamp(ja.value("bonus", 0.0), -3.0, 3.0);
+        if (!adj.fromId.empty() && !adj.toId.empty())
+          wg.biomeCompetition.adjacencies.push_back(std::move(adj));
+      }
+      for (const auto& j : doc.value("rules", Json::array()))
+      {
+        LandformRuleSpec r{};
+        r.id = j.value("id", "");
+        r.landformId = j.value("biome_id", j.value("id", ""));
+        r.priority = j.value("priority", 50);
+        r.weight = j.contains("weight") ? std::max(0.0, j["weight"].get<double>()) : (0.55 + static_cast<double>(r.priority) / 120.0);
+        r.coherenceMult = std::clamp(j.value("coherence_mult", 1.0), 0.0, 3.0);
+        r.tempMarginC = std::max(0.5, j.value("temp_margin_c", 4.0));
+        r.precipMarginM = std::max(0.04, j.value("precip_margin_m", 0.22));
+        r.elevMarginM = std::max(20.0, j.value("elev_margin_m", 240.0));
+        r.domain = j.value("domain", "land");
+        if (j.contains("dist_graph_file") && j["dist_graph_file"].is_string())
+        {
+          r.distGraphFile = j["dist_graph_file"].get<std::string>();
+          const fs::path gp = bioDistDir / r.distGraphFile;
+          if (fs::exists(gp))
+            r.distGraphJson = ReadFileText(gp);
+        }
+        else
+        {
+          const fs::path autoGp = bioDistDir / (r.landformId + ".biome.dist.json");
+          if (fs::exists(autoGp))
+          {
+            r.distGraphFile = r.landformId + ".biome.dist.json";
+            r.distGraphJson = ReadFileText(autoGp);
+          }
+        }
+        ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
+        seenBiomeRules[r.landformId] = true;
+        wg.biomeCompetition.rules.push_back(std::move(r));
+      }
+    }
+    for (const auto& b : wg.biomes)
+    {
+      if (seenBiomeRules.count(b.id))
+        continue;
+      LandformRuleSpec r{};
+      r.id = "biome_" + b.id;
+      r.landformId = b.id;
+      r.priority = b.priority;
+      r.weight = (b.priority <= 5) ? 0.35 : (0.65 + static_cast<double>(b.priority) / 140.0);
+      r.coherenceMult = 1.0;
+      r.tempMarginC = 3.5;
+      r.precipMarginM = 0.20;
+      r.elevMarginM = 220.0;
+      r.domain = b.domain.empty() ? std::string("land") : b.domain;
+      r.distGraphFile = b.distGraphFile;
+      r.distGraphJson = b.distGraphJson;
+      r.pred.hasMinTemp = b.hasMinTemp;
+      r.pred.minTempC = b.minTempC;
+      r.pred.hasMaxTemp = b.hasMaxTemp;
+      r.pred.maxTempC = b.maxTempC;
+      r.pred.hasMinPrecip = b.hasMinPrecip;
+      r.pred.minPrecipM = b.minPrecipM;
+      r.pred.hasMaxPrecip = b.hasMaxPrecip;
+      r.pred.maxPrecipM = b.maxPrecipM;
+      r.pred.hasMinElev = b.hasMinElev;
+      r.pred.minElevM = b.minElevM;
+      r.pred.hasMaxElev = b.hasMaxElev;
+      r.pred.maxElevM = b.maxElevM;
+      wg.biomeCompetition.rules.push_back(std::move(r));
     }
   }
   if (fs::exists(bindDir / "flora_distribution.json"))
@@ -707,6 +837,14 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvBool(h, b.hasMaxPrecip);
     FnvDouble(h, b.maxPrecipM);
     FnvDouble(h, b.soilDepthM);
+    FnvStr(h, b.domain);
+    FnvInt(h, b.groundFabricId);
+    FnvBool(h, b.hasWaterTint);
+    FnvDouble(h, b.waterTintR);
+    FnvDouble(h, b.waterTintG);
+    FnvDouble(h, b.waterTintB);
+    FnvStr(h, b.distGraphJson);
+    FnvStr(h, b.surfaceGraphJson);
     FnvStrVec(h, b.tags);
   }
 
@@ -890,11 +1028,25 @@ const LandformDef* FindLandformById(const WorldGenCatalogs& wg, const std::strin
   return wg.landforms.empty() ? nullptr : &wg.landforms.front();
 }
 
+const BiomeDef* FindBiomeById(const WorldGenCatalogs& wg, const std::string& id)
+{
+  for (const auto& b : wg.biomes)
+    if (b.id == id)
+      return &b;
+  return nullptr;
+}
+
 const BiomeDef* MatchWorldgenBiome(const WorldGenCatalogs& wg, const Geo::CellSurface& cs)
 {
+  const bool isOcean = (cs.waterDepthMeters > 0.0 || cs.elevationMeters <= 0.0);
   const BiomeDef* best = nullptr;
+  const BiomeDef* fallbackDomain = nullptr;
   for (const auto& b : wg.biomes)
   {
+    const bool bIsOcean = (b.domain == "ocean");
+    if (isOcean != bIsOcean)
+      continue;
+    fallbackDomain = &b;
     if (b.hasMinTemp && cs.temperatureC < b.minTempC)
       continue;
     if (b.hasMaxTemp && cs.temperatureC > b.maxTempC)
@@ -910,7 +1062,11 @@ const BiomeDef* MatchWorldgenBiome(const WorldGenCatalogs& wg, const Geo::CellSu
     if (!best || b.priority > best->priority)
       best = &b;
   }
-  return best ? best : (wg.biomes.empty() ? nullptr : &wg.biomes.back());
+  if (best)
+    return best;
+  if (fallbackDomain)
+    return fallbackDomain;
+  return wg.biomes.empty() ? nullptr : &wg.biomes.back();
 }
 
 const TerrainRule& MatchTerrainRule(const std::vector<TerrainRule>& rules, const Geo::CellSurface& cs, const std::string& biomeId, const std::string& lith)

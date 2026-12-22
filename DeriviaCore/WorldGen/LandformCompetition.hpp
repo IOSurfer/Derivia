@@ -38,8 +38,9 @@ struct LandformRuleSpec
   bool hasMaxCoastal = false;
   double maxCoastal = 1.0;
   double coherenceMult = 1.0;
-  std::string distGraphFile; ///< Optional filename relative to distributions/.
-  std::string distGraphJson; ///< Optional spherical distribution rule graph JSON.
+  std::string domain = "land"; ///< Competition domain: "land", "ocean", or "any".
+  std::string distGraphFile;   ///< Optional filename relative to distributions/.
+  std::string distGraphJson;   ///< Optional spherical distribution rule graph JSON.
   EnvPredicate pred;
 };
 
@@ -130,6 +131,8 @@ struct CellCompetitionReport
   double basin = 0.0;
   double rainShadow = 0.0;
   double riverOrder = 0.0;
+  double aridity = 0.0;
+  double oceanDepthM = 0.0;
   std::vector<std::pair<std::string, double>> nodeValues;
   std::vector<CellRankingEntry> rankings;
   std::string summary;

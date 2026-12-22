@@ -1708,3 +1708,202 @@ TEST_CASE("Polyline rivers stay unbroken across meander bends, carve coastal est
   for (double h : shelfChunk.heights)
     CHECK(h < 0.0);
 }
+
+TEST_CASE("BiomeCompetition handles terrestrial and marine domains and SurfaceGraph drives local cover")
+{
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(nCells);
+  for (int i = 0; i < nCells; ++i)
+  {
+    const auto d = grid.Center(i).normalized();
+    const double latDeg = std::asin(std::clamp(d.z(), -1.0, 1.0)) * 180.0 / std::numbers::pi;
+    const bool isLand = (d.x() > 0.0);
+    surf.cells[i].elevationMeters = isLand ? 420.0 : ((std::abs(d.x()) < 0.25) ? -45.0 : -2400.0);
+    surf.cells[i].waterDepthMeters = isLand ? 0.0 : -surf.cells[i].elevationMeters;
+    surf.cells[i].temperatureC = 28.0 - 0.55 * std::abs(latDeg);
+    surf.cells[i].precipitationMetersYr = (std::abs(latDeg) < 20.0) ? 2.4 : 0.25;
+  }
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.55);
+  drv.cellSourceLith.assign(nCells, "Sedimentary");
+
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  LandformDef lf0{};
+  lf0.id = "alluvial_river_plain";
+  lf0.tags = { "fluvial", "wetland" };
+  wg.landforms = { lf0 };
+  LandformRuleSpec lfR{};
+  lfR.id = "r_lf0";
+  lfR.landformId = "alluvial_river_plain";
+  wg.competition.rules = { lfR };
+  drv.cellLandformPrimary.assign(nCells, 0);
+
+  BiomeDef bRain{};
+  bRain.id = "tropical_rainforest";
+  bRain.domain = "land";
+  bRain.groundFabricId = 2;
+  bRain.hasWaterTint = true;
+  bRain.waterTintR = 0.24f;
+  bRain.waterTintG = 0.42f;
+  bRain.waterTintB = 0.30f;
+  bRain.surfaceGraphJson = R"json({
+    "nodes":[
+      {"id":"ctx","type":"InputSurfaceContext"},
+      {"id":"veg","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":2.0,"max_val":16.0}},
+      {"id":"wet","type":"CustomExpr","params":{"expr":"clamp(a + b * 0.6, 0.0, 1.0)"}},
+      {"id":"out","type":"OutputSurface","params":{"veg_r":0.14,"veg_g":0.52,"veg_b":0.24,"dry_r":0.56,"dry_g":0.50,"dry_b":0.42,"wet_r":0.16,"wet_g":0.30,"wet_b":0.18,"water_r":0.22,"water_g":0.44,"water_b":0.32,"ground_fabric_id":2,"soil_base_m":2.0}}
+    ],
+    "edges":[
+      {"from_node":"ctx","from_pin":"local_temp_c","to_node":"veg","to_pin":"field"},
+      {"from_node":"ctx","from_pin":"river_mask","to_node":"wet","to_pin":"a"},
+      {"from_node":"ctx","from_pin":"valley_mask","to_node":"wet","to_pin":"b"},
+      {"from_node":"veg","from_pin":"fitness","to_node":"out","to_pin":"veg_cover"},
+      {"from_node":"wet","from_pin":"out","to_node":"out","to_pin":"wetness"}
+    ]
+  })json";
+
+  BiomeDef bDes{};
+  bDes.id = "hot_desert";
+  bDes.domain = "land";
+  bDes.groundFabricId = 4;
+
+  BiomeDef bCoral{};
+  bCoral.id = "tropical_coral_shelf";
+  bCoral.domain = "ocean";
+  bCoral.groundFabricId = 4;
+
+  BiomeDef bDeep{};
+  bDeep.id = "pelagic_deep_ocean";
+  bDeep.domain = "ocean";
+  bDeep.groundFabricId = 0;
+
+  wg.biomes = { bRain, bDes, bCoral, bDeep };
+
+  LandformRuleSpec brRain{};
+  brRain.id = "b_rain";
+  brRain.landformId = "tropical_rainforest";
+  brRain.domain = "land";
+  brRain.distGraphJson = R"json({
+    "nodes":[
+      {"id":"c","type":"InputPlanetCell"},
+      {"id":"lm","type":"InputLandformMask","params":{"tag":"wetland","fallback_floor":0.7}},
+      {"id":"tr","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":16.0,"max_val":24.0}},
+      {"id":"ar","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":0.6,"max_val":1.5}},
+      {"id":"comb","type":"CustomExpr","params":{"expr":"clamp(a * b * c, 0.0, 1.0)"}},
+      {"id":"o","type":"OutputSuitability","params":{"weight":1.6,"coherence":1.2,"domain":"land"}}
+    ],
+    "edges":[
+      {"from_node":"c","from_pin":"temp_c","to_node":"tr","to_pin":"field"},
+      {"from_node":"c","from_pin":"aridity_index","to_node":"ar","to_pin":"field"},
+      {"from_node":"tr","from_pin":"fitness","to_node":"comb","to_pin":"a"},
+      {"from_node":"ar","from_pin":"fitness","to_node":"comb","to_pin":"b"},
+      {"from_node":"lm","from_pin":"match","to_node":"comb","to_pin":"c"},
+      {"from_node":"comb","from_pin":"out","to_node":"o","to_pin":"suitability"}
+    ]
+  })json";
+
+  LandformRuleSpec brDes{};
+  brDes.id = "b_des";
+  brDes.landformId = "hot_desert";
+  brDes.domain = "land";
+  brDes.pred.hasMaxPrecip = true;
+  brDes.pred.maxPrecipM = 0.6;
+
+  LandformRuleSpec brCoral{};
+  brCoral.id = "b_coral";
+  brCoral.landformId = "tropical_coral_shelf";
+  brCoral.domain = "ocean";
+  brCoral.distGraphJson = R"json({
+    "nodes":[
+      {"id":"c","type":"InputPlanetCell"},
+      {"id":"tr","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":18.0,"max_val":24.0}},
+      {"id":"dr","type":"ResponseCurve","params":{"mode":"ramp_down","min_val":40.0,"max_val":350.0}},
+      {"id":"comb","type":"CustomExpr","params":{"expr":"clamp(a * b, 0.0, 1.0)"}},
+      {"id":"o","type":"OutputSuitability","params":{"weight":1.8,"coherence":1.2,"domain":"ocean"}}
+    ],
+    "edges":[
+      {"from_node":"c","from_pin":"temp_c","to_node":"tr","to_pin":"field"},
+      {"from_node":"c","from_pin":"ocean_depth_m","to_node":"dr","to_pin":"field"},
+      {"from_node":"tr","from_pin":"fitness","to_node":"comb","to_pin":"a"},
+      {"from_node":"dr","from_pin":"fitness","to_node":"comb","to_pin":"b"},
+      {"from_node":"comb","from_pin":"out","to_node":"o","to_pin":"suitability"}
+    ]
+  })json";
+
+  LandformRuleSpec brDeep{};
+  brDeep.id = "b_deep";
+  brDeep.landformId = "pelagic_deep_ocean";
+  brDeep.domain = "ocean";
+
+  wg.biomeCompetition.rules = { brRain, brDes, brCoral, brDeep };
+
+  RecomputePlanetBiomes(grid, surf, 20261222ULL, wg, drv);
+  CHECK(static_cast<int>(drv.cellBiomePrimary.size()) == nCells);
+
+  int rainWins = 0, desWins = 0, coralWins = 0, deepWins = 0;
+  int rainCell = -1;
+  for (int i = 0; i < nCells; ++i)
+  {
+    const int r = drv.cellBiomePrimary[i];
+    CHECK(r >= 0);
+    if (surf.cells[i].elevationMeters > 0.0)
+    {
+      CHECK((r == 0 || r == 1));
+      if (r == 0)
+      {
+        ++rainWins;
+        if (rainCell < 0)
+          rainCell = i;
+      }
+      else
+        ++desWins;
+    }
+    else
+    {
+      CHECK((r == 2 || r == 3));
+      if (r == 2)
+        ++coralWins;
+      else
+        ++deepWins;
+    }
+  }
+  CHECK(rainWins > 0);
+  CHECK(desWins > 0);
+  CHECK(coralWins > 0);
+  CHECK(deepWins > 0);
+
+  // Verify EvaluateSurfaceGrid vertical temperature response & BuildChunkData integration
+  std::vector<SurfaceContextSample> samples(2);
+  samples[0].localTempC = 24.0;
+  samples[0].valleyMask = 0.8;
+  samples[1].localTempC = 0.0;
+  samples[1].valleyMask = 0.0;
+  const auto sg = RuleGraphEngine::EvaluateSurfaceGrid(bRain.surfaceGraphJson, 2, samples, 42ULL, true);
+  CHECK(sg.ok);
+  CHECK(sg.groundFabricId[0] == 2);
+  CHECK(sg.vegCover[0] > 0.9f);
+  CHECK(sg.vegCover[1] < 0.05f);
+  CHECK(sg.surfG[0] > sg.surfR[0]);
+  CHECK(sg.surfR[1] > sg.surfB[1]);
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+  const auto frame = BuildTangentFrame(grid, rainCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto cd = BuildChunkData(tctx, frame, 0, 0, 128.0, 12, 1.0, 42ULL, false, false);
+  const int cIdx = (cd.resolution / 2) * cd.stride + (cd.resolution / 2);
+  CHECK(cd.groundFabricIds[cIdx] == 2);
+  const auto auth = SampleAuthoritativeSurface(tctx, frame, 64.0, 64.0, 1.0, 42ULL);
+  CHECK(auth.groundFabricId == 2);
+  CHECK(std::abs(auth.soilDepthM - cd.soilDepthsM[cIdx]) < 0.25f);
+}
