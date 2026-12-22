@@ -1498,6 +1498,27 @@ TEST_CASE("Cryosphere freezing turns polar sea and sub-zero water into solid ice
   }
   CHECK(frozenCount > static_cast<int>(cdIce.heights.size()) / 2);
 
+  // SampleAuthoritativeSurface must match BuildChunkData bit-for-bit on frozen polar sea ice,
+  // and neither impostors nor flora spawns may be emitted on frozen sea ice!
+  const auto authIce = SampleAuthoritativeSurface(tctx, frameIce, cdIce.x0 + 128.0, cdIce.z0 + 128.0, 1.0, 42ULL);
+  const int midIceIdx = 8 * 17 + 8;
+  CHECK(authIce.iceMask == Catch::Approx(cdIce.iceMasks[midIceIdx]).margin(1e-4));
+  CHECK(authIce.height == Catch::Approx(cdIce.heights[midIceIdx]).margin(1e-4));
+  CHECK(authIce.localTempC < 0.0f);
+
+  WorldGenCatalogs wgIce{};
+  wgIce.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  FloraDef tundraTree{};
+  tundraTree.id = "alpine_larch";
+  tundraTree.heightM = 10.0;
+  tundraTree.tags = { "conifer", "tree" };
+  wgIce.flora.push_back(tundraTree);
+  WorldTerrainContext iceFloraCtx = tctx;
+  iceFloraCtx.worldgen = &wgIce;
+  const auto cdIceSpawns = BuildChunkData(iceFloraCtx, frameIce, 1, 1, 128.0, 16, 1.0, 42ULL, true, true);
+  CHECK(cdIceSpawns.impostors.empty());
+  CHECK(cdIceSpawns.spawns.empty());
+
   // Tectonic strike and deflected wind vary smoothly across distant points on the globe
   const auto frameA = BuildTangentFrame(grid, 0, tctx.radiusMeters, tctx.horizontalScale);
   const auto det1 = SampleWorldSurface(tctx, frameA, 0.0, 0.0, 1.0, 42ULL);
