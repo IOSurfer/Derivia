@@ -2428,6 +2428,7 @@ Geomorph::LocalFrame MakeLocalFrame(const MacroCellSample& ms, double wx, double
   lf.windSpeed = ms.windSpeedMS;
   lf.riverFlowX = ms.riverFlowX;
   lf.riverFlowZ = ms.riverFlowZ;
+  lf.riverSignedDistM = ms.riverSignedDistM;
   lf.riverMask = std::max(ms.riverMask, ms.valleyMask);
   if (axisCache && axisCache->sampleMacro && *axisCache->sampleMacro)
   {

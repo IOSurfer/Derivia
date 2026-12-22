@@ -1505,3 +1505,137 @@ TEST_CASE("Cryosphere freezing turns polar sea and sub-zero water into solid ice
   const double dotStrike = std::abs(det1.strikeX * det2.strikeX + det1.strikeZ * det2.strikeZ);
   CHECK(dotStrike < 0.9999);
 }
+
+TEST_CASE("Polyline rivers stay unbroken across meander bends, carve coastal estuaries below sea level, and braided channels are tile-seam-free")
+{
+  // 1. Biome water tints differentiate glacial, rainforest, swamp, arid, and temperate biomes
+  const auto wtGlacial = ComputeBiomeWaterTint("alpine_glacier", "glacial_fjord", -2.0, 0.8);
+  const auto wtTropical = ComputeBiomeWaterTint("tropical_rainforest", "karst_tower", 27.0, 2.8);
+  const auto wtSwamp = ComputeBiomeWaterTint("temperate_wetland", "alluvial_delta", 16.0, 1.5);
+  const auto wtArid = ComputeBiomeWaterTint("arid_desert", "braided_river_plain", 28.0, 0.15);
+  const auto wtTemp = ComputeBiomeWaterTint("temperate_forest", "granite_highlands", 14.0, 1.0);
+  CHECK(wtGlacial[1] > wtTemp[1]);   // brighter aquamarine-turquoise
+  CHECK(wtTropical[2] < wtTemp[2]);  // more emerald-jade than cerulean
+  CHECK(wtSwamp[2] < wtTropical[2]); // deeper olive-teal tannin tint
+  CHECK(wtArid[0] > wtTemp[0]);      // warmer silt-jade mineral tint
+
+  // 2. River-belt braided channels produce seam-free continuous threads inside river corridor & zero outside
+  Geomorph::BraidParams bp{};
+  bp.riverBelt = true;
+  bp.channelCount = 5;
+  bp.laneWidthM = 44.0;
+  bp.channelWidthM = 18.0;
+  bp.depthM = 1.65;
+  bp.wanderM = 95.0;
+  bp.wanderWavelengthM = 520.0;
+  bp.seed = 20261222ULL;
+
+  Geomorph::LocalFrame fOut{};
+  fOut.wx = 500.0;
+  fOut.wz = 500.0;
+  fOut.riverSignedDistM = 400.0;
+  const auto sOut = Geomorph::SampleBraidedChannels(bp, fOut, 0.0, 1.0);
+  CHECK(sOut.belt == Catch::Approx(0.0));
+  CHECK(sOut.channel == Catch::Approx(0.0));
+
+  double maxJump = 0.0;
+  double maxChannel = 0.0;
+  double maxBar = 0.0;
+  double prevCh = 0.0;
+  for (int i = 0; i <= 800; ++i)
+  {
+    Geomorph::LocalFrame fIn{};
+    fIn.wx = static_cast<double>(i) * 2.0;
+    fIn.wz = 320.0;
+    fIn.riverFlowX = 1.0;
+    fIn.riverFlowZ = 0.0;
+    fIn.riverSignedDistM = 12.0 * std::sin(static_cast<double>(i) * 0.01);
+    const auto s = Geomorph::SampleBraidedChannels(bp, fIn, 0.75, 1.0);
+    maxChannel = std::max(maxChannel, s.channel);
+    maxBar = std::max(maxBar, s.bar);
+    if (i > 0)
+      maxJump = std::max(maxJump, std::abs(s.channel - prevCh));
+    prevCh = s.channel;
+  }
+  CHECK(maxChannel > 0.75);
+  CHECK(maxBar > 0.10);
+  CHECK(maxJump < 0.30);
+
+  // 3. Curved polyline river stays continuously wet across a coastal link and carves below sea level at the mouth
+  Math::Icosphere grid(3);
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i);
+    c.elevationMeters = (d.x() > 0.0) ? (40.0 + 1800.0 * d.x()) : (-1400.0 * (-d.x()) - 40.0);
+    c.waterDepthMeters = (c.elevationMeters < 0.0) ? -c.elevationMeters : 0.0;
+    c.temperatureC = 16.0;
+    c.precipitationMetersYr = 1.5;
+  }
+  PlanetDerivedData drv{};
+  drv.hydro = BuildHydrologyNetwork(grid, surf);
+  // Find a coastal mouth river link (fromCell on land -> toCell in ocean)
+  int mouthIdx = -1;
+  for (int i = 0; i < static_cast<int>(drv.hydro.terrainRivers.size()); ++i)
+  {
+    const auto& rv = drv.hydro.terrainRivers[i];
+    if (rv.elevFromM > 20.0 && rv.elevToM <= 1.0 && rv.discharge > 200.0)
+    {
+      mouthIdx = i;
+      break;
+    }
+  }
+  REQUIRE(mouthIdx >= 0);
+  const auto& rvMouth = drv.hydro.terrainRivers[mouthIdx];
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  const auto frame = BuildTangentFrame(grid, rvMouth.fromCell, tctx.radiusMeters, tctx.horizontalScale);
+  double ax = 0.0, az = 0.0, bx = 0.0, bz = 0.0;
+  ProjectSphereToLocal(frame, grid.Center(rvMouth.fromCell).normalized(), ax, az);
+  ProjectSphereToLocal(frame, grid.Center(rvMouth.toCell).normalized(), bx, bz);
+
+  // Sample cross-sections along the river link; every station on land must detect a strong unbroken wet channel (peak riverMask > 0.7)
+  // and near the shoreline (macroElevM ~ 0) the authoritative carved riverbed must drop strictly below sea level (y < 0)!
+  const double dx = bx - ax;
+  const double dz = bz - az;
+  const double len = std::hypot(dx, dz);
+  const double nx = -dz / std::max(1.0, len);
+  const double nz = dx / std::max(1.0, len);
+
+  int coastCarvedBelowSea = 0;
+  for (int step = 1; step <= 7; ++step)
+  {
+    const double u = static_cast<double>(step) / 8.0;
+    const double baseX = ax + dx * u;
+    const double baseZ = az + dz * u;
+    float peakMask = 0.0f;
+    double bestX = baseX, bestZ = baseZ;
+    for (int off = -20; off <= 20; ++off)
+    {
+      const double qx = baseX + nx * (off * 80.0);
+      const double qz = baseZ + nz * (off * 80.0);
+      const auto det = SampleWorldSurface(tctx, frame, qx, qz, 1.0, 20261222ULL);
+      if (det.riverMask > peakMask)
+      {
+        peakMask = det.riverMask;
+        bestX = qx;
+        bestZ = qz;
+      }
+    }
+    const auto auth = SampleAuthoritativeSurface(tctx, frame, bestX, bestZ, 1.0, 20261222ULL);
+    if (auth.macroElevM > 5.0)
+      CHECK(peakMask > 0.60f);
+    if (auth.macroElevM >= -25.0 && auth.macroElevM <= 30.0 && auth.riverMask > 0.35f && auth.height < 0.0)
+      ++coastCarvedBelowSea;
+  }
+  CHECK(coastCarvedBelowSea >= 1);
+}

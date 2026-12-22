@@ -108,6 +108,7 @@ struct SampleDetail
   float localTempC = 14.0f;
   float iceThicknessM = 0.0f;
   float iceMask = 0.0f;
+  std::array<float, 3> waterTintRgb{ 0.11f, 0.48f, 0.68f }; ///< Smooth biome-driven river/lake water color (sRGB).
   double landformPrimaryWeight = 1.0;
   struct LandformBlendWeight
   {
@@ -196,6 +197,7 @@ struct ChunkData
   std::vector<Eigen::Vector3f> smoothNormals;
   std::vector<int> cellIds;
   std::vector<float> riverMasks;
+  std::vector<float> valleyMasks;
   std::vector<float> roadMasks;
   std::vector<float> settlePadBlends;
   std::vector<double> riverWaterYs;
@@ -235,12 +237,16 @@ struct ChunkData
   std::vector<float> windSpeeds;
   std::vector<float> iceMasks;
   std::vector<float> localTempsC;
+  std::vector<std::array<float, 3>> waterTints;
 
   int midCell = 0;
   SampleDetail midDetail{};
   std::vector<ChunkSpawnInstance> spawns;
   std::vector<ChunkImpostorInstance> impostors;
 };
+
+/// Compute biome- & landform-aware river/lake water tint (sRGB, harmonious with shallow ocean).
+std::array<float, 3> ComputeBiomeWaterTint(const std::string& biomeId, const std::string& landformId, double tempC, double precipM);
 
 /// Interpolate legacy terrain rule parameters around dirUnit using inverse-cube weights.
 BlendedStrategy EvaluateBlendedStrategy(const Math::SurfaceGrid& grid,

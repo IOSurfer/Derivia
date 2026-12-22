@@ -323,41 +323,95 @@ FoldSample SampleFoldRidges(const FoldParams& p, const LocalFrame& f, double amp
 }
 
 // ---------------------------------------------------------------------------------------
-// Braided river plain: origin-invariant flow-patch channels separated by gravel bars.
+// Braided river plain: continuous anastomosing threads separated by elongated gravel bars.
+// In river-belt mode, evaluates directly in continuous curvilinear river coordinates (u, v)
+// with world-space FBM wandering -- completely eliminating 2x2 flow-patch diagonal seams and
+// disconnected worm fragments while confining channels strictly inside the valley corridor.
 BraidSample SampleBraidedChannels(const BraidParams& p, const LocalFrame& f, double riverMask, double widthScale)
 {
   const int n = std::clamp(p.channelCount, 1, 12);
   const double lane = std::max(8.0, p.laneWidthM);
-  const double period = lane * static_cast<double>(n);
   const double w = std::max(2.0, p.channelWidthM * std::clamp(widthScale, 0.3, 3.0));
-  const double wwl = std::max(40.0, p.wanderWavelengthM);
-  const double tileS = std::clamp(std::max(period * 2.4, wwl * 2.0), 400.0, 3200.0);
+  const double wwl = std::max(60.0, p.wanderWavelengthM);
 
-  double chAccum = 0.0;
-  EvalFlowPatch2x2(f,
-                   AlignMode::River,
-                   p.fallbackDeg,
-                   tileS,
-                   [&](int cx, int cz, double u, double v, double weight)
-                   {
-                     const double uOff = CellHash(p.seed, cx, cz, 0xB01ULL) * wwl;
-                     const double vOff = CellHash(p.seed, cx, cz, 0xB02ULL) * period;
-                     double chLocal = 0.0;
-                     for (int k = 0; k < n; ++k)
-                     {
-                       const std::uint64_t ks = p.seed ^ (static_cast<std::uint64_t>(k + 1) * 0x9E3779B97F4A7C15ULL);
-                       const double ck = (static_cast<double>(k) + 0.5) * lane + p.wanderM * Fbm((u + uOff) / wwl + k * 13.7, k * 7.1, ks, 2);
-                       const double wk = w * (0.55 + 0.9 * (0.5 + 0.5 * Fbm((u + uOff) / (wwl * 0.6), k * 3.3 + 1.1, ks ^ 0x77ULL, 1)));
-                       double d = (v + vOff) - ck;
-                       d -= period * std::round(d / period);
-                       chLocal = std::max(chLocal, 1.0 - Smooth(0.35 * wk, wk, std::abs(d)));
-                     }
-                     chAccum += chLocal * weight;
-                   });
-
-  const double chMax = std::clamp(chAccum, 0.0, 1.0);
+  double chMax = 0.0;
   BraidSample out;
-  out.belt = p.riverBelt ? Smooth(0.015, 0.22, riverMask) : 1.0;
+
+  if (p.riverBelt)
+  {
+    out.belt = Smooth(0.02, 0.24, riverMask);
+    if (out.belt <= 1.0e-5)
+      return out;
+
+    double fx = f.riverFlowX;
+    double fz = f.riverFlowZ;
+    const double fLen = std::hypot(fx, fz);
+    if (fLen > 1.0e-4)
+    {
+      fx /= fLen;
+      fz /= fLen;
+    }
+    else
+    {
+      ResolveAxis(f, AlignMode::River, p.fallbackDeg, fx, fz);
+    }
+
+    const double u = f.wx * fx + f.wz * fz;
+    const double v = (std::abs(f.riverSignedDistM) < 5.0e4) ? f.riverSignedDistM : (-f.wx * fz + f.wz * fx);
+    const double halfBelt = std::max(lane * static_cast<double>(n) * 0.42, 85.0);
+    const double wanderAmp = std::min(p.wanderM, halfBelt * 0.46);
+    const double mainIdx = 0.5 * static_cast<double>(n - 1);
+
+    for (int k = 0; k < n; ++k)
+    {
+      const std::uint64_t ks = p.seed ^ (static_cast<std::uint64_t>(k + 1) * 0x9E3779B97F4A7C15ULL);
+      const double laneFrac = (n > 1) ? ((static_cast<double>(k) / static_cast<double>(n - 1)) * 2.0 - 1.0) : 0.0;
+      const double baseV = laneFrac * halfBelt * 0.72;
+      const double nLow = Fbm(f.wx / wwl + k * 7.31, f.wz / wwl - k * 5.17, ks, 2);
+      const double nSin = std::sin((u / (wwl * 0.44)) + static_cast<double>(k) * 1.93 + 1.65 * nLow);
+      const double ck = baseV + wanderAmp * (0.52 * nLow + 0.48 * nSin);
+
+      const bool isPrimary = (std::abs(static_cast<double>(k) - mainIdx) <= 0.55);
+      const double widthVar = 0.72 + 0.56 * (0.5 + 0.5 * Fbm(f.wx / (wwl * 0.65) + k * 3.1, f.wz / (wwl * 0.65) + 1.7, ks ^ 0x77ULL, 1));
+      const double halfW = 0.5 * w * widthVar * (isPrimary ? 1.28 : 0.92);
+      const double dist = std::abs(v - ck);
+      const double thread = 1.0 - Smooth(0.32 * halfW, 1.18 * halfW, dist);
+      chMax = std::max(chMax, thread);
+    }
+
+    // Smoothly taper outer braid threads near the valley wall edge so threads stay inside the corridor
+    const double edgeTaper = 1.0 - Smooth(halfBelt * 0.85, halfBelt * 1.28, std::abs(v));
+    chMax = std::clamp(chMax * (0.30 + 0.70 * edgeTaper), 0.0, 1.0);
+  }
+  else
+  {
+    const double period = lane * static_cast<double>(n);
+    const double tileS = std::clamp(std::max(period * 2.4, wwl * 2.0), 400.0, 3200.0);
+    double chAccum = 0.0;
+    EvalFlowPatch2x2(f,
+                     AlignMode::Slope,
+                     p.fallbackDeg,
+                     tileS,
+                     [&](int cx, int cz, double u, double v, double weight)
+                     {
+                       const double uOff = CellHash(p.seed, cx, cz, 0xB01ULL) * wwl;
+                       const double vOff = CellHash(p.seed, cx, cz, 0xB02ULL) * period;
+                       double chLocal = 0.0;
+                       for (int k = 0; k < n; ++k)
+                       {
+                         const std::uint64_t ks = p.seed ^ (static_cast<std::uint64_t>(k + 1) * 0x9E3779B97F4A7C15ULL);
+                         const double ck = (static_cast<double>(k) + 0.5) * lane + p.wanderM * Fbm((u + uOff) / wwl + k * 13.7, k * 7.1, ks, 2);
+                         const double wk = w * (0.55 + 0.9 * (0.5 + 0.5 * Fbm((u + uOff) / (wwl * 0.6), k * 3.3 + 1.1, ks ^ 0x77ULL, 1)));
+                         double d = (v + vOff) - ck;
+                         d -= period * std::round(d / period);
+                         chLocal = std::max(chLocal, 1.0 - Smooth(0.35 * wk, wk, std::abs(d)));
+                       }
+                       chAccum += chLocal * weight;
+                     });
+    chMax = std::clamp(chAccum, 0.0, 1.0);
+    out.belt = 1.0;
+  }
+
   out.channel = chMax * out.belt;
   out.depth = p.depthM * std::pow(chMax, 0.8) * out.belt;
   out.bar = out.belt * (1.0 - out.channel);
