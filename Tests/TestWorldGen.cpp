@@ -1638,4 +1638,52 @@ TEST_CASE("Polyline rivers stay unbroken across meander bends, carve coastal est
       ++coastCarvedBelowSea;
   }
   CHECK(coastCarvedBelowSea >= 1);
+
+  // 4. Shallow ocean shelf cell (macroElevM = -40 m) must NEVER be lifted above sea level by an inland landform graph
+  WorldGenCatalogs wgShelf{};
+  wgShelf.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  LandformDef lfInland{};
+  lfInland.id = "inland_cuesta";
+  lfInland.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"c","type":"InputClimate"},
+      {"id":"e","type":"CustomExpr","params":{"expr":"max(a + 75.0, 2.5)"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"elev","to_node":"e","to_pin":"a"},
+      {"from_node":"c","from_pin":"valley_mask","to_node":"o","to_pin":"flow_mask"},
+      {"from_node":"e","from_pin":"out","to_node":"o","to_pin":"height"}
+    ]
+  })json";
+  wgShelf.landforms = { lfInland };
+  LandformRuleSpec rInl{};
+  rInl.id = "r_inl";
+  rInl.landformId = "inland_cuesta";
+  wgShelf.competition.rules = { rInl };
+
+  Geo::PlanetarySurface shelfSurf{};
+  shelfSurf.cells.resize(grid.Size());
+  for (int i = 0; i < grid.Size(); ++i)
+  {
+    shelfSurf.cells[i].elevationMeters = -40.0;
+    shelfSurf.cells[i].waterDepthMeters = 40.0;
+    shelfSurf.cells[i].temperatureC = 18.0;
+    shelfSurf.cells[i].precipitationMetersYr = 1.0;
+  }
+  PlanetDerivedData shelfDrv{};
+  shelfDrv.cellLandformPrimary.assign(grid.Size(), 0);
+  WorldTerrainContext shelfCtx{};
+  shelfCtx.grid = &grid;
+  shelfCtx.surface = &shelfSurf;
+  shelfCtx.worldgen = &wgShelf;
+  shelfCtx.derived = &shelfDrv;
+  shelfCtx.radiusMeters = 6371200.0;
+  shelfCtx.horizontalScale = 50.0;
+  shelfCtx.verticalScale = 5.0;
+  const auto shelfFrame = BuildTangentFrame(grid, 0, shelfCtx.radiusMeters, shelfCtx.horizontalScale);
+  const auto shelfChunk = BuildChunkData(shelfCtx, shelfFrame, 0, 0, 128.0, 16, 1.0, 77ULL, false, false);
+  for (double h : shelfChunk.heights)
+    CHECK(h < 0.0);
 }

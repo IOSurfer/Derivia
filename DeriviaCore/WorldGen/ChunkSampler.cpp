@@ -807,13 +807,24 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   out.diffusivity = static_cast<float>(blendDiffus);
   const double rScale = std::clamp(reliefScale, 0.25, 3.0);
 
-  const double seaBlend = std::clamp((macroElevM + tsT.seaBlendHalfWidthM) / (2.0 * tsT.seaBlendHalfWidthM), 0.0, 1.0);
+  // Blend ocean fraction smoothly across Soft-Voronoi cells so shallow continental shelves (oceanFrac -> 1) stay
+  // submerged below -12 m without creating Voronoi seams or sinking small land islands.
+  double oceanFrac = 0.0;
+  for (int bi = 0; bi < cellBlend.count; ++bi)
+  {
+    const int cid = cellBlend.entries[bi].cell;
+    if (cid >= 0 && cid < static_cast<int>(surface.cells.size()) && (surface.cells[cid].waterDepthMeters > 0.0 || surface.cells[cid].elevationMeters <= 0.0))
+      oceanFrac += cellBlend.entries[bi].weight;
+  }
+  const double seaSpan = std::max(24.0, tsT.seaBlendHalfWidthM);
+  const double negFloorM = 12.0 * oceanFrac + seaSpan * (1.0 - oceanFrac);
+  const double seaBlend = std::clamp((macroElevM + negFloorM) / (seaSpan + negFloorM), 0.0, 1.0);
   const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
   out.isOcean = (macroElevM < -20.0);
 
   // Project 3-tier continental hydrology: C1 Catmull-Rom splines + endpoint-pinned organic meander + exact 8-segment
   // polyline closest-point distance (guarantees constant physical width around sharp bends and 0.000 m junction seams).
-  // Extends to macroElevM > -65 m so rivers carve smoothly through beaches & feed offshore estuary plumes.
+  // Extends to macroElevM > -75 m so rivers carve smoothly through beaches & feed offshore estuary plumes.
   double bestRiverMask = 0.0;
   double bestValleyMask = 0.0;
   double bestRiverQ = 0.0;
@@ -824,7 +835,7 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   double bestFlowX = 1.0;
   double bestFlowZ = 0.0;
   double bestAxisQ = 0.0;
-  if (macroElevM > -65.0 && drv && !drv->hydro.cellRivers.empty())
+  if (macroElevM > -75.0 && drv && !drv->hydro.cellRivers.empty())
   {
     std::array<int, 96> incBuf{};
     int nInc = 0;
@@ -887,7 +898,10 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         const double maxValleyHalfW = std::max(maxHalfW * (hydroT.valleyWidthMultiplier * (0.85 + 0.55 * smoothLow)), hydroT.minValleyHalfWidthM);
 
         // Fast chord-corridor rejection before evaluating the 8-segment curved polyline
-        const double tChord = std::clamp(((wx - ax) * dx + (wz - az) * dz) / len2, 0.0, 1.0);
+        // For ocean-mouth links (elevToM <= 1 m), extend seaward by 0.40 * len so estuaries never end short of deep water
+        const bool isOceanMouth = (rv.elevToM <= 1.0);
+        const double maxU = isOceanMouth ? 1.40 : 1.0;
+        const double tChord = std::clamp(((wx - ax) * dx + (wz - az) * dz) / len2, 0.0, maxU);
         const double dChord = std::hypot(wx - (ax + tChord * dx), wz - (az + tChord * dz));
         const double maxReach = maxMeander * 1.15 + maxValleyHalfW * 3.2 + (rv.isDeltaMouth ? maxHalfW * 4.2 : 0.0) + 120.0;
         if (dChord > maxReach && (dChord - maxMeander * 1.15) >= bestAbsAxisDist)
@@ -928,9 +942,11 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         constexpr int kPolySegs = 8;
         double prevX = ax, prevZ = az;
         double bestD2 = 1.0e18;
-        double t = tChord;
+        double t = std::clamp(tChord, 0.0, 1.0);
+        double uRaw = t;
         double cx = ax, cz = az;
         double fxSeg = dx / len, fzSeg = dz / len;
+        double endFx = dx / len, endFz = dz / len;
         for (int s = 1; s <= kPolySegs; ++s)
         {
           const double u1 = static_cast<double>(s) / static_cast<double>(kPolySegs);
@@ -939,6 +955,12 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
           const double ex = curX - prevX;
           const double ez = curZ - prevZ;
           const double eLen2 = ex * ex + ez * ez;
+          const double eLen = std::sqrt(std::max(1e-8, eLen2));
+          if (s == kPolySegs)
+          {
+            endFx = ex / eLen;
+            endFz = ez / eLen;
+          }
           const double f = (eLen2 > 1e-6) ? std::clamp(((wx - prevX) * ex + (wz - prevZ) * ez) / eLen2, 0.0, 1.0) : 0.0;
           const double qx = prevX + f * ex;
           const double qz = prevZ + f * ez;
@@ -947,14 +969,36 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
           {
             bestD2 = d2;
             t = (static_cast<double>(s - 1) + f) / static_cast<double>(kPolySegs);
+            uRaw = t;
             cx = qx;
             cz = qz;
-            const double eLen = std::sqrt(std::max(1e-8, eLen2));
             fxSeg = ex / eLen;
             fzSeg = ez / eLen;
           }
           prevX = curX;
           prevZ = curZ;
+        }
+        if (isOceanMouth)
+        {
+          // Smooth seaward extension past ocean cell center so shallow shelves/beaches never dam a river mouth
+          const double extLen = 0.40 * len;
+          const double ex = endFx * extLen;
+          const double ez = endFz * extLen;
+          const double eLen2 = ex * ex + ez * ez;
+          const double f = (eLen2 > 1e-6) ? std::clamp(((wx - bx) * ex + (wz - bz) * ez) / eLen2, 0.0, 1.0) : 0.0;
+          const double qx = bx + f * ex;
+          const double qz = bz + f * ez;
+          const double d2 = (wx - qx) * (wx - qx) + (wz - qz) * (wz - qz);
+          if (d2 < bestD2)
+          {
+            bestD2 = d2;
+            t = 1.0;
+            uRaw = 1.0 + 0.40 * f;
+            cx = qx;
+            cz = qz;
+            fxSeg = endFx;
+            fzSeg = endFz;
+          }
         }
 
         const double nx = -fzSeg;
@@ -995,10 +1039,16 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
         if (d > valleyHalfW * 3.0)
           continue;
-        // Fade offshore estuary plume smoothly as seabed deepens from 0 m to -65 m
-        const double offshoreAtten = (macroElevM < 0.0) ? std::clamp(1.0 + macroElevM / 65.0, 0.0, 1.0) : 1.0;
-        const double vMask = std::exp(-(d * d) / (2.0 * valleyHalfW * valleyHalfW)) * headTaper * offshoreAtten;
-        const double wMask = std::exp(-(d * d) / (2.0 * halfW * halfW)) * headTaper * offshoreAtten;
+        // Fade offshore estuary plume smoothly as seabed deepens and along the seaward extension tail (never a sharp cutoff!)
+        const double offshoreAtten = (macroElevM < 0.0) ? std::clamp(1.0 + macroElevM / 75.0, 0.0, 1.0) : 1.0;
+        double tailFade = 1.0;
+        if (uRaw > 1.12)
+        {
+          const double tf = std::clamp((1.40 - uRaw) / 0.28, 0.0, 1.0);
+          tailFade = tf * tf * (3.0 - 2.0 * tf);
+        }
+        const double vMask = std::exp(-(d * d) / (2.0 * valleyHalfW * valleyHalfW)) * headTaper * offshoreAtten * tailFade;
+        const double wMask = std::exp(-(d * d) / (2.0 * halfW * halfW)) * headTaper * offshoreAtten * tailFade;
         if (vMask > bestValleyMask)
         {
           bestValleyMask = vMask;
@@ -1073,8 +1123,27 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
   out.riverWaterY = smoothWaterY;
   out.valleyMask = static_cast<float>(bestValleyMask);
   out.riverOrder = bestRiverOrder;
-  if (drv && cell >= 0 && cell < static_cast<int>(drv->hydro.cellLakeSurfaceM.size()) && drv->hydro.cellLakeSurfaceM[cell] > -1.0e5)
-    out.lakeWaterY = std::max(0.5, drv->hydro.cellLakeSurfaceM[cell] / vScale);
+  if (drv && !drv->hydro.cellLakeSurfaceM.empty())
+  {
+    // Smooth Soft-Voronoi lake weight prevents razor-straight Voronoi hex-border cuts on Great Lakes
+    double lakeW = 0.0;
+    double lakeElevSum = 0.0;
+    for (int bi = 0; bi < cellBlend.count; ++bi)
+    {
+      const int cid = cellBlend.entries[bi].cell;
+      if (cid >= 0 && cid < static_cast<int>(drv->hydro.cellLakeSurfaceM.size()) && drv->hydro.cellLakeSurfaceM[cid] > -1.0e5)
+      {
+        const double wc = cellBlend.entries[bi].weight;
+        lakeW += wc;
+        lakeElevSum += wc * drv->hydro.cellLakeSurfaceM[cid];
+      }
+    }
+    if (lakeW > 0.05)
+    {
+      out.lakeMask = static_cast<float>(std::clamp(lakeW, 0.0, 1.0));
+      out.lakeWaterY = std::max(0.5, (lakeElevSum / lakeW) / vScale);
+    }
+  }
 
   // NOTE: Continental trunk river carving is intentionally applied AFTER landform rule-graph synthesis
   // in BuildChunkData (post-terrain local valley optimization) so rule graphs cannot bury or disconnect rivers.
@@ -1554,9 +1623,9 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
     std::vector<double> gw;
     if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, wx - 10.0, wz - 10.0, 20.0, 4, regionSeed, macroFn, vScale, gh, 2, &gw) && gh.size() == 25)
     {
-      const bool isCoastalGraph = (boundLf->terrainGraphJson.find("signed_elev") != std::string::npos || boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos
-                                   || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord"));
-      const double seaBlend = isCoastalGraph ? std::clamp((det.macroElevM + 540.0) / 320.0, 0.0, 1.0) : std::clamp((det.macroElevM + 160.0) / 320.0, 0.0, 1.0);
+      const bool isCoastalGraph = (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord")
+                                   || HasTag(boundLf->tags, "delta"));
+      const double seaBlend = isCoastalGraph ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0);
       const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
       const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
       const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
@@ -1583,28 +1652,29 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
     const float microWater = static_cast<float>(std::clamp(sumGraphWater * scale * wClamped, 0.0, 1.0));
     det.riverMask = std::max(det.riverMask, microWater);
   }
-  if (det.valleyMask > 0.03f && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f && det.macroElevM > -65.0)
+  if (det.valleyMask > 0.03f && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f && det.macroElevM > -75.0)
   {
     const auto& hydroT = (ctx.worldgen ? ctx.worldgen->tuning : DefaultTuning()).hydrology;
     const double vNorm = 5.0 / vScale;
     const double dischBoost = std::clamp(std::log10(std::max(10.0, static_cast<double>(det.riverDischargeM3S))) / 4.5, 0.35, 1.35);
     const double orderDepthBoost = 0.78 + 0.18 * static_cast<double>(std::clamp(det.riverOrder, 1, 6));
     const double channelDepth = (hydroT.channelBaseDepthM + hydroT.channelDischargeDepthM * dischBoost) * vNorm * orderDepthBoost;
-    const double estDrop = 1.0 - std::clamp((det.macroElevM - 6.0) / 110.0, 0.0, 1.0);
+    const double estDrop = 1.0 - std::clamp((det.macroElevM - 12.0) / 220.0, 0.0, 1.0);
     const double estSmooth = estDrop * estDrop * (3.0 - 2.0 * estDrop);
     const double macroPlayY = std::max(0.0, det.macroElevM / vScale);
     const double effWaterY = std::min(det.riverWaterY, macroPlayY * (1.0 - estSmooth));
     const double inlandFloor = std::max(-1.8 * vNorm, effWaterY - channelDepth);
-    const double coastFloor = -2.6 * vNorm;
+    const double coastFloor = -2.8 * vNorm;
     const double channelFloor = (effWaterY <= 1.2) ? coastFloor : (inlandFloor * (1.0 - estSmooth) + coastFloor * estSmooth);
-    const double floodplainY = (effWaterY + 1.15 * vNorm) * (1.0 - estSmooth * 0.72) + (-0.35 * vNorm) * (estSmooth * 0.72);
-    const double valleyT = std::clamp((static_cast<double>(det.valleyMask) - 0.03) / 0.45, 0.0, 1.0);
+    const double floodplainY = (effWaterY + 1.15 * vNorm) * (1.0 - estSmooth * 0.80) + (-0.45 * vNorm) * (estSmooth * 0.80);
+    const double valleyT = std::clamp((static_cast<double>(det.valleyMask) - 0.03) / 0.42, 0.0, 1.0);
     const double smoothValley = valleyT * valleyT * (3.0 - 2.0 * valleyT);
     if (!det.isOcean && det.height > floodplainY)
       det.height = det.height * (1.0 - smoothValley) + floodplainY * smoothValley;
     if (det.riverMask > 0.02f)
     {
-      const double bedT = std::clamp(static_cast<double>(det.riverMask) / 0.24, 0.0, 1.0);
+      const double bedThresh = 0.24 * (1.0 - 0.35 * estSmooth);
+      const double bedT = std::clamp(static_cast<double>(det.riverMask) / bedThresh, 0.0, 1.0);
       const double smoothBed = bedT * bedT * (3.0 - 2.0 * bedT);
       const double targetBed = std::min(det.height, det.isOcean ? coastFloor : channelFloor);
       det.height = det.height * (1.0 - smoothBed) + targetBed * smoothBed;
@@ -1841,8 +1911,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         continue;
       EvalGraphLayer lay;
       lay.lfId = lfId;
-      lay.isCoastal = (boundLf->terrainGraphJson.find("signed_elev") != std::string::npos || boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos
-                       || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord"));
+      lay.isCoastal = (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord")
+                       || HasTag(boundLf->tags, "delta"));
       if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, pX0, pZ0, pSpan, pRes, regionSeed, macroFn, vScale, lay.heights, 3, &lay.water, nullptr)
           && static_cast<int>(lay.heights.size()) == pVerts)
       {
@@ -1873,7 +1943,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           }
           if (alpha <= 1.0e-5)
             continue;
-          const double seaBlend = lay.isCoastal ? std::clamp((det.macroElevM + 540.0) / 320.0, 0.0, 1.0) : std::clamp((det.macroElevM + 160.0) / 320.0, 0.0, 1.0);
+          const double seaBlend = lay.isCoastal ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0);
           const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
           const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
           const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
@@ -1936,11 +2006,13 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
 
         if (!det.isOcean && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f)
         {
-          // 1) Great Lakes / Endorheic Basins: smooth submerged bed strictly below flat lake water surface
-          if (det.lakeWaterY > -1.0e5 && det.macroElevM > 0.0)
+          // 1) Great Lakes / Endorheic Basins: smooth Soft-Voronoi feathered submerged bed (zero hex-border cuts!)
+          if (det.lakeWaterY > -1.0e5 && det.lakeMask > 0.22f && det.macroElevM > 12.0)
           {
+            const double lakeEnvRaw = std::clamp((static_cast<double>(det.lakeMask) - 0.22) / 0.46, 0.0, 1.0);
+            const double lakeEnv = lakeEnvRaw * lakeEnvRaw * (3.0 - 2.0 * lakeEnvRaw);
             const double bedY = std::min(hCur, det.lakeWaterY - 2.2 * vNorm);
-            const double shoreBlend = std::clamp((det.lakeWaterY - hCur + 4.0) / 8.0, 0.0, 1.0);
+            const double shoreBlend = std::clamp((det.lakeWaterY - hCur + 4.0) / 8.0, 0.0, 1.0) * lakeEnv;
             if (shoreBlend > 0.01)
             {
               const double s = shoreBlend * shoreBlend * (3.0 - 2.0 * shoreBlend);
@@ -1951,25 +2023,25 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         }
 
         // 2) Forced monotonic continental river & coastal estuary carving all the way into open ocean
-        //    (smoothly drops channelFloor below sea level approaching coast so no beach berm or cliff dams a mouth!)
-        if (!suppressHighRiver && det.valleyMask > 0.03f && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f && det.macroElevM > -65.0)
+        //    (broad 220 m coastal grade + seaward extension so no beach berm, sandbar, or cliff dams a river mouth!)
+        if (!suppressHighRiver && det.valleyMask > 0.03f && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f && det.macroElevM > -75.0)
         {
           const double dischBoost = std::clamp(std::log10(std::max(10.0, static_cast<double>(det.riverDischargeM3S))) / 4.5, 0.35, 1.35);
           const double orderDepthBoost = 0.78 + 0.18 * static_cast<double>(std::clamp(det.riverOrder, 1, 6));
           const double channelDepth = (hydroT.channelBaseDepthM + hydroT.channelDischargeDepthM * dischBoost) * vNorm * orderDepthBoost;
-          const double estDrop = 1.0 - std::clamp((det.macroElevM - 6.0) / 110.0, 0.0, 1.0);
+          const double estDrop = 1.0 - std::clamp((det.macroElevM - 12.0) / 220.0, 0.0, 1.0);
           const double estSmooth = estDrop * estDrop * (3.0 - 2.0 * estDrop);
           const double macroPlayY = std::max(0.0, det.macroElevM / vScale);
           const double effWaterY = std::min(det.riverWaterY, macroPlayY * (1.0 - estSmooth));
           const double inlandFloor = std::max(-1.8 * vNorm, effWaterY - channelDepth);
-          const double coastFloor = -2.6 * vNorm;
+          const double coastFloor = -2.8 * vNorm;
           const double channelFloor = (effWaterY <= 1.2) ? coastFloor : (inlandFloor * (1.0 - estSmooth) + coastFloor * estSmooth);
-          const double floodplainY = (effWaterY + 1.15 * vNorm) * (1.0 - estSmooth * 0.72) + (-0.35 * vNorm) * (estSmooth * 0.72);
+          const double floodplainY = (effWaterY + 1.15 * vNorm) * (1.0 - estSmooth * 0.80) + (-0.45 * vNorm) * (estSmooth * 0.80);
 
           // Force valley walls down cleanly toward floodplain even through tall mountain ridges & coastal cliffs
           if (!det.isOcean)
           {
-            const double valleyT = std::clamp((static_cast<double>(det.valleyMask) - 0.03) / 0.45, 0.0, 1.0);
+            const double valleyT = std::clamp((static_cast<double>(det.valleyMask) - 0.03) / 0.42, 0.0, 1.0);
             const double smoothValley = valleyT * valleyT * (3.0 - 2.0 * valleyT);
             if (hCur > floodplainY)
               hCur = hCur * (1.0 - smoothValley) + floodplainY * smoothValley;
@@ -1978,7 +2050,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           // Force active wet channel strictly below monotonic water level (and below sea level across estuaries)
           if (det.riverMask > 0.02f)
           {
-            const double bedT = std::clamp(static_cast<double>(det.riverMask) / 0.24, 0.0, 1.0);
+            const double bedThresh = 0.24 * (1.0 - 0.35 * estSmooth);
+            const double bedT = std::clamp(static_cast<double>(det.riverMask) / bedThresh, 0.0, 1.0);
             const double smoothBed = bedT * bedT * (3.0 - 2.0 * bedT);
             const double targetBed = std::min(hCur, det.isOcean ? coastFloor : channelFloor);
             hCur = hCur * (1.0 - smoothBed) + targetBed * smoothBed;

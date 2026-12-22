@@ -140,6 +140,7 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "wind_x", PinType::Scalar },
         { "wind_z", PinType::Scalar },
         { "wind_speed", PinType::Scalar },
+        { "valley_mask", PinType::Scalar },
       },
       {} },
     { "InputGeology",
@@ -2839,7 +2840,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
     else if (n.type == "InputClimate")
     {
       auto tG = makeScalar(), pG = makeScalar(), rG = makeScalar(), sG = makeScalar(), qG = makeScalar();
-      auto wxG = makeScalar(), wzG = makeScalar(), wsG = makeScalar();
+      auto wxG = makeScalar(), wzG = makeScalar(), wsG = makeScalar(), vG = makeScalar();
       for (int i = 0; i < totalVerts; ++i)
       {
         tG.data[i] = es.macroGrid[i].tempC;
@@ -2850,6 +2851,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
         wxG.data[i] = es.macroGrid[i].windX;
         wzG.data[i] = es.macroGrid[i].windZ;
         wsG.data[i] = es.macroGrid[i].windSpeedMS;
+        vG.data[i] = es.macroGrid[i].valleyMask;
       }
       es.scalars[nid + ":temp_c"] = std::move(tG);
       es.scalars[nid + ":precip_m"] = std::move(pG);
@@ -2859,6 +2861,7 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       es.scalars[nid + ":wind_x"] = std::move(wxG);
       es.scalars[nid + ":wind_z"] = std::move(wzG);
       es.scalars[nid + ":wind_speed"] = std::move(wsG);
+      es.scalars[nid + ":valley_mask"] = std::move(vG);
     }
     else if (n.type == "InputGeology")
     {

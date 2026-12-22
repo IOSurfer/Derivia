@@ -55,6 +55,7 @@ struct SampleDetail
   double macroElevM = 0.0;          ///< Unscaled planetary elevation (m).
   double riverWaterY = 0.0;         ///< Playable monotonic river water surface elevation (m).
   double lakeWaterY = -1.0e6;       ///< Playable Great Lake water surface elevation (m), or < -1e5 when absent.
+  float lakeMask = 0.0f;            ///< Smooth Soft-Voronoi lake basin weight in [0, 1] (no hard hex-border cuts).
   double snowlineSimM = 3200.0;     ///< Unscaled local equilibrium snowline (m).
   double snowlinePlayableY = 640.0; ///< Scaled playable snowline height (m).
   float riverMask = 0.0f;
