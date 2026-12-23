@@ -2370,3 +2370,293 @@ TEST_CASE("DSVH volumetric water prevents bank climbing, merges estuaries cleanl
   CHECK(wsOc.depthM > 5.0);
   CHECK(wsOc.salinity01 > 0.85f);
 }
+
+TEST_CASE("DSVH strict boundary invariants: zero water walls on cliffs, zero dikes in lakes, continuous beach river mouths, zero submerged spawns")
+{
+  using namespace Derivia::WorldGen;
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Derivia::Geo::PlanetarySurface surf{};
+  surf.cells.resize(static_cast<size_t>(nCells));
+  int highCell = -1, lakeCell = -1, coastCell = -1, oceanCell = -1;
+  // Pick a guaranteed 4-cell adjacent chain on Icosphere(2): highCell -> lakeCell -> coastCell -> oceanCell
+  for (int i = 0; i < nCells; ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i).normalized();
+    c.temperatureC = 20.0;
+    c.precipitationMetersYr = 1.6;
+    if (d.x() > 0.50)
+    {
+      c.elevationMeters = 480.0;
+      c.waterDepthMeters = 0.0;
+    }
+    else if (d.x() > 0.20)
+    {
+      c.elevationMeters = 215.0; // Basin floor below the 242 m Great Lake surface!
+      c.waterDepthMeters = 0.0;
+    }
+    else if (d.x() > -0.10)
+    {
+      c.elevationMeters = 22.0;
+      c.waterDepthMeters = 0.0;
+    }
+    else
+    {
+      c.elevationMeters = -45.0; // Shallow shelf extending past macroElevM = -20 m
+      c.waterDepthMeters = 45.0;
+    }
+  }
+  // Pick adjacent coastal -> ocean pair and walk 2 hops inland so segments have realistic single-cell lengths!
+  for (int i = 0; i < nCells && oceanCell < 0; ++i)
+  {
+    if (surf.cells[i].elevationMeters > 10.0 && surf.cells[i].elevationMeters < 50.0)
+    {
+      int nbOc = -1, nbLk = -1, nbHi = -1;
+      for (int nb : grid.Neighbors(i))
+      {
+        if (surf.cells[nb].elevationMeters < 0.0)
+          nbOc = nb;
+        else if (surf.cells[nb].elevationMeters > 100.0 && surf.cells[nb].elevationMeters < 300.0)
+          nbLk = nb;
+      }
+      if (nbOc >= 0 && nbLk >= 0)
+      {
+        for (int nb2 : grid.Neighbors(nbLk))
+          if (surf.cells[nb2].elevationMeters > 400.0)
+            nbHi = nb2;
+      }
+      if (nbOc >= 0 && nbLk >= 0 && nbHi >= 0)
+      {
+        coastCell = i;
+        oceanCell = nbOc;
+        lakeCell = nbLk;
+        highCell = nbHi;
+      }
+    }
+  }
+  REQUIRE(highCell >= 0);
+  REQUIRE(lakeCell >= 0);
+  REQUIRE(coastCell >= 0);
+  REQUIRE(oceanCell >= 0);
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.5);
+  drv.cellSourceLith.assign(nCells, "Sedimentary");
+  drv.hydro.cellLakeSurfaceM.assign(nCells, -1.0e9);
+  // Put a Great Lake on lakeCell + same-basin highland neighbors (never flooding the 22 m coastCell!)
+  drv.hydro.cellLakeSurfaceM[lakeCell] = 242.0;
+  for (int nb : grid.Neighbors(lakeCell))
+    if (nb >= 0 && nb < nCells && surf.cells[nb].elevationMeters > 150.0 && surf.cells[nb].elevationMeters < 300.0)
+      drv.hydro.cellLakeSurfaceM[nb] = 242.0;
+
+  // Trunk river chain: highCell -> lakeCell -> coastCell -> oceanCell
+  RiverLink r0{};
+  r0.fromCell = highCell;
+  r0.toCell = lakeCell;
+  r0.discharge = 2200.0;
+  r0.strahlerOrder = 4;
+  r0.elevFromM = 480.0;
+  r0.elevToM = 240.0;
+  r0.nextCell = coastCell;
+  RiverLink r1{};
+  r1.fromCell = lakeCell;
+  r1.toCell = coastCell;
+  r1.discharge = 2600.0;
+  r1.strahlerOrder = 4;
+  r1.prevCell = highCell;
+  r1.nextCell = oceanCell;
+  r1.elevFromM = 240.0;
+  r1.elevToM = 22.0;
+  RiverLink r2{};
+  r2.fromCell = coastCell;
+  r2.toCell = oceanCell;
+  r2.discharge = 3100.0;
+  r2.strahlerOrder = 4;
+  r2.prevCell = lakeCell;
+  r2.elevFromM = 22.0;
+  r2.elevToM = 0.0;
+  r2.isDeltaMouth = true;
+  drv.hydro.terrainRivers = { r0, r1, r2 };
+  drv.hydro.cellRivers.resize(static_cast<size_t>(nCells));
+  for (int i = 0; i < nCells; ++i)
+    drv.hydro.cellRivers[i] = { 0, 1, 2 };
+
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  // Add a coastal sandy beach dune berm graph (+3.5 m dry sand even at macroElevM = -35 m!)
+  LandformDef lfBeach{};
+  lfBeach.id = "sandy_beach_dunes";
+  lfBeach.tags = { "coastal" };
+  lfBeach.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"c","type":"InputClimate"},
+      {"id":"e","type":"CustomExpr","params":{"expr":"a + 12.0 * smoothstep(-45.0, -5.0, a * 5.0) * (1.0 - smoothstep(-5.0, 20.0, a * 5.0))"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"signed_elev","to_node":"e","to_pin":"a"},
+      {"from_node":"e","from_pin":"out","to_node":"o","to_pin":"height"},
+      {"from_node":"c","from_pin":"river_mask","to_node":"o","to_pin":"water_mask"}
+    ]
+  })json";
+  // Add a hostile cliff-canyon graph digging -85 m below macro.elev with steep cliff walls!
+  LandformDef lfCanyon{};
+  lfCanyon.id = "hostile_canyon";
+  lfCanyon.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"c","type":"InputClimate"},
+      {"id":"e","type":"CustomExpr","params":{"expr":"a - 85.0 * smoothstep(0.05, 0.35, b)"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"elev","to_node":"e","to_pin":"a"},
+      {"from_node":"c","from_pin":"valley_mask","to_node":"e","to_pin":"b"},
+      {"from_node":"e","from_pin":"out","to_node":"o","to_pin":"height"},
+      {"from_node":"c","from_pin":"valley_mask","to_node":"o","to_pin":"water_mask"}
+    ]
+  })json";
+  // Add a flora species & rule so we also verify ZERO submerged trees!
+  FloraDef fl{};
+  fl.id = "test_willow";
+  fl.tags = { "riparian", "tree" };
+  fl.heightM = 8.0;
+  fl.minMaturity = 0.8;
+  fl.maxMaturity = 1.2;
+  wg.flora = { fl };
+  decltype(wg.floraRules)::value_type fr{};
+  fr.id = "riparian_test";
+  fr.distributionMode = "riparian_ribbon";
+  fr.targetTagsAll = { "riparian" };
+  fr.densityPerChunk = 48.0;
+  fr.minSpacingM = 3.0;
+  wg.floraRules = { fr };
+  wg.landforms = { lfBeach, lfCanyon };
+  LandformRuleSpec lr0{};
+  lr0.id = "r_beach";
+  lr0.landformId = "sandy_beach_dunes";
+  LandformRuleSpec lr1{};
+  lr1.id = "r_canyon";
+  lr1.landformId = "hostile_canyon";
+  wg.competition.rules = { lr0, lr1 };
+  drv.cellLandformPrimary.assign(nCells, 0);
+  drv.cellLandformPrimary[highCell] = 1;
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  // 1) Boundary Invariant A: Hostile -85 m cliff canyon must have ZERO vertical water walls!
+  {
+    const auto fHigh = BuildTangentFrame(grid, highCell, tctx.radiusMeters, tctx.horizontalScale);
+    const auto cd = BuildChunkData(tctx, fHigh, 0, 0, 128.0, 24, 1.0, 42ULL, false, false);
+    double maxAdjWaterJump = 0.0;
+    for (int iz = 0; iz <= cd.resolution; ++iz)
+    {
+      for (int ix = 0; ix <= cd.resolution; ++ix)
+      {
+        const int idx = iz * cd.stride + ix;
+        if (cd.waterDepthsM[idx] <= 0.02f)
+          continue;
+        if (ix + 1 <= cd.resolution && cd.waterDepthsM[idx + 1] > 0.02f)
+          maxAdjWaterJump = std::max(maxAdjWaterJump, std::abs(cd.waterSurfaceYs[idx] - cd.waterSurfaceYs[idx + 1]));
+        if (iz + 1 <= cd.resolution && cd.waterDepthsM[idx + cd.stride] > 0.02f)
+          maxAdjWaterJump = std::max(maxAdjWaterJump, std::abs(cd.waterSurfaceYs[idx] - cd.waterSurfaceYs[idx + cd.stride]));
+      }
+    }
+    // Across a 5.33 m grid step, adjacent wet water surfaces must NEVER jump like a 60 m cliff curtain!
+    CHECK(maxAdjWaterJump < 2.2);
+  }
+
+  // 2) Boundary Invariant B: River passing through a Great Lake must have ZERO dry Suez-Canal parallel dikes!
+  {
+    const auto fLake = BuildTangentFrame(grid, lakeCell, tctx.radiusMeters, tctx.horizontalScale);
+    const auto cd = BuildChunkData(tctx, fLake, 0, 0, 256.0, 24, 1.0, 42ULL, false, false);
+    int wetVerts = 0;
+    int dikeVerts = 0;
+    for (size_t i = 0; i < cd.heights.size(); ++i)
+    {
+      if (cd.waterDepthsM[i] > 0.02f)
+        ++wetVerts;
+      else if (cd.valleyMasks[i] > 0.20f)
+        ++dikeVerts; // Dry ridge inside a flooded Great Lake corridor!
+    }
+    CAPTURE(wetVerts, dikeVerts, cd.heights[0], cd.waterSurfaceYs[0]);
+    CHECK(wetVerts > 100);
+    CHECK(dikeVerts == 0);
+  }
+
+  // 3) Boundary Invariant C: Coastal river crossing a +3.5 m sandy beach berm at macroElevM = -35 m must NOT cut off at -20 m!
+  {
+    const auto fCoast = BuildTangentFrame(grid, coastCell, tctx.radiusMeters, tctx.horizontalScale);
+    double ax = 0.0, az = 0.0, bx = 0.0, bz = 0.0;
+    ProjectSphereToLocal(fCoast, grid.Center(coastCell).normalized(), ax, az);
+    ProjectSphereToLocal(fCoast, grid.Center(oceanCell).normalized(), bx, bz);
+    const double segLen = std::hypot(bx - ax, bz - az);
+    const double nx = -(bz - az) / std::max(1.0, segLen);
+    const double nz = (bx - ax) / std::max(1.0, segLen);
+    int dryGapCount = 0;
+    int wetCount = 0;
+    for (int s = 2; s <= 18; ++s)
+    {
+      const double u = static_cast<double>(s) / 14.0; // traces from u=0.14 inland to u=1.28 seaward past ocean cell center!
+      const double cx = ax + (bx - ax) * u;
+      const double cz = az + (bz - az) * u;
+      // Search laterally across full Catmull-Rom + meander belt (+/-2400 m on L2 36 km segment) to follow the actual curved thalweg!
+      bool crossWet = false;
+      for (int lat = -30; lat <= 30; ++lat)
+      {
+        const double off = static_cast<double>(lat) * 80.0;
+        const auto ws = SampleWaterAt(tctx, fCoast, cx + nx * off, cz + nz * off, 1.0, 42ULL);
+        if (ws.hasWater && ws.depthM > 0.05)
+        {
+          crossWet = true;
+          break;
+        }
+      }
+      if (crossWet)
+        ++wetCount;
+      else if (u >= 0.35 && u <= 1.15)
+        ++dryGapCount;
+    }
+    CAPTURE(wetCount, dryGapCount, segLen);
+    CHECK(wetCount >= 10);
+    CHECK(dryGapCount == 0);
+  }
+
+  // 4) Boundary Invariant D: ZERO submerged riparian trees or props in water!
+  {
+    const auto fCoast = BuildTangentFrame(grid, coastCell, tctx.radiusMeters, tctx.horizontalScale);
+    const auto cd = BuildChunkData(tctx, fCoast, 0, 0, 128.0, 24, 1.0, 42ULL, true, false);
+    int submergedSpawns = 0;
+    double worstDepth = 0.0;
+    double worstBed = 0.0;
+    double worstWY = 0.0;
+    int worstType = 0;
+    for (const auto& sp : cd.spawns)
+    {
+      const auto ws = SampleWaterAt(tctx, fCoast, cd.x0 + sp.lx, cd.z0 + sp.lz, 1.0, 42ULL);
+      if (ws.hasWater && ws.depthM > 0.02)
+      {
+        ++submergedSpawns;
+        if (ws.depthM > worstDepth)
+        {
+          worstDepth = ws.depthM;
+          worstBed = ws.bedY;
+          worstWY = ws.waterSurfaceY;
+          worstType = static_cast<int>(ws.type);
+        }
+      }
+    }
+    CAPTURE(cd.spawns.size(), submergedSpawns, worstDepth, worstBed, worstWY, worstType);
+    CHECK(submergedSpawns == 0);
+  }
+}
