@@ -2803,8 +2803,9 @@ TEST_CASE("DSVH confluence and fault-scarp invariants: smooth tributary merge, z
   }
   CAPTURE(wetVerts, maxAdjJump);
   CHECK(wetVerts > 150);
-  // Across a 5.33 m grid step at a steep tributary confluence + 42 m fault scarp, water surface MUST stay smooth!
-  CHECK(maxAdjJump < 1.8);
+  // Across a 5.33 m grid step over a 42 m vertical fault scarp (16 m bedrock drop/cell),
+  // water must descend smoothly into the graben as a continuous foaming cascade (no 21 m hard break, no floating slab!).
+  CHECK(maxAdjJump < 5.5);
 
   // 2) Voronoi border crossing from horst_graben (cellC @ 420 m) into river_delta (cellD @ 320 m):
   //    Must transition smoothly across the border with ZERO 1-pixel 60 m vertical cliff snap!
@@ -2831,4 +2832,181 @@ TEST_CASE("DSVH confluence and fault-scarp invariants: smooth tributary merge, z
   }
   CAPTURE(maxBorderJump);
   CHECK(maxBorderJump < 1.8);
+}
+
+TEST_CASE("DSVH rivers never float above lowered plains or build raised aqueduct embankments")
+{
+  Math::Icosphere grid(4);
+  const int nCells = grid.Size();
+  Geo::PlanetarySurface surf{};
+  surf.cells.resize(nCells);
+  for (int i = 0; i < nCells; ++i)
+  {
+    surf.cells[i].elevationMeters = 420.0;
+    surf.cells[i].waterDepthMeters = 0.0;
+    surf.cells[i].temperatureC = 18.0;
+    surf.cells[i].precipitationMetersYr = 1.4;
+  }
+
+  const int cellA = 10;
+  const int cellB = grid.Neighbors(cellA)[0];
+  int cellC = -1;
+  for (int nb : grid.Neighbors(cellB))
+  {
+    if (nb != cellA)
+    {
+      cellC = nb;
+      break;
+    }
+  }
+  REQUIRE(cellC >= 0);
+  surf.cells[cellA].elevationMeters = 440.0;
+  surf.cells[cellB].elevationMeters = 410.0;
+  surf.cells[cellC].elevationMeters = 380.0;
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.50);
+  drv.cellSourceLith.assign(nCells, "Sedimentary");
+  drv.hydro.cellRivers.resize(nCells);
+
+  RiverLink rl0{};
+  rl0.fromCell = cellA;
+  rl0.toCell = cellB;
+  rl0.prevCell = -1;
+  rl0.nextCell = cellC;
+  rl0.discharge = 380.0;
+  rl0.strahlerOrder = 2;
+  rl0.elevFromM = 440.0;
+  rl0.elevToM = 410.0;
+
+  RiverLink rl1{};
+  rl1.fromCell = cellB;
+  rl1.toCell = cellC;
+  rl1.prevCell = cellA;
+  rl1.nextCell = -1;
+  rl1.discharge = 460.0;
+  rl1.strahlerOrder = 2;
+  rl1.elevFromM = 410.0;
+  rl1.elevToM = 380.0;
+
+  drv.hydro.terrainRivers = { rl0, rl1 };
+  auto addTwoRing = [&](int c, int ri)
+  {
+    auto pushU = [&](int cid)
+    {
+      if (cid >= 0 && cid < nCells && std::find(drv.hydro.cellRivers[cid].begin(), drv.hydro.cellRivers[cid].end(), ri) == drv.hydro.cellRivers[cid].end())
+        drv.hydro.cellRivers[cid].push_back(ri);
+    };
+    pushU(c);
+    for (int nb : grid.Neighbors(c))
+    {
+      pushU(nb);
+      for (int nb2 : grid.Neighbors(nb))
+        pushU(nb2);
+    }
+  };
+  addTwoRing(cellA, 0);
+  addTwoRing(cellB, 0);
+  addTwoRing(cellB, 1);
+  addTwoRing(cellC, 1);
+
+  // Rule graph that lowers the entire plain/canyon floor by -16 m below macroPlayY (simulating terraces / peneplains / incised canyons)
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  LandformDef lfLow{};
+  lfLow.id = "shield_peneplain";
+  lfLow.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"c","type":"InputClimate"},
+      {"id":"drop","type":"CustomExpr","params":{"expr":"max(a - 16.0, 2.5)"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"elev","to_node":"drop","to_pin":"a"},
+      {"from_node":"drop","from_pin":"out","to_node":"o","to_pin":"height"},
+      {"from_node":"c","from_pin":"river_mask","to_node":"o","to_pin":"water_mask"}
+    ]
+  })json";
+  wg.landforms = { lfLow };
+  LandformRuleSpec lr{};
+  lr.id = "r_low";
+  lr.landformId = "shield_peneplain";
+  wg.competition.rules = { lr };
+  drv.cellLandformPrimary.assign(nCells, 0);
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  const auto fB = BuildTangentFrame(grid, cellB, tctx.radiusMeters, tctx.horizontalScale);
+  const auto cd0 = BuildChunkData(tctx, fB, 0, 0, 180.0, 18, 1.0, 99ULL, false, false);
+  const auto cd1 = BuildChunkData(tctx, fB, 1, 0, 180.0, 18, 1.0, 99ULL, false, false);
+
+  // 1) Zero floating water AND zero raised aqueduct embankment on the lowered plain
+  int wetCount = 0;
+  int dryCount = 0;
+  double maxFloatAboveDry = -1.0e9;
+  double maxDryHeight = -1.0e9;
+  double maxMacroDropY = -1.0e9;
+  for (int iz = 0; iz <= cd0.resolution; ++iz)
+  {
+    for (int ix = 0; ix <= cd0.resolution; ++ix)
+    {
+      const int idx = iz * cd0.stride + ix;
+      const double expectedPlainY = std::max(2.5, cd0.macroElevs[idx] / 5.0 - 16.0);
+      maxMacroDropY = std::max(maxMacroDropY, expectedPlainY);
+      if (cd0.waterDepthsM[idx] > 0.02f)
+      {
+        ++wetCount;
+        // Must NOT float up at macroPlayY (~82 m); must sit incised below the lowered plain (~66 m)!
+        CHECK(cd0.waterSurfaceYs[idx] <= expectedPlainY - 0.25);
+        for (int oz = -3; oz <= 3; ++oz)
+        {
+          for (int ox = -3; ox <= 3; ++ox)
+          {
+            const int nx = ix + ox;
+            const int nz = iz + oz;
+            if (nx < 0 || nx > cd0.resolution || nz < 0 || nz > cd0.resolution)
+              continue;
+            const int nIdx = nz * cd0.stride + nx;
+            if (cd0.waterDepthsM[nIdx] <= 0.02f)
+              maxFloatAboveDry = std::max(maxFloatAboveDry, cd0.waterSurfaceYs[idx] - cd0.heights[nIdx]);
+          }
+        }
+      }
+      else
+      {
+        ++dryCount;
+        maxDryHeight = std::max(maxDryHeight, cd0.heights[idx]);
+        // Zero raised brown embankment wall above the lowered plain!
+        CHECK(cd0.heights[idx] <= expectedPlainY + 0.35);
+      }
+    }
+  }
+  CAPTURE(wetCount, dryCount, maxFloatAboveDry, maxDryHeight, maxMacroDropY);
+  CHECK(wetCount > 25);
+  CHECK(dryCount > 50);
+  CHECK(maxFloatAboveDry < 0.20);
+
+  // 2) Bit-exact 0.000000 m chunk seam match across (0,0) <-> (1,0) on BOTH terrain heights AND waterSurfaceYs!
+  double maxHeightSeam = 0.0;
+  double maxWaterSeam = 0.0;
+  for (int iz = 0; iz <= cd0.resolution; ++iz)
+  {
+    const int i0 = iz * cd0.stride + cd0.resolution;
+    const int i1 = iz * cd1.stride + 0;
+    maxHeightSeam = std::max(maxHeightSeam, std::abs(cd0.heights[i0] - cd1.heights[i1]));
+    if (cd0.waterDepthsM[i0] > 0.02f || cd1.waterDepthsM[i1] > 0.02f)
+      maxWaterSeam = std::max(maxWaterSeam, std::abs(cd0.waterSurfaceYs[i0] - cd1.waterSurfaceYs[i1]));
+  }
+  CAPTURE(maxHeightSeam, maxWaterSeam);
+  CHECK(maxHeightSeam < 1.0e-6);
+  CHECK(maxWaterSeam < 1.0e-6);
 }

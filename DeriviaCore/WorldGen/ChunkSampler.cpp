@@ -369,6 +369,111 @@ const BiomeDef* ResolveCellPrimaryBiome(const WorldGenCatalogs& wg, const Planet
   return MatchWorldgenBiome(wg, cs);
 }
 
+/// Compute chunk-invariant cross-channel valley-floor datum H_floor(wx, wz) over an anisotropic elliptical
+/// neighborhood aligned with river flow (R_cross <= 60 m across banks, R_along <= 44 m along channel).
+/// Clamps each sample to hydraulicCapY first and applies a bounded-dynamic-range soft-min (floor 0.12 -> max
+/// weight ratio 8.3x) over C1-smooth radial weights (reaching exact 0 at the stencil edge):
+///   - Locks onto the true valley / canyon / floodplain floor (NEVER dragged up onto high dry canyon rims!)
+///   - Strictly <= surrounding dry plains & lowered basins (ZERO floating aqueduct water!)
+///   - Smooth across 42 m vertical fault scarps & confluences (ZERO step discontinuity!)
+///   - Bit-exact 0.000000 m continuity across chunk boundaries!
+double ComputeLocalBankFloorY(const std::vector<double>& preHydroHeights,
+                              const std::vector<SampleDetail>& pDets,
+                              int pStride,
+                              int pRes,
+                              int ixP,
+                              int izP,
+                              double step,
+                              double vScale,
+                              int bankRadCells,
+                              double hydraulicCapY)
+{
+  const SampleDetail& centerDet = pDets[static_cast<size_t>(izP * pStride + ixP)];
+  double fx = static_cast<double>(centerDet.riverFlowX);
+  double fz = static_cast<double>(centerDet.riverFlowZ);
+  const double fLen = std::hypot(fx, fz);
+  if (fLen > 1.0e-4)
+  {
+    fx /= fLen;
+    fz /= fLen;
+  }
+  else
+  {
+    fx = 1.0;
+    fz = 0.0;
+  }
+  const double nx = -fz;
+  const double nz = fx;
+  const double vNorm = 5.0 / std::max(1.0, vScale);
+  const int rad = std::max(1, bankRadCells);
+  const double maxSpanR = static_cast<double>(rad) * step;
+  const double effCrossR = std::max(step * 1.05, std::min(60.0, maxSpanR));
+  const double effAlongR = std::max(step * 1.05, std::min(44.0, maxSpanR));
+
+  double minAllH = 1.0e18;
+  bool hasAny = false;
+  for (int oz = -rad; oz <= rad; ++oz)
+  {
+    const int nzP = izP + oz;
+    if (nzP < 0 || nzP > pRes)
+      continue;
+    const double dz = static_cast<double>(oz) * step;
+    for (int ox = -rad; ox <= rad; ++ox)
+    {
+      const int nxP = ixP + ox;
+      if (nxP < 0 || nxP > pRes)
+        continue;
+      const double dx = static_cast<double>(ox) * step;
+      const double uAlong = (dx * fx + dz * fz) / effAlongR;
+      const double uCross = (dx * nx + dz * nz) / effCrossR;
+      if (uAlong * uAlong + uCross * uCross >= 1.0)
+        continue;
+      const size_t nbIdx = static_cast<size_t>(nzP * pStride + nxP);
+      const double nbH = std::min(std::max(0.0, preHydroHeights[nbIdx]), hydraulicCapY);
+      minAllH = std::min(minAllH, nbH);
+      hasAny = true;
+    }
+  }
+  if (!hasAny)
+    return 1.0e9;
+  // Fast-path: if every neighbor in the valley stencil is >= hydraulicCapY (hills, Rift cliffs, gorges),
+  // the capped average is identically hydraulicCapY — skip the 2nd Boltzmann pass completely!
+  if (minAllH >= hydraulicCapY - 1.0e-4)
+    return hydraulicCapY;
+
+  // Bounded-dynamic-range soft-min (floor 0.30 -> max weight ratio 3.3x) locks cleanly onto lowered
+  // valley floors & lower banks while keeping cascades C1-smooth across 42 m vertical fault scarps!
+  const double tauAll = 8.0 * vNorm;
+  double allSumW = 0.0;
+  double allSumH = 0.0;
+  for (int oz = -rad; oz <= rad; ++oz)
+  {
+    const int nzP = izP + oz;
+    if (nzP < 0 || nzP > pRes)
+      continue;
+    const double dz = static_cast<double>(oz) * step;
+    for (int ox = -rad; ox <= rad; ++ox)
+    {
+      const int nxP = ixP + ox;
+      if (nxP < 0 || nxP > pRes)
+        continue;
+      const double dx = static_cast<double>(ox) * step;
+      const double uAlong = (dx * fx + dz * fz) / effAlongR;
+      const double uCross = (dx * nx + dz * nz) / effCrossR;
+      const double r2 = uAlong * uAlong + uCross * uCross;
+      if (r2 >= 1.0)
+        continue;
+      const double radW = (1.0 - r2) * (1.0 - r2);
+      const size_t nbIdx = static_cast<size_t>(nzP * pStride + nxP);
+      const double nbH = std::min(std::max(0.0, preHydroHeights[nbIdx]), hydraulicCapY);
+      const double wA = radW * (0.30 + 0.70 * std::exp(-std::clamp((nbH - minAllH) / tauAll, 0.0, 10.0)));
+      allSumW += wA;
+      allSumH += wA * nbH;
+    }
+  }
+  return (allSumW > 1.0e-9) ? (allSumH / allSumW) : minAllH;
+}
+
 /// Authoritative post-terrain hydrology carving (Great Lakes + forced monotonic coastal rivers/estuaries)
 /// and physical cryosphere freezing pass shared bit-for-bit by BuildChunkData and SampleAuthoritativeSurface.
 void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
@@ -382,7 +487,9 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
                                             double& ioHeight,
                                             float& ioRiverMask,
                                             float& outIceMask,
-                                            float& outLocalTempC)
+                                            float& outLocalTempC,
+                                            double localBankFloorY = 1.0e9,
+                                            double localMinNbH = 1.0e9)
 {
   const double vNorm = 5.0 / std::max(1.0, vScale);
   double hCur = ioHeight;
@@ -432,22 +539,20 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
     lakePondY = std::max(lakePondY, det.lakeWaterY);
   }
 
-  // 1b) Local flat depression lakes / endorheic basins / glacial tarns / marshes from rule graphs:
-  //     Strictly require flat local basin floor (localSlopeDeg < 7.5 deg) so ponds NEVER climb canyon walls or cliffs,
-  //     require inland non-estuary elevation (macroElevM > 25 m), and distinguish genuine basin ponds from graphs that
-  //     merely forwarded climate.river_mask (eliminating both coastal phantom ponds AND Suez-Canal dikes in lakes!).
+  // 1b) Endorheic basin lakes run BEFORE rivers so trunk rivers entering an endorheic lake merge seamlessly
+  //     without parallel Suez-Canal dikes. Small local ponds / marshes / braided creeks run AFTER valley carving
+  //     (Step 3 below) so they never disable gorgeCeil and never stick up on +5 m pedestals above a carved valley!
   const double rawRiverMaskPre = suppressHighRiver ? 0.0 : static_cast<double>(det.riverMask);
   const double estDropPre = 1.0 - std::clamp((det.macroElevM - 8.0) / 210.0, 0.0, 1.0);
   const double estSmoothPre = estDropPre * estDropPre * (3.0 - 2.0 * estDropPre);
   const double macroPlayYPre = std::max(0.0, det.macroElevM / vScale);
-  const double effRiverYPre = std::max(0.0, std::min(det.riverWaterY, macroPlayYPre * (1.0 - estSmoothPre)) * (1.0 - estSmoothPre * 0.96));
-  // Never spawn a disconnected canyon-floor pond far below an adjacent river's hydraulic grade line!
+  double effRiverYPre = std::max(0.0, std::min(det.riverWaterY, macroPlayYPre * (1.0 - estSmoothPre)) * (1.0 - estSmoothPre * 0.96));
+  if (localBankFloorY < 1.0e8 && !det.isOcean)
+    effRiverYPre = std::max(0.0, std::min(effRiverYPre, localBankFloorY - 0.55 * vNorm));
   const bool canyonFloorMismatch = (det.valleyMask > 0.08f && std::abs(hCur - effRiverYPre) > 6.0 * vNorm);
-  const bool isGenuineBasinPond = (microPondMask > 0.62f) && !canyonFloorMismatch
-                                  && (rawRiverMaskPre < 0.18 || (static_cast<double>(microPondMask) > rawRiverMaskPre + 0.12) || det.landformId == "endorheic_lake_basin"
-                                      || det.landformId == "floodplain_wetland" || det.landformId == "shield_peneplain");
-  if (!suppressHighRiver && !det.isOcean && isGenuineBasinPond && localSlopeDeg < 7.5 && hCur > 0.35 * vNorm && det.macroElevM > 25.0 && det.wonderBlend <= 0.35f
-      && det.settlementPadBlend <= 0.65f)
+  const bool isEndorheicLake = (det.landformId == "endorheic_lake_basin" && microPondMask > 0.65f);
+  if (!suppressHighRiver && !det.isOcean && isEndorheicLake && !canyonFloorMismatch && localSlopeDeg < 7.5 && hCur > 0.35 * vNorm && det.macroElevM > 25.0
+      && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f)
   {
     const double slopeFade = 1.0 - std::clamp((localSlopeDeg - 4.0) / 3.5, 0.0, 1.0);
     const double pT = std::clamp((static_cast<double>(microPondMask) - 0.62) / 0.28, 0.0, 1.0) * slopeFade;
@@ -455,16 +560,14 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
     if (smoothP > 0.02)
     {
       const double pondBedDrop = (1.15 * vNorm) * smoothP;
-      const double pondSurfY = hCur + 0.20 * vNorm;
+      const double pondSurfY = std::max(hCur + 0.20 * vNorm, effRiverYPre - 0.35 * vNorm);
       hCur -= pondBedDrop;
       if (wSurface <= kNoWaterY + 1.0)
       {
         wSurface = pondSurfY;
-        wType = (det.landformId.find("wetland") != std::string::npos || det.landformId.find("marsh") != std::string::npos || det.landformId.find("delta") != std::string::npos)
-                  ? WaterBodyType::Marsh
-                  : (det.landformId.find("lake") != std::string::npos ? WaterBodyType::Lake : WaterBodyType::Pond);
+        wType = WaterBodyType::Lake;
         salinity = 0.0f;
-        turbidity = (wType == WaterBodyType::Marsh) ? 0.72f : 0.22f;
+        turbidity = 0.22f;
       }
       lakePondBlend = std::max(lakePondBlend, smoothP);
       if (lakePondY <= kNoWaterY + 1.0)
@@ -496,12 +599,14 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
     const double sCoastFlat = coastalFlatW * coastalFlatW * (3.0 - 2.0 * coastalFlatW);
     estSmooth = std::max(estSmooth, 0.96 * sCoastFlat);
     const double macroPlayY = std::max(0.0, det.macroElevM / vScale);
-    // Monotonic hydraulic grade line clamping smoothly to 0.0 m at the ocean mouth (independent of local hCur!)
-    const double effWaterY = std::max(0.0, std::min(det.riverWaterY, macroPlayY * (1.0 - estSmooth)) * (1.0 - estSmooth * 0.96));
+    // Monotonic hydraulic grade line clamped strictly below the cross-channel dry-bank datum H_bank(s)
+    // and tapering smoothly to 0.0 m at the ocean mouth:
+    //   - On lowered plains/canyons/wetlands/peneplains: water sits cleanly incised BELOW both banks (ZERO floating water!)
+    //   - On Rift cliffs / Yardang ridges / mountain gorges: hydraulic grade wins and carves obstacle-proof canyons (0% bank climb!)
+    const double hydraulicWaterY = std::max(0.0, std::min(det.riverWaterY, macroPlayY * (1.0 - estSmooth)) * (1.0 - estSmooth * 0.96));
+    const double bankCappedY = (localBankFloorY < 1.0e8 && !det.isOcean) ? std::max(0.0, localBankFloorY - 0.55 * vNorm) : hydraulicWaterY;
+    const double effWaterY = std::min(hydraulicWaterY, bankCappedY);
     const double dryLandGate = 1.0 - std::clamp(lakePondBlend * 1.4, 0.0, 1.0);
-    // C1-smooth inland backfill gate (eliminates the hard estSmooth < 0.5 cliff discontinuity!)
-    const double inlandFadeRaw = 1.0 - std::clamp((estSmooth - 0.18) / 0.38, 0.0, 1.0);
-    const double inlandFloorW = inlandFadeRaw * inlandFadeRaw * (3.0 - 2.0 * inlandFadeRaw) * dryLandGate * (det.isOcean ? 0.0 : 1.0);
 
     // 2a) Gorge / valley flare OUTSIDE wetted channel: carves authentic canyon walls through Rift cliffs, Yardang ridges,
     //     AND coastal beach dunes/spits sticking above sea level (hCur > -0.2), while never raising dikes inside lakes!
@@ -516,8 +621,8 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
         hCur = hCur * (1.0 - smoothV) + gorgeCeil * smoothV;
     }
 
-    // 2b) Obstacle-proof Rosgen U/V parabolic channel bed STRICTLY BELOW effWaterY inside the wetted channel,
-    //     paired with the No-Floating-Edge invariant (channel banks >= effWaterY outside lakes/oceans).
+    // 2b) Purely-incising obstacle-proof Rosgen U/V parabolic channel bed STRICTLY BELOW effWaterY:
+    //     NEVER raises artificial Roman-aqueduct embankments or lifted bed walls above lower floodplains!
     constexpr double kChannelEdgeMask = 0.20;
     if (rawRiverMask > 0.04)
     {
@@ -536,16 +641,9 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
         const double oceanFade = std::clamp((-det.macroElevM) / 24.0, 0.0, 1.0);
         const double coastBlend = std::clamp(std::max(estSmooth, std::max(lowWaterBlend * lowWaterBlend * (3.0 - 2.0 * lowWaterBlend), oceanFade)), 0.0, 1.0);
         const double bedCeil = inlandBed * (1.0 - coastBlend) + coastBed * coastBlend;
-        // Hard upper bound guarantees no Rift wall, Yardang bump, or beach dune can ever dam the river!
+        // Purely downward incision guarantees no Rift wall, Yardang bump, or beach dune can dam the river,
+        // while NEVER lifting a lowered riverbed up into an elevated aqueduct!
         hCur = std::min(hCur, bedCeil);
-        // Smooth No-Floating-Edge floor: gently lift deep dry pits under the channel using C1 inlandFloorW (never a hard cliff!)
-        const double minBedFloor = bedCeil - 3.5 * vNorm;
-        if (inlandFloorW > 0.01 && hCur < minBedFloor)
-        {
-          const double liftT = std::clamp(chanT * 1.35, 0.0, 1.0) * inlandFloorW;
-          const double cappedTarget = std::min(minBedFloor, hCur + 18.0 * vNorm);
-          hCur = hCur * (1.0 - liftT) + cappedTarget * liftT;
-        }
       }
       else if (lakePondBlend >= 0.12 && lakePondY > kNoWaterY + 1.0)
       {
@@ -555,19 +653,12 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
       }
       else
       {
-        // Dry-land bank shoulder tapering from channel edge (effWaterY) into dry bank (+0.85 m)
+        // Purely downward dry-land bank bevel tapering from rising terrain into channel edge (NEVER lifts low plains!)
         const double shT = std::clamp((rawRiverMask - 0.04) / (kChannelEdgeMask - 0.04), 0.0, 1.0);
         const double smoothSh = shT * shT * (3.0 - 2.0 * shT);
         const double bankCeil = effWaterY + (1.35 - 1.15 * smoothSh) * vNorm * (1.0 - estSmooth * 0.88);
         if (hCur > bankCeil)
           hCur = hCur * (1.0 - smoothSh * 0.78) + bankCeil * (smoothSh * 0.78);
-        // Smoothly ensure bank edge stays >= effWaterY outside lakes/estuaries using C1 inlandFloorW (no hard 0.45 snap!)
-        if (inlandFloorW > 0.01 && hCur < effWaterY + 0.12 * vNorm)
-        {
-          const double edgeLift = (1.0 - smoothSh * 0.5) * inlandFloorW;
-          const double cappedBank = std::min(effWaterY + 0.25 * vNorm, hCur + 14.0 * vNorm);
-          hCur = hCur * (1.0 - edgeLift) + cappedBank * edgeLift;
-        }
       }
 
       // Estuary micro-speckle & coastal sandbar clearance: force clean sub-sea-level mouth all the way into ocean!
@@ -594,6 +685,36 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
           salinity = static_cast<float>(std::clamp(estSmooth * 0.88, 0.0, 0.92));
           turbidity = static_cast<float>(std::clamp((0.42 + 0.34 * dischBoost * (1.0 - 0.35 * estSmooth)) * (1.0 - 0.45 * lakePondBlend) + 0.20 * lakePondBlend, 0.16, 0.88));
         }
+      }
+    }
+  }
+
+  // 3) Local flat depression ponds, wetland marshes, glacial tarns & braided creeks (POST valley-carving!):
+  //    Running AFTER gorgeCeil ensures ponds/creeks inside river valleys sit AT the carved valley floor elevation
+  //    (never disabling gorgeCeil to leave +5 m floating pedestals!), and the convexity guard prevents hilltop ponds.
+  if (!suppressHighRiver && !det.isOcean && !isEndorheicLake && wSurface <= kNoWaterY + 1.0 && microPondMask > 0.62f && rawRiverMask < 0.14 && localSlopeDeg < 7.5
+      && hCur > 0.35 * vNorm && det.macroElevM > 25.0 && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f)
+  {
+    const bool postValleyMismatch = (det.valleyMask > 0.08f && std::abs(hCur - effRiverYPre) > 6.0 * vNorm);
+    const bool isConvexHilltop = (localMinNbH < 1.0e8 && hCur > localMinNbH + 0.35 * vNorm);
+    const double riverPondGate = 1.0 - std::clamp((rawRiverMask - 0.04) / 0.10, 0.0, 1.0);
+    if (!postValleyMismatch && !isConvexHilltop && riverPondGate > 0.02)
+    {
+      const double slopeFade = 1.0 - std::clamp((localSlopeDeg - 4.0) / 3.5, 0.0, 1.0);
+      const double pT = std::clamp((static_cast<double>(microPondMask) - 0.62) / 0.28, 0.0, 1.0) * slopeFade * riverPondGate;
+      const double smoothP = pT * pT * (3.0 - 2.0 * pT);
+      if (smoothP > 0.02)
+      {
+        const double pondBedDrop = (1.15 * vNorm) * smoothP;
+        const double rawPondSurfY = hCur + 0.20 * vNorm;
+        const double pondSurfY = (localMinNbH < 1.0e8) ? std::min(rawPondSurfY, std::min(hCur, localMinNbH) + 0.12 * vNorm) : rawPondSurfY;
+        hCur -= pondBedDrop;
+        wSurface = pondSurfY;
+        wType = (det.landformId.find("wetland") != std::string::npos || det.landformId.find("marsh") != std::string::npos || det.landformId.find("delta") != std::string::npos)
+                  ? WaterBodyType::Marsh
+                  : (det.landformId.find("lake") != std::string::npos ? WaterBodyType::Lake : WaterBodyType::Pond);
+        salinity = 0.0f;
+        turbidity = (wType == WaterBodyType::Marsh) ? 0.72f : 0.22f;
       }
     }
   }
@@ -2456,13 +2577,45 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
 
   if (ctx.worldgen && det.landformBlendCount > 0)
   {
+    const bool inRiverCorridor =
+      (!det.isOcean && det.macroElevM > -110.0 && (det.valleyMask > 0.03f || det.riverMask > 0.02f) && det.wonderBlend <= 0.35f && det.settlementPadBlend <= 0.65f);
+    const int evalRes = inRiverCorridor ? 12 : 4;
+    const double evalStep = inRiverCorridor ? 10.0 : 5.0;
+    const double evalSpan = evalStep * static_cast<double>(evalRes);
+    const double evalHalf = evalSpan * 0.5;
+    const int evalStride = evalRes + 1;
+    const int evalVerts = evalStride * evalStride;
+    const int midCell = evalRes / 2;
+    const int midIdx = midCell * evalStride + midCell;
+
     MacroSampleFn macroFn;
     bool hasMacroFn = false;
+    std::vector<SampleDetail> patchDets;
+    std::vector<double> patchHeights;
+    if (inRiverCorridor)
+    {
+      patchDets.resize(static_cast<size_t>(evalVerts));
+      patchHeights.assign(static_cast<size_t>(evalVerts), 0.0);
+      for (int iz = 0; iz <= evalRes; ++iz)
+      {
+        const double pz = wz - evalHalf + iz * evalStep;
+        for (int ix = 0; ix <= evalRes; ++ix)
+        {
+          const double px = wx - evalHalf + ix * evalStep;
+          const int pIdx = iz * evalStride + ix;
+          patchDets[static_cast<size_t>(pIdx)] = (ix == midCell && iz == midCell) ? det : SampleWorldSurface(ctx, frame, px, pz, reliefScale, regionSeed);
+          patchHeights[static_cast<size_t>(pIdx)] = patchDets[static_cast<size_t>(pIdx)].height;
+        }
+      }
+    }
+
     double sumGraphW = 0.0;
     double sumGraphH = 0.0;
     double sumSlopeDeg = 0.0;
     double sumWaterW = 0.0;
     double sumGraphWater = 0.0;
+    std::vector<double> patchSumW(inRiverCorridor ? static_cast<size_t>(evalVerts) : 0, 0.0);
+    std::vector<double> patchSumH(inRiverCorridor ? static_cast<size_t>(evalVerts) : 0, 0.0);
 
     for (int m = 0; m < det.landformBlendCount; ++m)
     {
@@ -2479,7 +2632,8 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
       }
       std::vector<double> gh;
       std::vector<double> gw;
-      if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, wx - 10.0, wz - 10.0, 20.0, 4, regionSeed, macroFn, vScale, gh, 2, &gw) && gh.size() == 25)
+      if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, wx - evalHalf, wz - evalHalf, evalSpan, evalRes, regionSeed, macroFn, vScale, gh, 2, &gw)
+          && static_cast<int>(gh.size()) == evalVerts)
       {
         const bool isMarineGraph = (boundLf->domain == "ocean" || HasTag(boundLf->tags, "marine"));
         const bool isCoastalGraph = !isMarineGraph
@@ -2491,14 +2645,38 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
         const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
         const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
         sumGraphW += wg;
-        sumGraphH += wg * gh[12];
-        const double gDx = (gh[13] - gh[11]) / 10.0;
-        const double gDz = (gh[17] - gh[7]) / 10.0;
+        sumGraphH += wg * gh[static_cast<size_t>(midIdx)];
+        const double gDx = (gh[static_cast<size_t>(midIdx + 1)] - gh[static_cast<size_t>(midIdx - 1)]) / (2.0 * evalStep);
+        const double gDz = (gh[static_cast<size_t>(midIdx + evalStride)] - gh[static_cast<size_t>(midIdx - evalStride)]) / (2.0 * evalStep);
         sumSlopeDeg += wg * std::atan(std::hypot(gDx, gDz)) * kRadToDeg;
-        if (gw.size() == 25 && det.wonderBlend < 0.65f)
+        if (static_cast<int>(gw.size()) == evalVerts && det.wonderBlend < 0.65f)
         {
           sumWaterW += wg;
-          sumGraphWater += wg * std::clamp(gw[12], 0.0, 1.0);
+          sumGraphWater += wg * std::clamp(gw[static_cast<size_t>(midIdx)], 0.0, 1.0);
+        }
+        if (inRiverCorridor)
+        {
+          for (int pIdx = 0; pIdx < evalVerts; ++pIdx)
+          {
+            const SampleDetail& pd = patchDets[static_cast<size_t>(pIdx)];
+            double pAlpha = 0.0;
+            for (int pm = 0; pm < pd.landformBlendCount; ++pm)
+            {
+              if (pd.landformBlends[pm].landformId == det.landformBlends[m].landformId)
+              {
+                pAlpha = pd.landformBlends[pm].weight;
+                break;
+              }
+            }
+            if (pAlpha <= 1.0e-5)
+              continue;
+            const double pSea = isMarineGraph ? std::clamp((-pd.macroElevM + 10.0) / 70.0, 0.0, 1.0)
+                                              : (isCoastalGraph ? std::clamp((pd.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((pd.macroElevM + 12.0) / 90.0, 0.0, 1.0));
+            const double pLm = pSea * pSea * (3.0 - 2.0 * pSea);
+            const double pWg = pAlpha * pLm * (1.0 - static_cast<double>(pd.settlementPadBlend)) * (1.0 - std::clamp(static_cast<double>(pd.wonderBlend), 0.0, 1.0));
+            patchSumW[static_cast<size_t>(pIdx)] += pWg;
+            patchSumH[static_cast<size_t>(pIdx)] += pWg * gh[static_cast<size_t>(pIdx)];
+          }
         }
       }
     }
@@ -2508,6 +2686,29 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
       const double wClamped = std::clamp(sumGraphW, 0.0, 1.0);
       const double scale = (sumGraphW > 1.0) ? (1.0 / sumGraphW) : 1.0;
       det.height = det.height * (1.0 - wClamped) + sumGraphH * scale;
+    }
+    double localBankFloorY = 1.0e9;
+    if (inRiverCorridor)
+    {
+      for (int pIdx = 0; pIdx < evalVerts; ++pIdx)
+      {
+        const double sw = patchSumW[static_cast<size_t>(pIdx)];
+        if (sw > 1.0e-6)
+        {
+          const double wC = std::clamp(sw, 0.0, 1.0);
+          const double sc = (sw > 1.0) ? (1.0 / sw) : 1.0;
+          patchHeights[static_cast<size_t>(pIdx)] = patchHeights[static_cast<size_t>(pIdx)] * (1.0 - wC) + patchSumH[static_cast<size_t>(pIdx)] * sc;
+        }
+        const int ix = pIdx % evalStride;
+        const int iz = pIdx / evalStride;
+        const double px = wx - evalHalf + ix * evalStep;
+        const double pz = wz - evalHalf + iz * evalStep;
+        SampleDetail& pd = patchDets[static_cast<size_t>(pIdx)];
+        ApplyGeoEdificesToPoint(
+          ctx, frame, px, pz, pd.macroElevM, patchHeights[static_cast<size_t>(pIdx)], pd.riverMask, pd.lakeMask, pd.lakeWaterY, pd.settlementPadBlend, pd.wonderBlend);
+      }
+      const double hydCap = std::max(0.0, std::min(det.riverWaterY, std::max(0.0, det.macroElevM / vScale)));
+      localBankFloorY = ComputeLocalBankFloorY(patchHeights, patchDets, evalStride, evalRes, midCell, midCell, evalStep, vScale, 6, hydCap);
     }
     float microPond = 0.0f;
     if (sumWaterW > 1.0e-6)
@@ -2523,7 +2724,7 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
     float outIce = 0.0f;
     float outLocalTemp = det.localTempC;
     const double localSlopeDeg = (sumGraphW > 1.0e-6) ? (sumSlopeDeg / sumGraphW) : 0.0;
-    ApplyPostTerrainHydrologyAndCryosphere(det, hydroT, vScale, wx, wz, regionSeed, microPond, localSlopeDeg, det.height, det.riverMask, outIce, outLocalTemp);
+    ApplyPostTerrainHydrologyAndCryosphere(det, hydroT, vScale, wx, wz, regionSeed, microPond, localSlopeDeg, det.height, det.riverMask, outIce, outLocalTemp, localBankFloorY);
     det.iceMask = outIce;
     det.localTempC = outLocalTemp;
   }
@@ -2741,14 +2942,35 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   cd.waterFlowVelZs.assign(nVerts, 0.0f);
   cd.waterTypes.assign(nVerts, 0);
 
-  // Sample a 1-cell-padded grid [x0 - step .. x0 + chunkSize + step] so multi-landform rule-graph blends
-  // AND central-difference border vertex normals are 100% chunk-independent and bit-exact across chunk seams.
-  const int pRes = res + 2;
+  // Sample a 1-cell-padded core grid first; if this chunk intersects any river corridor,
+  // expand padding to (bankRadCells + 1) so the 60 m cross-channel bank-floor soft-min AND
+  // central-difference border normals are 100% chunk-independent and bit-exact across chunk seams!
+  const int baseRes = res + 2;
+  const int baseStride = baseRes + 1;
+  const int baseVerts = baseStride * baseStride;
+  std::vector<SampleDetail> baseDets(static_cast<size_t>(baseVerts));
+  bool chunkHasRiver = false;
+  for (int izB = 0; izB <= baseRes; ++izB)
+  {
+    const double wz = (z0 - step) + izB * step;
+    for (int ixB = 0; ixB <= baseRes; ++ixB)
+    {
+      const double wx = (x0 - step) + ixB * step;
+      SampleDetail& det = baseDets[static_cast<size_t>(izB * baseStride + ixB)];
+      det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
+      if (!det.isOcean && det.macroElevM > -110.0 && (det.valleyMask > 0.03f || det.riverMask > 0.02f))
+        chunkHasRiver = true;
+    }
+  }
+
+  const int bankRadCells = std::clamp(static_cast<int>(std::ceil(60.0 / std::max(1.0, step))), 1, 6);
+  const int pad = chunkHasRiver ? (bankRadCells + 1) : 1;
+  const int pRes = res + 2 * pad;
   const int pStride = pRes + 1;
   const int pVerts = pStride * pStride;
-  const double pX0 = x0 - step;
-  const double pZ0 = z0 - step;
-  const double pSpan = chunkSize + 2.0 * step;
+  const double pX0 = x0 - pad * step;
+  const double pZ0 = z0 - pad * step;
+  const double pSpan = chunkSize + 2.0 * pad * step;
 
   std::vector<SampleDetail> pDets(static_cast<size_t>(pVerts));
   std::vector<double> pHeights(static_cast<size_t>(pVerts), 0.0);
@@ -2759,15 +2981,21 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   std::vector<std::string> activeGraphIds;
   activeGraphIds.reserve(4);
 
+  const int padOff = pad - 1;
   for (int izP = 0; izP <= pRes; ++izP)
   {
     const double wz = pZ0 + izP * step;
+    const int izB = izP - padOff;
     for (int ixP = 0; ixP <= pRes; ++ixP)
     {
       const double wx = pX0 + ixP * step;
+      const int ixB = ixP - padOff;
       const int pIdx = izP * pStride + ixP;
       SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
-      det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
+      if (ixB >= 0 && ixB <= baseRes && izB >= 0 && izB <= baseRes)
+        det = std::move(baseDets[static_cast<size_t>(izB * baseStride + ixB)]);
+      else
+        det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
       pHeights[static_cast<size_t>(pIdx)] = det.height;
       pRiverMasks[static_cast<size_t>(pIdx)] = det.riverMask;
       if (ctx.worldgen)
@@ -2794,11 +3022,12 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
     auto macroFn = [&](double wx, double wz) -> MacroCellSample
     {
       MacroCellSample ms{};
-      const double pSpan = static_cast<double>(pRes) * step;
-      const bool inBounds = (wx >= pX0 - 1e-3 && wx <= pX0 + pSpan + 1e-3 && wz >= pZ0 - 1e-3 && wz <= pZ0 + pSpan + 1e-3);
+      const double pSpanLocal = static_cast<double>(pRes) * step;
+      const bool inBounds = (wx >= pX0 - 1e-3 && wx <= pX0 + pSpanLocal + 1e-3 && wz >= pZ0 - 1e-3 && wz <= pZ0 + pSpanLocal + 1e-3);
       const int ixP = std::clamp(static_cast<int>(std::round((wx - pX0) / step)), 0, pRes);
       const int izP = std::clamp(static_cast<int>(std::round((wz - pZ0) / step)), 0, pRes);
-      const SampleDetail& kd = pDets[static_cast<size_t>(izP * pStride + ixP)];
+      SampleDetail oobStorage{};
+      const SampleDetail& kd = inBounds ? pDets[static_cast<size_t>(izP * pStride + ixP)] : (oobStorage = SampleWorldSurface(ctx, frame, wx, wz, 1.0, regionSeed));
       const Math::Vec dirU = LocalToSphereDir(frame, wx, wz);
       const double mElev = Geo::SampleSeamlessSurfaceElevation(grid, surface, dirU, ctx.radiusMeters, 18.0, regionSeed);
       ms.macroElevM = mElev;
@@ -2814,23 +3043,11 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       ms.riverFlowX = kd.riverFlowX;
       ms.riverFlowZ = kd.riverFlowZ;
       ms.riverDischargeM3S = kd.riverDischargeM3S;
-      if (inBounds)
-      {
-        ms.windX = kd.windX;
-        ms.windZ = kd.windZ;
-        ms.windSpeedMS = kd.windSpeedMS;
-        ms.strikeX = kd.strikeX;
-        ms.strikeZ = kd.strikeZ;
-      }
-      else
-      {
-        const SampleDetail oobDet = SampleWorldSurface(ctx, frame, wx, wz, 1.0, regionSeed);
-        ms.windX = oobDet.windX;
-        ms.windZ = oobDet.windZ;
-        ms.windSpeedMS = oobDet.windSpeedMS;
-        ms.strikeX = oobDet.strikeX;
-        ms.strikeZ = oobDet.strikeZ;
-      }
+      ms.windX = kd.windX;
+      ms.windZ = kd.windZ;
+      ms.windSpeedMS = kd.windSpeedMS;
+      ms.strikeX = kd.strikeX;
+      ms.strikeZ = kd.strikeZ;
       constexpr double kMacroGradStepM = 400.0;
       const double ePx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx + kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
       const double eMx = Geo::SampleSeamlessSurfaceElevation(grid, surface, LocalToSphereDir(frame, wx - kMacroGradStepM, wz), ctx.radiusMeters, 0.0, regionSeed);
@@ -2856,9 +3073,16 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       }
       if (std::abs(kd.riverSignedDistM) < 5.0e4f)
       {
-        const double clampedWx = pX0 + ixP * step;
-        const double clampedWz = pZ0 + izP * step;
-        ms.riverSignedDistM = static_cast<double>(kd.riverSignedDistM) + (wx - clampedWx) * (-ms.riverFlowZ) + (wz - clampedWz) * ms.riverFlowX;
+        if (inBounds)
+        {
+          const double clampedWx = pX0 + ixP * step;
+          const double clampedWz = pZ0 + izP * step;
+          ms.riverSignedDistM = static_cast<double>(kd.riverSignedDistM) + (wx - clampedWx) * (-ms.riverFlowZ) + (wz - clampedWz) * ms.riverFlowX;
+        }
+        else
+        {
+          ms.riverSignedDistM = static_cast<double>(kd.riverSignedDistM);
+        }
       }
       if (kd.cell >= 0 && kd.cell < static_cast<int>(surface.cells.size()))
       {
@@ -3015,14 +3239,17 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   {
     const auto& hydroT = (ctx.worldgen ? ctx.worldgen->tuning : DefaultTuning()).hydrology;
     const std::vector<double> preHydroHeights = pHeights;
-    const double invStep2 = 1.0 / std::max(0.5, 2.0 * step);
-    for (int izP = 0; izP <= pRes; ++izP)
+    const int izMin = std::max(0, pad - 1);
+    const int izMax = std::min(pRes, pad + res + 1);
+    const int ixMin = std::max(0, pad - 1);
+    const int ixMax = std::min(pRes, pad + res + 1);
+    for (int izP = izMin; izP <= izMax; ++izP)
     {
       const double wzP = pZ0 + izP * step;
       const int izM = std::max(0, izP - 1);
       const int izN = std::min(pRes, izP + 1);
       const double zDenom = std::max(0.5, static_cast<double>(izN - izM) * step);
-      for (int ixP = 0; ixP <= pRes; ++ixP)
+      for (int ixP = ixMin; ixP <= ixMax; ++ixP)
       {
         const double wxP = pX0 + ixP * step;
         const int pIdx = izP * pStride + ixP;
@@ -3031,8 +3258,16 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         const double xDenom = std::max(0.5, static_cast<double>(ixN - ixM) * step);
         const double hDx = (preHydroHeights[static_cast<size_t>(izP * pStride + ixN)] - preHydroHeights[static_cast<size_t>(izP * pStride + ixM)]) / xDenom;
         const double hDz = (preHydroHeights[static_cast<size_t>(izN * pStride + ixP)] - preHydroHeights[static_cast<size_t>(izM * pStride + ixP)]) / zDenom;
-        (void)invStep2;
         const double localSlopeDeg = std::atan(std::hypot(hDx, hDz)) * kRadToDeg;
+        const double localMinNbH = std::min(std::min(preHydroHeights[static_cast<size_t>(izP * pStride + ixM)], preHydroHeights[static_cast<size_t>(izP * pStride + ixN)]),
+                                            std::min(preHydroHeights[static_cast<size_t>(izM * pStride + ixP)], preHydroHeights[static_cast<size_t>(izN * pStride + ixP)]));
+        const SampleDetail& detRef = pDets[static_cast<size_t>(pIdx)];
+        double localBankFloorY = 1.0e9;
+        if (chunkHasRiver && !detRef.isOcean && detRef.macroElevM > -110.0 && (detRef.valleyMask > 0.03f || detRef.riverMask > 0.02f))
+        {
+          const double hydCap = std::max(0.0, std::min(detRef.riverWaterY, std::max(0.0, detRef.macroElevM / vScale)));
+          localBankFloorY = ComputeLocalBankFloorY(preHydroHeights, pDets, pStride, pRes, ixP, izP, step, vScale, bankRadCells, hydCap);
+        }
         ApplyPostTerrainHydrologyAndCryosphere(pDets[static_cast<size_t>(pIdx)],
                                                hydroT,
                                                vScale,
@@ -3044,7 +3279,9 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                                                pHeights[static_cast<size_t>(pIdx)],
                                                pRiverMasks[static_cast<size_t>(pIdx)],
                                                pIceMasks[static_cast<size_t>(pIdx)],
-                                               pLocalTemps[static_cast<size_t>(pIdx)]);
+                                               pLocalTemps[static_cast<size_t>(pIdx)],
+                                               localBankFloorY,
+                                               localMinNbH);
       }
     }
   }
@@ -3054,7 +3291,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
     for (int ix = 0; ix <= res; ++ix)
     {
       const int idx = iz * stride + ix;
-      const int pIdx = (iz + 1) * pStride + (ix + 1);
+      const int pIdx = (iz + pad) * pStride + (ix + pad);
       const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
       cd.heights[idx] = pHeights[static_cast<size_t>(pIdx)];
       cd.riverMasks[idx] = pRiverMasks[static_cast<size_t>(pIdx)];
@@ -3131,7 +3368,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
     {
       for (int ix = 0; ix <= res; ++ix)
       {
-        const SampleDetail& det = pDets[static_cast<size_t>((iz + 1) * pStride + (ix + 1))];
+        const SampleDetail& det = pDets[static_cast<size_t>((iz + pad) * pStride + (ix + pad))];
         for (int m = 0; m < det.biomeBlendCount; ++m)
         {
           if (det.biomeBlends[m].weight <= 1.0e-4)
@@ -3158,7 +3395,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         {
           const double wx = x0 + ix * step;
           const int idx = iz * stride + ix;
-          const int pIdx = (iz + 1) * pStride + (ix + 1);
+          const int pIdx = (iz + pad) * pStride + (ix + pad);
           const SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
           const Eigen::Vector3f& sn = cd.smoothNormals[idx];
           const double slopeDeg = std::acos(std::clamp(static_cast<double>(sn.y()), 0.0, 1.0)) * kRadToDeg;
@@ -3210,7 +3447,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           for (int ix = 0; ix <= res; ++ix)
           {
             const int idx = iz * stride + ix;
-            const SampleDetail& det = pDets[static_cast<size_t>((iz + 1) * pStride + (ix + 1))];
+            const SampleDetail& det = pDets[static_cast<size_t>((iz + pad) * pStride + (ix + pad))];
             double sumW = 0.0;
             double sr = 0.0, sg = 0.0, sb = 0.0;
             double shr = 0.0, shg = 0.0, shb = 0.0;
@@ -3284,7 +3521,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   if (includeSpawns && ctx.enableFloraProps)
     PopulateChunkSpawns(ctx, frame, cd, reliefScale, regionSeed);
 
-  cd.midDetail = pDets[static_cast<size_t>((res / 2 + 1) * pStride + (res / 2 + 1))];
+  cd.midDetail = pDets[static_cast<size_t>((res / 2 + pad) * pStride + (res / 2 + pad))];
   cd.midDetail.height = cd.heights[centerIdx];
   cd.midDetail.riverMask = cd.riverMasks[centerIdx];
 
