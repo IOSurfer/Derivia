@@ -1773,6 +1773,398 @@ MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const Ta
   };
 }
 
+namespace
+{
+void ApplySingleGeoEdifice(const PlacedGeoEdifice& ed,
+                           const TangentFrame& frame,
+                           double wx,
+                           double wz,
+                           double macroElevM,
+                           double& ioHeight,
+                           float& ioRiverMask,
+                           float& ioLakeMask,
+                           double& ioLakeWaterY,
+                           float settlementPadBlend,
+                           float wonderBlend)
+{
+  (void)ioRiverMask;
+  const double keep = (1.0 - std::clamp(static_cast<double>(settlementPadBlend), 0.0, 1.0)) * (1.0 - std::clamp(static_cast<double>(wonderBlend), 0.0, 1.0));
+  if (keep <= 1.0e-4)
+    return;
+
+  auto smoothstep01 = [](double e0, double e1, double x) -> double
+  {
+    if (e0 < e1)
+    {
+      const double t = std::clamp((x - e0) / std::max(1.0e-9, e1 - e0), 0.0, 1.0);
+      return t * t * (3.0 - 2.0 * t);
+    }
+    const double t = std::clamp((e0 - x) / std::max(1.0e-9, e0 - e1), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+  };
+
+  double ex = 0.0, ez = 0.0;
+  ProjectSphereToLocal(frame, ed.sphereDir, ex, ez);
+  const double dx = wx - ex;
+  const double dz = wz - ez;
+
+  const double stepAxis = 1.0e-3;
+  double ax1 = 0.0, az1 = 0.0;
+  ProjectSphereToLocal(frame, (ed.sphereDir + ed.axisDir * stepAxis).normalized(), ax1, az1);
+  double ax = ax1 - ex;
+  double az = az1 - ez;
+  const double aLen = std::hypot(ax, az);
+  if (aLen > 1.0e-6)
+  {
+    ax /= aLen;
+    az /= aLen;
+  }
+  else
+  {
+    ax = 1.0;
+    az = 0.0;
+  }
+  const double px = -az;
+  const double pz = ax;
+
+  const double u = dx * ax + dz * az;
+  const double v = dx * px + dz * pz;
+  const double elong = std::clamp(ed.elongation, 1.0, 2.8);
+  const double R = std::max(250.0, ed.radiusM);
+
+  // Submarine 1D connecting arc / hotspot ridge (for IslandArcVolcano and SeamountGuyot chains)
+  if (ed.hasLinkNext && (ed.kind == GeoEdificeKind::IslandArcVolcano || ed.kind == GeoEdificeKind::SeamountGuyot))
+  {
+    const double oceanGate = smoothstep01(15.0, -45.0, macroElevM);
+    if (oceanGate > 1.0e-4)
+    {
+      double nx = 0.0, nz = 0.0;
+      ProjectSphereToLocal(frame, ed.linkNextDir, nx, nz);
+      const double sx = nx - ex;
+      const double sz = nz - ez;
+      const double sLen2 = sx * sx + sz * sz;
+      if (sLen2 > 100.0)
+      {
+        const double tSeg = std::clamp((dx * sx + dz * sz) / sLen2, 0.0, 1.0);
+        const double qx = ex + tSeg * sx;
+        const double qz = ez + tSeg * sz;
+        const double rw = std::max(450.0, ed.ridgeLinkWidthM);
+        const double dSeg = std::hypot(wx - qx, wz - qz);
+        if (dSeg < rw * 2.2)
+        {
+          Math::FractalParameters wp{};
+          wp.octaves = 3;
+          wp.lacunarity = 2.0;
+          wp.gain = 0.48;
+          const double nWarp = Math::Fbm2D(wx * 0.0009, wz * 0.0009, ed.seed ^ 0x71D6EULL, wp) * rw * 0.28;
+          const double dW = std::max(0.0, dSeg + nWarp);
+          const double ridgeProf = smoothstep01(rw * 1.9, 0.0, dW);
+          const double ridgePeakY = (ed.kind == GeoEdificeKind::IslandArcVolcano) ? -32.0 : -58.0;
+          const double wR = ridgeProf * 0.72 * oceanGate * keep;
+          const double targetY = ioHeight * (1.0 - wR) + std::max(ioHeight, ridgePeakY) * wR;
+          ioHeight = std::max(ioHeight, targetY);
+        }
+      }
+    }
+  }
+
+  const double maxReach = R * elong * 1.48;
+  if (dx * dx + dz * dz > maxReach * maxReach)
+    return;
+
+  const double ph1 = static_cast<double>(ed.seed & 4095ULL) / 4096.0 * kTwoPi;
+  const double ph2 = static_cast<double>((ed.seed >> 12) & 4095ULL) / 4096.0 * kTwoPi;
+  const double ph3 = static_cast<double>((ed.seed >> 24) & 4095ULL) / 4096.0 * kTwoPi;
+
+  const double us = u / elong;
+  double vs = v;
+  if (ed.kind == GeoEdificeKind::CoralAtoll)
+    vs -= 0.18 * (us * us) / R * ((ed.seed & 1ULL) ? 1.0 : -1.0);
+
+  const double warpAmp = (ed.kind == GeoEdificeKind::CoralAtoll || ed.kind == GeoEdificeKind::IslandArcVolcano) ? 0.27 : ((ed.kind == GeoEdificeKind::Caldera) ? 0.23 : 0.18);
+  const double wFreq = 1.55 / R;
+  Math::FractalParameters warpP{};
+  warpP.octaves = 3;
+  warpP.lacunarity = 2.05;
+  warpP.gain = 0.50;
+  Math::FractalParameters detailP{};
+  detailP.octaves = 4;
+  detailP.lacunarity = 2.10;
+  detailP.gain = 0.48;
+  const double wu = Math::Fbm2D(us * wFreq, vs * wFreq, ed.seed ^ 0x1111ULL, warpP) * R * warpAmp;
+  const double wv = Math::Fbm2D(us * wFreq + 13.7, vs * wFreq - 8.3, ed.seed ^ 0x2222ULL, warpP) * R * warpAmp;
+  const double uw = us + wu;
+  const double vw = vs + wv;
+  const double r = std::hypot(uw, vw);
+  const double rn = r / R;
+  const double theta = std::atan2(vw, uw);
+
+  if (ed.kind == GeoEdificeKind::Stratovolcano)
+  {
+    const double landGate = smoothstep01(-20.0, 45.0, macroElevM) * keep;
+    if (landGate <= 1.0e-4)
+      return;
+    const double lobe = 1.0 + 0.19 * std::cos(2.0 * theta) + 0.13 * std::cos(3.0 * theta + ph1) + 0.07 * std::sin(5.0 * theta + ph2);
+    const double re = rn / std::max(0.55, lobe);
+    if (re >= 1.05)
+      return;
+
+    const double skirt = smoothstep01(1.05, 0.72, re);
+    const double concave = std::pow(std::clamp(1.0 - re, 0.0, 1.0), 2.20);
+    double delta = concave * (ed.heightM * 1.22);
+
+    const double gullyEnv = smoothstep01(0.06, 0.24, re) * smoothstep01(0.96, 0.40, re);
+    const double rayAng = std::sin(theta * 11.0 + ph1) * 0.55 + std::sin(theta * 19.0 + ph2) * 0.30 + Math::Fbm2D(uw * 3.8 / R, vw * 3.8 / R, ed.seed ^ 0x3333ULL, detailP) * 0.65;
+    const double ravine = std::pow(std::clamp(0.5 - 0.5 * rayAng, 0.0, 1.0), 1.65);
+    delta -= ravine * gullyEnv * ed.heightM * 0.19;
+
+    const double ridgeTex = Math::Ridged2D(uw * 3.0 / R, vw * 3.0 / R, ed.seed ^ 0x4444ULL, detailP);
+    delta += (ridgeTex - 0.32) * gullyEnv * ed.heightM * 0.14;
+
+    const double cr = std::clamp(ed.craterRatio, 0.04, 0.18);
+    if (re < cr * 1.15)
+    {
+      const double cT = smoothstep01(cr * 1.15, 0.0, re);
+      delta -= cT * cT * ed.craterDepthM;
+    }
+
+    if (ed.breachStrength > 0.05)
+    {
+      const double dAng = std::atan2(std::sin(theta - ed.breachAngleRad), std::cos(theta - ed.breachAngleRad));
+      const double wedge = std::exp(-(dAng * dAng) / (2.0 * 0.34 * 0.34)) * smoothstep01(0.85, 0.20, re) * smoothstep01(0.02, 0.14, re);
+      delta -= wedge * ed.breachStrength * ed.heightM * 0.42;
+    }
+
+    ioHeight += delta * skirt * landGate;
+  }
+  else if (ed.kind == GeoEdificeKind::Caldera)
+  {
+    const double landGate = smoothstep01(-15.0, 40.0, macroElevM) * keep;
+    if (landGate <= 1.0e-4)
+      return;
+    const double lobe = 1.0 + 0.17 * std::cos(2.0 * theta + ph1) + 0.12 * std::sin(3.0 * theta + ph2) + 0.06 * std::cos(5.0 * theta + ph3);
+    const double re = rn / std::max(0.58, lobe);
+    if (re >= 1.12)
+      return;
+
+    const double cr = std::clamp(ed.craterRatio, 0.36, 0.62);
+    const double rimUndul = 0.78 + 0.32 * Math::Fbm2D(uw * 3.2 / R, vw * 3.2 / R, ed.seed ^ 0x5555ULL, detailP);
+    const double outerApron = smoothstep01(1.10, cr, re) * std::pow(std::clamp(1.0 - std::max(0.0, re - cr) / std::max(0.25, 1.10 - cr), 0.0, 1.0), 1.45) * ed.heightM * rimUndul;
+
+    const double innerFloorT = smoothstep01(cr * 1.02, cr * 0.76, re);
+    const double rimCrest = std::exp(-std::pow((re - cr) / 0.11, 2.0)) * ed.heightM * 0.24 * rimUndul;
+    double delta = outerApron * (1.0 - innerFloorT) + rimCrest - innerFloorT * ed.craterDepthM;
+
+    if (ed.breachStrength > 0.10)
+    {
+      const double dAng = std::atan2(std::sin(theta - ed.breachAngleRad), std::cos(theta - ed.breachAngleRad));
+      const double bW = std::exp(-(dAng * dAng) / (2.0 * 0.24 * 0.24)) * smoothstep01(cr + 0.32, cr * 0.75, re) * smoothstep01(cr * 0.45, cr * 0.88, re);
+      delta -= bW * ed.breachStrength * (ed.heightM * 0.75 + ed.craterDepthM * 0.45);
+    }
+
+    double domeMask = 0.0;
+    if (ed.hasCentralIsland)
+    {
+      const double domOffU = std::cos(ph2) * cr * 0.28 * R;
+      const double domOffV = std::sin(ph2) * cr * 0.28 * R;
+      const double dDom = std::hypot(uw - domOffU, vw - domOffV) / (cr * 0.34 * R);
+      if (dDom < 1.0)
+      {
+        domeMask = std::pow(1.0 - dDom, 1.65);
+        delta += domeMask * (ed.craterDepthM * 0.82 + ed.heightM * 0.25);
+      }
+    }
+
+    const double baseBefore = ioHeight;
+    const double blend = smoothstep01(1.12, 0.92, re) * landGate;
+    ioHeight = baseBefore + delta * blend;
+
+    if (ed.hasCalderaLake && ed.breachStrength < 0.35 && innerFloorT > 0.72 && domeMask < 0.28)
+    {
+      const double lakeElev = baseBefore - ed.craterDepthM * 0.48;
+      if (ioHeight < lakeElev + 1.5)
+      {
+        const float lMask = static_cast<float>(smoothstep01(0.72, 0.94, innerFloorT) * smoothstep01(0.28, 0.05, domeMask) * landGate);
+        ioLakeMask = std::max(ioLakeMask, lMask);
+        ioLakeWaterY = std::max(2.0, lakeElev);
+      }
+    }
+  }
+  else if (ed.kind == GeoEdificeKind::ShieldVolcano)
+  {
+    const double landGate = smoothstep01(-20.0, 40.0, macroElevM) * keep;
+    if (landGate <= 1.0e-4)
+      return;
+    const double re = rn;
+    if (re >= 1.10)
+      return;
+    const double dome = std::pow(std::clamp(1.0 - std::pow(re / 1.10, 1.85), 0.0, 1.0), 1.30) * ed.heightM;
+    const double riftSpine = std::exp(-std::pow(vw / (R * 0.26), 2.0)) * smoothstep01(1.05, 0.12, std::abs(uw) / R) * ed.heightM * 0.22;
+    const double flows = (Math::Fbm2D(uw * 3.5 / R, vw * 3.5 / R, ed.seed ^ 0x6666ULL, detailP) - 0.1) * ed.heightM * 0.08 * smoothstep01(1.05, 0.20, re);
+    double delta = dome + riftSpine + flows;
+    const double cr = std::clamp(ed.craterRatio, 0.06, 0.16);
+    if (re < cr)
+      delta -= smoothstep01(cr, 0.0, re) * ed.craterDepthM;
+    ioHeight += delta * landGate;
+  }
+  else if (ed.kind == GeoEdificeKind::IslandArcVolcano)
+  {
+    const double oceanGate = smoothstep01(15.0, -45.0, macroElevM) * keep;
+    if (oceanGate <= 1.0e-4)
+      return;
+    const double lobe = 1.0 + 0.24 * std::cos(2.0 * theta + ph1) + 0.17 * std::sin(3.0 * theta + ph2) + 0.09 * std::cos(5.0 * theta + ph3);
+    const double re = rn / std::max(0.52, lobe);
+    if (re >= 1.25)
+      return;
+
+    const double baseSeafloor = std::min(ioHeight, -28.0);
+    const double coneProf = std::pow(std::clamp(1.0 - re / 1.18, 0.0, 1.0), 1.85);
+    const double flankTex = (Math::Ridged2D(uw * 4.2 / R, vw * 4.2 / R, ed.seed ^ 0x7777ULL, detailP) - 0.35) * 9.0 * smoothstep01(1.10, 0.18, re);
+    double islandY = baseSeafloor + coneProf * (ed.heightM - baseSeafloor) + flankTex;
+
+    const double cr = std::clamp(ed.craterRatio, 0.07, 0.18);
+    if (re < cr * 1.2)
+      islandY -= smoothstep01(cr * 1.2, 0.0, re) * ed.craterDepthM;
+    if (ed.breachStrength > 0.15)
+    {
+      const double dAng = std::atan2(std::sin(theta - ed.breachAngleRad), std::cos(theta - ed.breachAngleRad));
+      const double cove = std::exp(-(dAng * dAng) / (2.0 * 0.42 * 0.42)) * smoothstep01(0.92, 0.18, re);
+      islandY -= cove * ed.breachStrength * (ed.heightM * 0.55 + 14.0);
+    }
+
+    const double blend = smoothstep01(1.25, 0.78, re) * oceanGate;
+    ioHeight = std::max(ioHeight, ioHeight * (1.0 - blend) + islandY * blend);
+  }
+  else if (ed.kind == GeoEdificeKind::SeamountGuyot)
+  {
+    const double oceanGate = smoothstep01(15.0, -55.0, macroElevM) * keep;
+    if (oceanGate <= 1.0e-4)
+      return;
+    const double lobe = 1.0 + 0.18 * std::cos(3.0 * theta + ph1) + 0.10 * std::sin(2.0 * theta + ph2);
+    const double re = rn / std::max(0.58, lobe);
+    if (re >= 1.18)
+      return;
+
+    const double baseFloor = ioHeight;
+    const double rawCone = std::pow(std::clamp(1.0 - re / 1.15, 0.0, 1.0), 1.65) * ed.heightM;
+    const double capFrac = 0.88 - 0.36 * std::clamp(ed.ageProgress01, 0.0, 1.0);
+    const double capH = ed.heightM * capFrac;
+    const double guyotH = (rawCone > capH) ? (capH + (rawCone - capH) * (1.0 - 0.88 * ed.ageProgress01)) : rawCone;
+    const double targetY = std::min(-10.0, baseFloor + guyotH);
+    const double blend = smoothstep01(1.18, 0.82, re) * oceanGate;
+    ioHeight = std::max(ioHeight, baseFloor * (1.0 - blend) + targetY * blend);
+  }
+  else if (ed.kind == GeoEdificeKind::CoralAtoll)
+  {
+    const double oceanGate = smoothstep01(12.0, -35.0, macroElevM) * keep;
+    if (oceanGate <= 1.0e-4)
+      return;
+    const double lobe = 1.0 + 0.22 * std::cos(2.0 * theta + ph1) + 0.15 * std::sin(3.0 * theta + ph2) + 0.08 * std::cos(5.0 * theta + ph3);
+    const double re = rn / std::max(0.54, lobe);
+    if (re >= 1.24)
+      return;
+
+    const double cr = std::clamp(ed.craterRatio, 0.54, 0.78);
+    const double ringDist = std::abs(re - cr);
+    const double ringProfile = std::exp(-std::pow(ringDist / 0.105, 2.0));
+
+    // Break the coral ring with 3..5 deep tidal passes (Hoa channels) + windward/leeward asymmetry
+    const int nPasses = 3 + static_cast<int>((ed.seed >> 4) % 3ULL);
+    double passCut = 0.0;
+    for (int p = 0; p < nPasses; ++p)
+    {
+      const double pAng = ed.breachAngleRad + (static_cast<double>(p) + 0.28 * std::sin(ph2 + p * 2.1)) * (kTwoPi / static_cast<double>(nPasses));
+      const double dA = std::atan2(std::sin(theta - pAng), std::cos(theta - pAng));
+      const double pw = 0.16 + 0.07 * std::abs(std::cos(ph1 + p * 1.7));
+      passCut = std::max(passCut, std::exp(-(dA * dA) / (2.0 * pw * pw)));
+    }
+    const double windward = 0.55 + 0.45 * std::cos(theta - ph1);
+    const double motuTex = Math::Fbm2D(uw * 6.5 / R, vw * 6.5 / R, ed.seed ^ 0x8888ULL, detailP);
+    const double rimTopY = -1.2 + (ed.heightM + 1.4) * (0.42 + 0.58 * windward) + motuTex * 1.1;
+    const double passFloorY = -7.5 - 3.5 * ed.breachStrength;
+    const double brokenRimY = rimTopY * (1.0 - passCut * 0.92) + passFloorY * (passCut * 0.92);
+
+    const double lagoonMask = smoothstep01(cr + 0.06, cr - 0.14, re);
+    const double patchNoise = Math::Fbm2D(uw * 5.2 / R, vw * 5.2 / R, ed.seed ^ 0x9999ULL, detailP);
+    const double patchReef = smoothstep01(0.46, 0.78, patchNoise) * 4.2;
+    double lagoonY = -ed.craterDepthM + patchReef;
+
+    if (ed.hasCentralIsland && re < cr * 0.58)
+    {
+      const double islR = re / (cr * 0.56);
+      const double islLobe = 1.0 + 0.26 * std::cos(3.0 * theta + ph2) + 0.14 * std::sin(2.0 * theta + ph3);
+      const double iRe = islR / std::max(0.55, islLobe);
+      if (iRe < 1.0)
+      {
+        const double peak = std::pow(1.0 - iRe, 1.75) * (26.0 + 18.0 * windward);
+        const double crags = Math::Ridged2D(uw * 7.0 / R, vw * 7.0 / R, ed.seed ^ 0xAAAAULL, detailP) * 6.5 * (1.0 - iRe);
+        lagoonY = std::max(lagoonY, -4.5 + peak + crags);
+      }
+    }
+
+    const double platformMask = smoothstep01(cr + 0.28, cr - 0.02, re);
+    const double atollY = lagoonY * lagoonMask + brokenRimY * (1.0 - lagoonMask);
+    const double combinedAtollY = std::max(atollY, brokenRimY * ringProfile + (-16.0) * (1.0 - ringProfile));
+    const double finalBlend = std::max(platformMask, ringProfile) * smoothstep01(1.24, 0.96, re) * oceanGate;
+    ioHeight = ioHeight * (1.0 - finalBlend) + combinedAtollY * finalBlend;
+  }
+}
+} // namespace
+
+void ApplyGeoEdificesToPoint(const WorldTerrainContext& ctx,
+                             const TangentFrame& frame,
+                             double wx,
+                             double wz,
+                             double macroElevM,
+                             double& ioHeight,
+                             float& ioRiverMask,
+                             float& ioLakeMask,
+                             double& ioLakeWaterY,
+                             float settlementPadBlend,
+                             float wonderBlend)
+{
+  const PlanetDerivedData* drv = ctx.derived;
+  if (!drv || drv->placedEdifices.empty())
+    return;
+  const Math::Vec dirUnit = LocalToSphereDir(frame, wx, wz);
+  if (!drv->edificeIndex.Empty() && drv->edificeIndex.PointCount() == static_cast<int>(drv->placedEdifices.size()))
+  {
+    const double searchChordR = (drv->maxEdificeRadiusM * 1.10) / std::max(1.0, frame.playableRadiusM) + 2.0e-4;
+    std::array<int, 24> stackHits{};
+    int stackCount = 0;
+    std::vector<int> overflowHits;
+    drv->edificeIndex.RadiusSearch(dirUnit,
+                                   searchChordR,
+                                   [&](int idx, double)
+                                   {
+                                     if (stackCount < static_cast<int>(stackHits.size()))
+                                       stackHits[stackCount++] = idx;
+                                     else
+                                       overflowHits.push_back(idx);
+                                     return true;
+                                   });
+    if (overflowHits.empty())
+    {
+      if (stackCount > 1)
+        std::sort(stackHits.begin(), stackHits.begin() + stackCount);
+      for (int i = 0; i < stackCount; ++i)
+        ApplySingleGeoEdifice(drv->placedEdifices[stackHits[i]], frame, wx, wz, macroElevM, ioHeight, ioRiverMask, ioLakeMask, ioLakeWaterY, settlementPadBlend, wonderBlend);
+    }
+    else
+    {
+      overflowHits.insert(overflowHits.begin(), stackHits.begin(), stackHits.begin() + stackCount);
+      std::sort(overflowHits.begin(), overflowHits.end());
+      for (int idx : overflowHits)
+        ApplySingleGeoEdifice(drv->placedEdifices[idx], frame, wx, wz, macroElevM, ioHeight, ioRiverMask, ioLakeMask, ioLakeWaterY, settlementPadBlend, wonderBlend);
+    }
+  }
+  else
+  {
+    for (const auto& ed : drv->placedEdifices)
+      ApplySingleGeoEdifice(ed, frame, wx, wz, macroElevM, ioHeight, ioRiverMask, ioLakeMask, ioLakeWaterY, settlementPadBlend, wonderBlend);
+  }
+}
+
 SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed)
 {
   SampleDetail det = SampleWorldSurface(ctx, frame, wx, wz, reliefScale, regionSeed);
@@ -1837,6 +2229,9 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
       det.riverMask = std::max(det.riverMask, microWater);
     }
   }
+
+  // Planetary tectonic GeoEdifice layer (sparse stratovolcanoes, calderas, 1D island arcs, hotspot guyots, Darwinian coral atolls).
+  ApplyGeoEdificesToPoint(ctx, frame, wx, wz, det.macroElevM, det.height, det.riverMask, det.lakeMask, det.lakeWaterY, det.settlementPadBlend, det.wonderBlend);
 
   const auto& hydroT = (ctx.worldgen ? ctx.worldgen->tuning : DefaultTuning()).hydrology;
   float outIce = 0.0f;
@@ -2223,6 +2618,60 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           const double scale = (sumWaterW > 1.0) ? (1.0 / sumWaterW) : 1.0;
           const float microWater = static_cast<float>(std::clamp(sumGraphWater * scale * wClamped, 0.0, 1.0));
           pRiverMasks[static_cast<size_t>(pIdx)] = std::max(pRiverMasks[static_cast<size_t>(pIdx)], microWater);
+        }
+      }
+    }
+  }
+
+  // Planetary tectonic GeoEdifice layer: single chunk-level KD-tree pre-filter -> zero overhead on non-volcanic/non-reef chunks!
+  if (drv && !drv->placedEdifices.empty())
+  {
+    std::vector<int> chunkEdifices;
+    const Math::Vec chunkCenterDir = LocalToSphereDir(frame, x0 + 0.5 * chunkSizeM, z0 + 0.5 * chunkSizeM);
+    const double chunkHalfDiagM = std::hypot(0.5 * pSpan, 0.5 * pSpan);
+    if (!drv->edificeIndex.Empty() && drv->edificeIndex.PointCount() == static_cast<int>(drv->placedEdifices.size()))
+    {
+      const double searchChordR = (chunkHalfDiagM + drv->maxEdificeRadiusM * 1.10) / std::max(1.0, frame.playableRadiusM) + 2.0e-4;
+      drv->edificeIndex.RadiusSearch(chunkCenterDir,
+                                     searchChordR,
+                                     [&](int idx, double)
+                                     {
+                                       chunkEdifices.push_back(idx);
+                                       return true;
+                                     });
+      std::sort(chunkEdifices.begin(), chunkEdifices.end());
+    }
+    else
+    {
+      chunkEdifices.resize(drv->placedEdifices.size());
+      for (size_t i = 0; i < drv->placedEdifices.size(); ++i)
+        chunkEdifices[i] = static_cast<int>(i);
+    }
+
+    if (!chunkEdifices.empty())
+    {
+      for (int izP = 0; izP <= pRes; ++izP)
+      {
+        const double wzP = pZ0 + izP * step;
+        for (int ixP = 0; ixP <= pRes; ++ixP)
+        {
+          const double wxP = pX0 + ixP * step;
+          const int pIdx = izP * pStride + ixP;
+          SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+          for (int edIdx : chunkEdifices)
+          {
+            ApplySingleGeoEdifice(drv->placedEdifices[edIdx],
+                                  frame,
+                                  wxP,
+                                  wzP,
+                                  det.macroElevM,
+                                  pHeights[static_cast<size_t>(pIdx)],
+                                  pRiverMasks[static_cast<size_t>(pIdx)],
+                                  det.lakeMask,
+                                  det.lakeWaterY,
+                                  det.settlementPadBlend,
+                                  det.wonderBlend);
+          }
         }
       }
     }

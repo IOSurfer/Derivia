@@ -11,7 +11,7 @@ namespace Derivia::WorldGen
 namespace
 {
 constexpr char kPlanetMagic[8] = { 'D', 'R', 'V', 'P', 'L', 'N', 'T', '1' };
-constexpr std::uint32_t kPlanetSchemaVersion = 2;
+constexpr std::uint32_t kPlanetSchemaVersion = 3;
 constexpr std::uint32_t kMaxVecLen = 16u * 1024u * 1024u;
 constexpr std::uint32_t kMaxStrLen = 8u * 1024u * 1024u;
 
@@ -671,6 +671,29 @@ bool SavePlanetSnapshotFile(const std::filesystem::path& path, const PlanetSnaps
       w.I32(v);
     }
 
+    w.U32(static_cast<std::uint32_t>(d.placedEdifices.size()));
+    for (const auto& ed : d.placedEdifices)
+    {
+      w.U32(static_cast<std::uint32_t>(ed.kind));
+      w.I32(ed.cellId);
+      w.U64(ed.seed);
+      w.Vec3(ed.sphereDir);
+      w.Vec3(ed.axisDir);
+      w.F64(ed.radiusM);
+      w.F64(ed.heightM);
+      w.F64(ed.elongation);
+      w.F64(ed.craterRatio);
+      w.F64(ed.craterDepthM);
+      w.F64(ed.breachAngleRad);
+      w.F64(ed.breachStrength);
+      w.F64(ed.ageProgress01);
+      w.F64(ed.ridgeLinkWidthM);
+      w.Vec3(ed.linkNextDir);
+      w.Bool(ed.hasLinkNext);
+      w.Bool(ed.hasCalderaLake);
+      w.Bool(ed.hasCentralIsland);
+    }
+
     const std::uint64_t checksum = HashFnv1a64(w.Data().data(), w.Data().size());
     if (path.has_parent_path())
       std::filesystem::create_directories(path.parent_path());
@@ -735,7 +758,7 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
     if (std::memcmp(magic, kPlanetMagic, sizeof(kPlanetMagic)) != 0)
       throw std::runtime_error("Invalid planet snapshot magic header");
     const std::uint32_t ver = r.U32();
-    if (ver != 1u && ver != kPlanetSchemaVersion)
+    if (ver < 1u || ver > kPlanetSchemaVersion)
       throw std::runtime_error("Unsupported planet snapshot schema version");
 
     a = PlanetSnapshotArchive{};
@@ -1128,6 +1151,36 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
       auto k = r.Str();
       const int v = r.I32();
       d.wonderCandidateCounts[std::move(k)] = v;
+    }
+
+    if (ver >= 3u)
+    {
+      const std::uint32_t edN = r.U32();
+      if (edN > kMaxVecLen)
+        throw std::runtime_error("Invalid placed edifice count");
+      d.placedEdifices.resize(edN);
+      for (std::uint32_t i = 0; i < edN; ++i)
+      {
+        auto& ed = d.placedEdifices[i];
+        ed.kind = static_cast<GeoEdificeKind>(r.U32());
+        ed.cellId = r.I32();
+        ed.seed = r.U64();
+        ed.sphereDir = r.Vec3();
+        ed.axisDir = r.Vec3();
+        ed.radiusM = r.F64();
+        ed.heightM = r.F64();
+        ed.elongation = r.F64();
+        ed.craterRatio = r.F64();
+        ed.craterDepthM = r.F64();
+        ed.breachAngleRad = r.F64();
+        ed.breachStrength = r.F64();
+        ed.ageProgress01 = r.F64();
+        ed.ridgeLinkWidthM = r.F64();
+        ed.linkNextDir = r.Vec3();
+        ed.hasLinkNext = r.Bool();
+        ed.hasCalderaLake = r.Bool();
+        ed.hasCentralIsland = r.Bool();
+      }
     }
 
     if (r.Remaining() != 0)

@@ -296,6 +296,19 @@ double SampleWorldHeight(const WorldTerrainContext& ctx,
 /// Build a MacroSampleFn binding RuleGraphEngine evaluation to the authoritative planetary surface.
 MacroSampleFn MakeRuleGraphMacroSampler(const WorldTerrainContext& ctx, const TangentFrame& frame, std::uint64_t regionSeed);
 
+/// Apply planetary tectonic GeoEdifices (sparse volcanoes, calderas, 1D island arcs, guyot chains, Darwinian atolls) at (wx, wz).
+void ApplyGeoEdificesToPoint(const WorldTerrainContext& ctx,
+                             const TangentFrame& frame,
+                             double wx,
+                             double wz,
+                             double macroElevM,
+                             double& ioHeight,
+                             float& ioRiverMask,
+                             float& ioLakeMask,
+                             double& ioLakeWaterY,
+                             float settlementPadBlend = 0.0f,
+                             float wonderBlend = 0.0f);
+
 /// Generate deterministic chunk heightfield, seamless border normals, attributes, and spawn/impostor instances.
 ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                          const TangentFrame& frame,

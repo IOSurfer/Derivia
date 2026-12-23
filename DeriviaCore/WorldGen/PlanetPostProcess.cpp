@@ -485,6 +485,340 @@ void RecomputePlanetLandforms(const Math::SurfaceGrid& grid, const Geo::Planetar
   derived.cellLandformPrimary = std::move(field.primaryRule);
   derived.cellLandformSecondary = std::move(field.secondaryRule);
   derived.cellLandformPrimaryWeight = std::move(field.primaryBlendWeight);
+  RebuildPlanetGeoEdifices(grid, surface, 6371200.0, seed, wg, derived);
+}
+
+void RebuildPlanetGeoEdifices(const Math::SurfaceGrid& grid,
+                              const Geo::PlanetarySurface& surface,
+                              double radiusMeters,
+                              std::uint64_t seed,
+                              const WorldGenCatalogs& wg,
+                              PlanetDerivedData& derived)
+{
+  derived.placedEdifices.clear();
+  const int nCells = grid.Size();
+  if (nCells <= 0 || static_cast<int>(surface.cells.size()) < nCells || static_cast<int>(derived.cellLandformPrimary.size()) < nCells || wg.competition.rules.empty())
+  {
+    RebuildPlanetSpatialIndices(derived);
+    return;
+  }
+
+  constexpr double kDefaultHScale = 50.0;
+  const double playableR = std::max(10000.0, std::max(kMinRadiusMeters, radiusMeters) / kDefaultHScale);
+  const double cellAngRad = std::sqrt((4.0 * std::numbers::pi) / static_cast<double>(std::max(1, nCells)));
+
+  auto safeTangent = [&](const Math::Vec& dirU, const Math::Vec& pref, int cid, int salt) -> Math::Vec
+  {
+    Math::Vec t = pref - dirU * pref.dot(dirU);
+    if (t.squaredNorm() > 1.0e-6)
+      return t.normalized();
+    Math::Vec ref = (std::abs(dirU.z()) < 0.9) ? Math::Vec(0.0, 0.0, 1.0) : Math::Vec(1.0, 0.0, 0.0);
+    Math::Vec e1 = ref.cross(dirU).normalized();
+    Math::Vec e2 = dirU.cross(e1).normalized();
+    const double ang = Hash01(seed ^ 0xED1F1CEULL, cid, salt) * 2.0 * std::numbers::pi;
+    return (e1 * std::cos(ang) + e2 * std::sin(ang)).normalized();
+  };
+
+  auto advanceOnSphere = [&](const Math::Vec& dirU, const Math::Vec& tangU, double distPlayM) -> Math::Vec
+  {
+    const double theta = distPlayM / playableR;
+    return (dirU * std::cos(theta) + tangU * std::sin(theta)).normalized();
+  };
+
+  struct CandCell
+  {
+    int cellId = 0;
+    double score = 0.0;
+    GeoEdificeKind kind = GeoEdificeKind::Stratovolcano;
+  };
+  std::vector<CandCell> cands;
+  cands.reserve(static_cast<size_t>(nCells / 8));
+
+  for (int i = 0; i < nCells; ++i)
+  {
+    const int rIdx = derived.cellLandformPrimary[i];
+    if (rIdx < 0 || rIdx >= static_cast<int>(wg.competition.rules.size()))
+      continue;
+    const std::string& lfId = wg.competition.rules[rIdx].landformId;
+    GeoEdificeKind kind{};
+    if (lfId == "stratovolcano")
+      kind = GeoEdificeKind::Stratovolcano;
+    else if (lfId == "volcanic_caldera")
+      kind = GeoEdificeKind::Caldera;
+    else if (lfId == "shield_volcano")
+      kind = GeoEdificeKind::ShieldVolcano;
+    else if (lfId == "volcanic_island_arc")
+      kind = GeoEdificeKind::IslandArcVolcano;
+    else if (lfId == "seamount_guyot_chain")
+      kind = GeoEdificeKind::SeamountGuyot;
+    else if (lfId == "coral_atoll_reef")
+      kind = GeoEdificeKind::CoralAtoll;
+    else
+      continue;
+
+    const auto& cs = surface.cells[i];
+    const double hJitter = Hash01(seed ^ 0x51A7E11FULL, i, 7);
+    double score = hJitter;
+    if (kind == GeoEdificeKind::Stratovolcano || kind == GeoEdificeKind::Caldera || kind == GeoEdificeKind::ShieldVolcano)
+      score += std::clamp(cs.elevationMeters / 4000.0, 0.0, 1.5) + cs.convergentStrength * 0.6;
+    else if (kind == GeoEdificeKind::IslandArcVolcano)
+      score += cs.convergentStrength * 1.2 + std::clamp(1.0 - std::abs(cs.elevationMeters + 2200.0) / 3000.0, 0.0, 1.0) * 0.4;
+    else if (kind == GeoEdificeKind::SeamountGuyot)
+      score += std::clamp(cs.crustalAgeMyr / 180.0, 0.0, 1.0) * 0.5;
+    else if (kind == GeoEdificeKind::CoralAtoll)
+      score += std::clamp((cs.temperatureC - 20.0) / 10.0, 0.0, 1.0) * 0.8 + std::clamp(1.0 - cs.waterDepthMeters / 4000.0, 0.0, 1.0) * 0.6;
+    cands.push_back({ i, score, kind });
+  }
+
+  std::sort(cands.begin(), cands.end(), [](const CandCell& a, const CandCell& b) { return a.score > b.score; });
+
+  std::vector<std::pair<Math::Vec, double>> placedClusters;
+  placedClusters.reserve(cands.size());
+
+  auto clusterTooClose = [&](const Math::Vec& dirU, double minAngRad) -> bool
+  {
+    for (const auto& [pDir, pMin] : placedClusters)
+    {
+      const double req = std::min(minAngRad, pMin);
+      const double ang = std::acos(std::clamp(dirU.dot(pDir), -1.0, 1.0));
+      if (ang < req)
+        return true;
+    }
+    return false;
+  };
+
+  for (const auto& cand : cands)
+  {
+    const int cid = cand.cellId;
+    const auto& cs = surface.cells[cid];
+    const Math::Vec baseDir = grid.Center(cid).normalized();
+    const double u0 = Hash01(seed ^ 0xA1011ULL, cid, 11);
+    const double u1 = Hash01(seed ^ 0xA1011ULL, cid, 17);
+    const double u2 = Hash01(seed ^ 0xA1011ULL, cid, 23);
+    const double u3 = Hash01(seed ^ 0xA1011ULL, cid, 31);
+    const double u4 = Hash01(seed ^ 0xA1011ULL, cid, 41);
+    const double u5 = Hash01(seed ^ 0xA1011ULL, cid, 53);
+
+    double minSepPlayM = 7400.0;
+    if (cand.kind == GeoEdificeKind::Stratovolcano)
+      minSepPlayM = 7200.0;
+    else if (cand.kind == GeoEdificeKind::Caldera)
+      minSepPlayM = 8600.0;
+    else if (cand.kind == GeoEdificeKind::ShieldVolcano)
+      minSepPlayM = 9400.0;
+    else if (cand.kind == GeoEdificeKind::IslandArcVolcano)
+      minSepPlayM = 6800.0;
+    else if (cand.kind == GeoEdificeKind::SeamountGuyot)
+      minSepPlayM = 7600.0;
+    else if (cand.kind == GeoEdificeKind::CoralAtoll)
+      minSepPlayM = 6600.0;
+
+    const double minAngRad = std::max(0.72 * cellAngRad, minSepPlayM / playableR);
+    if (clusterTooClose(baseDir, minAngRad))
+      continue;
+
+    const Math::Vec prefDir = (cand.kind == GeoEdificeKind::SeamountGuyot) ? cs.tectonicMotionDir : cs.tectonicStrikeDir;
+    const Math::Vec axisU = safeTangent(baseDir, prefDir, cid, 61);
+    const Math::Vec perpU = baseDir.cross(axisU).normalized();
+
+    // Organic offset inside the cell so edifices never sit on a regular hex grid
+    const double jitterDistM = std::min(1600.0, cellAngRad * playableR * 0.22);
+    const Math::Vec jitterTang = (axisU * std::cos(u0 * 2.0 * std::numbers::pi) + perpU * std::sin(u0 * 2.0 * std::numbers::pi)).normalized();
+    const Math::Vec centerDir = advanceOnSphere(baseDir, jitterTang, jitterDistM * (0.25 + 0.75 * u1));
+    const Math::Vec localAxis = safeTangent(centerDir, axisU, cid, 67);
+    const Math::Vec localPerp = centerDir.cross(localAxis).normalized();
+    placedClusters.push_back({ centerDir, minAngRad });
+
+    const std::uint64_t edSeed = seed ^ (static_cast<std::uint64_t>(cid) * 0x9E3779B97F4A7C15ULL) ^ (static_cast<std::uint64_t>(cand.kind) << 48);
+
+    if (cand.kind == GeoEdificeKind::Stratovolcano)
+    {
+      PlacedGeoEdifice mainEd{};
+      mainEd.kind = GeoEdificeKind::Stratovolcano;
+      mainEd.cellId = cid;
+      mainEd.seed = edSeed;
+      mainEd.sphereDir = centerDir;
+      mainEd.axisDir = localAxis;
+      mainEd.radiusM = 2800.0 + u2 * 1800.0;
+      mainEd.heightM = 195.0 + u3 * 125.0;
+      mainEd.elongation = 1.15 + u4 * 0.42;
+      mainEd.craterRatio = 0.065 + u5 * 0.045;
+      mainEd.craterDepthM = 22.0 + u2 * 24.0;
+      mainEd.breachAngleRad = u0 * 2.0 * std::numbers::pi;
+      mainEd.breachStrength = (u5 > 0.58) ? (0.28 + (u5 - 0.58) * 1.05) : 0.0;
+      derived.placedEdifices.push_back(mainEd);
+
+      // 45% chance of ONE smaller parasitic/twin cone offset along the volcanic rift axis (e.g. Kilimanjaro Kibo+Mawenzi)
+      if (u4 > 0.55)
+      {
+        PlacedGeoEdifice sat = mainEd;
+        sat.seed = edSeed ^ 0x5A7C01EULL;
+        const double sign = (u1 > 0.5) ? 1.0 : -1.0;
+        sat.sphereDir = advanceOnSphere(centerDir, localAxis, sign * mainEd.radiusM * (0.58 + 0.24 * u3));
+        sat.axisDir = safeTangent(sat.sphereDir, localAxis, cid, 73);
+        sat.radiusM = mainEd.radiusM * (0.36 + 0.14 * u2);
+        sat.heightM = mainEd.heightM * (0.38 + 0.18 * u1);
+        sat.craterDepthM = mainEd.craterDepthM * 0.5;
+        sat.breachStrength = 0.0;
+        derived.placedEdifices.push_back(sat);
+      }
+    }
+    else if (cand.kind == GeoEdificeKind::Caldera)
+    {
+      PlacedGeoEdifice cal{};
+      cal.kind = GeoEdificeKind::Caldera;
+      cal.cellId = cid;
+      cal.seed = edSeed;
+      cal.sphereDir = centerDir;
+      cal.axisDir = localAxis;
+      cal.radiusM = 3400.0 + u2 * 2100.0;
+      cal.heightM = 125.0 + u3 * 65.0;
+      cal.elongation = 1.16 + u4 * 0.36;
+      cal.craterRatio = 0.44 + u5 * 0.14;
+      cal.craterDepthM = 78.0 + u1 * 48.0;
+      cal.breachAngleRad = u0 * 2.0 * std::numbers::pi;
+      cal.breachStrength = (u2 > 0.55) ? (0.35 + 0.45 * u4) : 0.0;
+      cal.hasCalderaLake = (u3 > 0.30);
+      cal.hasCentralIsland = (u5 > 0.42); // Resurgent dome (Wizard Island / Aso)
+      derived.placedEdifices.push_back(cal);
+    }
+    else if (cand.kind == GeoEdificeKind::ShieldVolcano)
+    {
+      PlacedGeoEdifice sh{};
+      sh.kind = GeoEdificeKind::ShieldVolcano;
+      sh.cellId = cid;
+      sh.seed = edSeed;
+      sh.sphereDir = centerDir;
+      sh.axisDir = localAxis;
+      sh.radiusM = 4200.0 + u2 * 2200.0;
+      sh.heightM = 115.0 + u3 * 62.0;
+      sh.elongation = 1.48 + u4 * 0.78;
+      sh.craterRatio = 0.08 + u5 * 0.06;
+      sh.craterDepthM = 18.0 + u1 * 18.0;
+      derived.placedEdifices.push_back(sh);
+    }
+    else if (cand.kind == GeoEdificeKind::IslandArcVolcano)
+    {
+      // 1D curving subduction island arc: ONLY 2..4 distinct organic islands along a single curved tectonic spine!
+      const int nIslands = (u2 < 0.30) ? 2 : ((u2 < 0.78) ? 3 : 4);
+      const double spacingM = 2200.0 + u3 * 900.0;
+      const double arcCurv = ((u4 > 0.5) ? 1.0 : -1.0) * (0.14 + u5 * 0.16);
+      const int mainIdx = static_cast<int>(u1 * static_cast<double>(nIslands)) % nIslands;
+      std::vector<PlacedGeoEdifice> chain;
+      chain.reserve(static_cast<size_t>(nIslands));
+      for (int k = 0; k < nIslands; ++k)
+      {
+        const double s = (static_cast<double>(k) - 0.5 * static_cast<double>(nIslands - 1));
+        const double kJit = (Hash01(edSeed, k, 101) - 0.5) * 0.34;
+        const double alongM = (s + kJit) * spacingM;
+        const double bendM = arcCurv * alongM * alongM / std::max(1200.0, spacingM * 2.2) + (Hash01(edSeed, k, 107) - 0.5) * 320.0;
+        const Math::Vec p1 = advanceOnSphere(centerDir, localAxis, alongM);
+        const Math::Vec p2 = advanceOnSphere(p1, localPerp, bendM);
+
+        const bool isMain = (k == mainIdx);
+        const double ku0 = Hash01(edSeed, k, 113);
+        const double ku1 = Hash01(edSeed, k, 127);
+        const double ku2 = Hash01(edSeed, k, 131);
+
+        PlacedGeoEdifice isl{};
+        isl.kind = GeoEdificeKind::IslandArcVolcano;
+        isl.cellId = cid;
+        isl.seed = edSeed ^ (static_cast<std::uint64_t>(k + 1) * 0x1F123BB5ULL);
+        isl.sphereDir = p2;
+        isl.axisDir = safeTangent(p2, localAxis, cid, 140 + k);
+        isl.radiusM = isMain ? (1250.0 + ku0 * 650.0) : (640.0 + ku0 * 520.0);
+        isl.heightM = isMain ? (34.0 + ku1 * 42.0) : (12.0 + ku1 * 24.0); // Target emergent peak above sea level (m)
+        isl.elongation = 1.22 + ku2 * 0.72;
+        isl.craterRatio = 0.08 + ku0 * 0.07;
+        isl.craterDepthM = 8.0 + ku1 * 12.0;
+        isl.breachAngleRad = ku2 * 2.0 * std::numbers::pi;
+        isl.breachStrength = (ku0 > 0.55) ? 0.40 : 0.0;
+        isl.ridgeLinkWidthM = 950.0 + ku1 * 350.0;
+        chain.push_back(isl);
+      }
+      for (size_t k = 0; k + 1 < chain.size(); ++k)
+      {
+        chain[k].hasLinkNext = true;
+        chain[k].linkNextDir = chain[k + 1].sphereDir;
+      }
+      for (auto& isl : chain)
+        derived.placedEdifices.push_back(std::move(isl));
+    }
+    else if (cand.kind == GeoEdificeKind::SeamountGuyot)
+    {
+      // 1D linear hotspot track aligned with plate motion: 2..3 age-progressive seamounts -> flat-topped guyots
+      const int nMounts = (u2 < 0.45) ? 2 : 3;
+      const double spacingM = 2500.0 + u3 * 1100.0;
+      std::vector<PlacedGeoEdifice> track;
+      track.reserve(static_cast<size_t>(nMounts));
+      for (int k = 0; k < nMounts; ++k)
+      {
+        const double s = (static_cast<double>(k) - 0.5 * static_cast<double>(nMounts - 1));
+        const double alongM = s * spacingM + (Hash01(edSeed, k, 201) - 0.5) * 420.0;
+        const double offM = (Hash01(edSeed, k, 207) - 0.5) * 380.0;
+        const Math::Vec p1 = advanceOnSphere(centerDir, localAxis, alongM);
+        const Math::Vec p2 = advanceOnSphere(p1, localPerp, offM);
+        const double age01 = (nMounts > 1) ? (static_cast<double>(k) / static_cast<double>(nMounts - 1)) : u4;
+        const double ku0 = Hash01(edSeed, k, 211);
+        const double ku1 = Hash01(edSeed, k, 223);
+
+        PlacedGeoEdifice sm{};
+        sm.kind = GeoEdificeKind::SeamountGuyot;
+        sm.cellId = cid;
+        sm.seed = edSeed ^ (static_cast<std::uint64_t>(k + 1) * 0x5E4A007ULL);
+        sm.sphereDir = p2;
+        sm.axisDir = safeTangent(p2, localAxis, cid, 240 + k);
+        sm.radiusM = 1450.0 + ku0 * 950.0;
+        sm.heightM = 58.0 - age01 * 20.0 + ku1 * 14.0;
+        sm.elongation = 1.15 + ku1 * 0.45;
+        sm.ageProgress01 = std::clamp(0.12 + age01 * 0.82, 0.0, 1.0);
+        sm.ridgeLinkWidthM = 850.0;
+        track.push_back(sm);
+      }
+      for (size_t k = 0; k + 1 < track.size(); ++k)
+      {
+        track[k].hasLinkNext = true;
+        track[k].linkNextDir = track[k + 1].sphereDir;
+      }
+      for (auto& sm : track)
+        derived.placedEdifices.push_back(std::move(sm));
+    }
+    else if (cand.kind == GeoEdificeKind::CoralAtoll)
+    {
+      // Sparse Darwinian coral atolls & Bora-Bora barrier reefs: ONLY 1..2 large organic broken rings per cluster!
+      const int nAtolls = (u2 < 0.58) ? 1 : 2;
+      for (int k = 0; k < nAtolls; ++k)
+      {
+        const double s = (nAtolls == 1) ? 0.0 : (k == 0 ? -0.5 : 0.5);
+        const double alongM = s * (3200.0 + u3 * 1200.0);
+        const double offM = (Hash01(edSeed, k, 307) - 0.5) * 900.0;
+        const Math::Vec p1 = advanceOnSphere(centerDir, localAxis, alongM);
+        const Math::Vec p2 = advanceOnSphere(p1, localPerp, offM);
+        const double ku0 = Hash01(edSeed, k, 311);
+        const double ku1 = Hash01(edSeed, k, 317);
+        const double ku2 = Hash01(edSeed, k, 331);
+
+        PlacedGeoEdifice at{};
+        at.kind = GeoEdificeKind::CoralAtoll;
+        at.cellId = cid;
+        at.seed = edSeed ^ (static_cast<std::uint64_t>(k + 1) * 0xC0AA7011ULL);
+        at.sphereDir = p2;
+        at.axisDir = safeTangent(p2, localAxis, cid, 340 + k);
+        at.radiusM = 1350.0 + ku0 * 1250.0; // Large 2.7..5.2 km organic atoll ring!
+        at.heightM = 2.4 + ku1 * 2.2;       // Emergent coral motu rim +2.4..+4.6 m above sea level
+        at.elongation = 1.28 + ku2 * 0.78;  // Oblong / crescent / kidney silhouette, NEVER geometric circles!
+        at.craterRatio = 0.62 + ku1 * 0.14; // Broad turquoise interior lagoon
+        at.craterDepthM = 5.5 + ku0 * 4.5;  // Lagoon depth -5.5..-10.0 m
+        at.breachAngleRad = ku2 * 2.0 * std::numbers::pi;
+        at.breachStrength = 0.65 + ku0 * 0.30; // Deep tidal Hoa passes breaking the ring into crescent motus
+        at.hasCentralIsland = (ku1 < 0.32);    // ~32% Bora-Bora barrier-reef stage with eroded central volcanic island!
+        at.ageProgress01 = at.hasCentralIsland ? 0.35 : (0.75 + ku0 * 0.25);
+        derived.placedEdifices.push_back(std::move(at));
+      }
+    }
+  }
+
+  RebuildPlanetSpatialIndices(derived);
 }
 
 void RecomputePlanetBiomes(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, std::uint64_t seed, const WorldGenCatalogs& wg, PlanetDerivedData& derived)
@@ -537,6 +871,30 @@ void RebuildPlanetSpatialIndices(PlanetDerivedData& derived)
         derived.maxSettlementOuterRadiusM = outerR;
     }
     derived.settlementIndex.Build(pts, 4);
+  }
+
+  derived.maxEdificeRadiusM = 0.0;
+  if (derived.placedEdifices.empty())
+  {
+    derived.edificeIndex.Clear();
+  }
+  else
+  {
+    std::vector<Eigen::Vector3d> pts;
+    pts.reserve(derived.placedEdifices.size());
+    for (const auto& ed : derived.placedEdifices)
+    {
+      pts.push_back(ed.sphereDir);
+      double reach = ed.radiusM * std::max(1.0, ed.elongation) * 1.45;
+      if (ed.hasLinkNext)
+      {
+        const double ang = std::acos(std::clamp(ed.sphereDir.dot(ed.linkNextDir), -1.0, 1.0));
+        reach = std::max(reach, ang * 130000.0 + ed.ridgeLinkWidthM * 2.0);
+      }
+      if (reach > derived.maxEdificeRadiusM)
+        derived.maxEdificeRadiusM = reach;
+    }
+    derived.edificeIndex.Build(pts, 4);
   }
 }
 
@@ -636,7 +994,10 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   }
 
   if (wg && !wg->competition.rules.empty())
+  {
     RecomputePlanetLandforms(grid, surface, seed, *wg, derived);
+    RebuildPlanetGeoEdifices(grid, surface, radiusMeters, seed, *wg, derived);
+  }
   if (wg && !wg->biomeCompetition.rules.empty())
     RecomputePlanetBiomes(grid, surface, seed, *wg, derived);
 

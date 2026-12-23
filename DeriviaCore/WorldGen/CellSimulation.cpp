@@ -127,9 +127,12 @@ CellSimulationResult RunCellSimulation(const Math::SurfaceGrid& grid,
       }
       else if (wgPtr && cid >= 0 && cid < static_cast<int>(derived.cellLandformPrimary.size()))
       {
-        const int lIdx = derived.cellLandformPrimary[cid];
-        if (lIdx >= 0 && lIdx < static_cast<int>(wgPtr->landforms.size()))
-          gStr = wgPtr->landforms[lIdx].terrainGraphJson;
+        const int rIdx = derived.cellLandformPrimary[cid];
+        if (rIdx >= 0 && rIdx < static_cast<int>(wgPtr->competition.rules.size()))
+        {
+          if (const auto* lfDef = FindLandformById(*wgPtr, wgPtr->competition.rules[rIdx].landformId))
+            gStr = lfDef->terrainGraphJson;
+        }
       }
       ci.graphSlot = internGraph(gStr);
       ci.styleSample = sampler(ci.cx, ci.cz);
@@ -201,6 +204,25 @@ CellSimulationResult RunCellSimulation(const Math::SurfaceGrid& grid,
         out.macroGrid[idx].surfR = sr * static_cast<float>(invW);
         out.macroGrid[idx].surfG = sg * static_cast<float>(invW);
         out.macroGrid[idx].surfB = sb * static_cast<float>(invW);
+      }
+    }
+  }
+
+  // Apply planetary tectonic GeoEdifices (sparse volcanoes, calderas, 1D island arcs, guyot chains, coral atolls)
+  if (!derived.placedEdifices.empty())
+  {
+    for (int iz = 0; iz < stride; ++iz)
+    {
+      const double wz = z0 + iz * step;
+      for (int ix = 0; ix < stride; ++ix)
+      {
+        const double wx = x0 + ix * step;
+        const int idx = iz * stride + ix;
+        float rMask = static_cast<float>(out.waterMask[idx]);
+        float lMask = 0.0f;
+        double lWaterY = 0.0;
+        ApplyGeoEdificesToPoint(tctx, frame, wx, wz, out.macroGrid[idx].macroElevM, out.heights[idx], rMask, lMask, lWaterY);
+        out.waterMask[idx] = std::max(out.waterMask[idx], static_cast<double>(std::max(rMask, lMask)));
       }
     }
   }

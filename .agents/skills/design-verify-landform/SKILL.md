@@ -189,3 +189,14 @@ In addition to `ocean_depth_m`, `temp_c`, `crust_age`, `coastal_dist`, and `Inpu
    - Submerged bathymetric landforms (`continental_shelf_terrace`, `submarine_canyon_slope`, `mid_ocean_ridge`, `subduction_trench`, `abyssal_plain_hills`, `seamount_guyot_chain`) stay below `0 m`.
    - Emergent marine landforms (`volcanic_island_arc`, `coral_atoll_reef`) rise cleanly above `y = 0 m` (emergent volcanic cones or `+2..+6 m` annular coral motu rings enclosing `-3..-10 m` shallow lagoons) while remaining `"domain": "ocean"` so their surrounding seafloor and drop-off blend naturally into neighboring ocean cells.
 4. **Catalog & Bindings**: mark `"domain": "ocean"` and include `"marine"` in `"tags"` inside `catalogs/landforms.json`, add `"domain": "ocean"` to the matching entry in `bindings/landform_selection.json` plus `OutputSuitability.domain = "ocean"` in `distributions/<id>.dist.json`. `ChunkSampler` automatically applies an inverted smoothstep `oceanMask` over `-60..+10 m` so marine graphs never leak onto inland continents.
+
+## 7. Planetary GeoEdifice Layer (Discrete Volcanoes, 1D Island Arcs, Guyot Chains & Coral Atolls)
+
+**NEVER use 2D cellular stamp operators (`VolcanoCone2D`, `FeatureStamp2D`) to tile volcanoes, calderas, volcanic islands, seamounts, or coral atolls across a cell!** Cellular stamping at `1–5 km` spacing fills a `16 km` L4 cell with dozens of identical circular cones/donuts ("trypophobia polka-dots").
+
+Instead, discrete tectonic edifices and 1D volcanic/reef chains are solved **planet-wide** in `RebuildPlanetGeoEdifices` (`PlanetPostProcess.cpp`), stored in `PlanetDerivedData::placedEdifices` + `KdTree3 edificeIndex`, and evaluated organically (with multi-octave domain warping, rift buttresses, radial barrancos, submerged connecting arc ridges, and deep tidal Hoa passes) inside `ChunkSampler` (`ApplyGeoEdificesToPoint`) and `CellSimulation`:
+- **Host `.terrain.json` graphs** (`stratovolcano`, `volcanic_caldera`, `shield_volcano`, `volcanic_island_arc`, `seamount_guyot_chain`, `coral_atoll_reef`) MUST remain clean continuous background terrain (ignimbrite plateaus, lava sheets, open ocean arc/pelagic basins) with zero cellular cone/ring spam.
+- **Tectonic sparsity & 1D alignment**:
+  - `Stratovolcano` / `Caldera` / `ShieldVolcano`: 1 grand asymmetric edifice per `7–9.5 km` cluster (+ at most 1 smaller rift-aligned satellite cone for stratovolcanoes, or 1 central caldera lake + resurgent dome for calderas).
+  - `IslandArcVolcano` & `SeamountGuyot`: **1D curved/linear chains** aligned to `tectonicStrikeDir` / `tectonicMotionDir` (2–4 distinct organic islands or age-progressive guyots connected by a continuous underwater ridge, surrounded by open ocean).
+  - `CoralAtoll`: 1–2 large (`2.7–5.2 km`) kidney/crescent-warped rings broken by 3–5 deep tidal Hoa passes into emergent motu islets (+ ~32% Bora-Bora barrier-reef stage with eroded central volcanic island).

@@ -2126,3 +2126,143 @@ TEST_CASE("Marine landform competition and bathymetry terrain evaluation")
   CHECK(ridgeCd.heights[cIdx] < -50.0f);
   CHECK(ridgeAuth.height < -50.0);
 }
+
+TEST_CASE("Planetary GeoEdifices place sparse volcanoes, 1D island arcs, and broken coral atolls seamlessly")
+{
+  using namespace Derivia::WorldGen;
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Derivia::Geo::PlanetarySurface surf{};
+  surf.cells.resize(static_cast<size_t>(nCells));
+  for (int i = 0; i < nCells; ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i).normalized();
+    const bool land = (d.x() > 0.20);
+    c.elevationMeters = land ? 1100.0 : -2600.0;
+    c.waterDepthMeters = land ? 0.0 : 2600.0;
+    c.temperatureC = 26.0;
+    c.precipitationMetersYr = 1.4;
+    c.convergentStrength = 0.75;
+    c.tectonicStrikeDir = Math::Vec(0.0, 1.0, 0.0);
+    c.tectonicMotionDir = Math::Vec(0.0, 0.0, 1.0);
+  }
+
+  WorldGenCatalogs wg{};
+  for (const char* id : { "stratovolcano", "volcanic_caldera", "volcanic_island_arc", "coral_atoll_reef" })
+  {
+    LandformDef lf{};
+    lf.id = id;
+    lf.domain = (std::string(id) == "volcanic_island_arc" || std::string(id) == "coral_atoll_reef") ? "ocean" : "land";
+    wg.landforms.push_back(lf);
+    LandformRuleSpec r{};
+    r.id = std::string("r_") + id;
+    r.landformId = id;
+    r.domain = lf.domain;
+    wg.competition.rules.push_back(r);
+  }
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.5);
+  drv.cellSourceLith.assign(nCells, "Basaltic");
+  drv.cellLandformPrimary.assign(nCells, 0);
+  for (int i = 0; i < nCells; ++i)
+  {
+    const auto d = grid.Center(i).normalized();
+    if (d.x() > 0.20)
+      drv.cellLandformPrimary[i] = (d.y() > 0.0) ? 0 : 1; // stratovolcano vs caldera
+    else
+      drv.cellLandformPrimary[i] = (d.y() > 0.0) ? 2 : 3; // island_arc vs coral_atoll
+  }
+
+  RebuildPlanetGeoEdifices(grid, surf, 6371200.0, 20261223ULL, wg, drv);
+  CHECK(!drv.placedEdifices.empty());
+  CHECK(!drv.edificeIndex.Empty());
+
+  int nStrato = 0, nCald = 0, nArc = 0, nAtoll = 0, nLinked = 0;
+  int arcIdx = -1, atollIdx = -1, stratoIdx = -1;
+  for (int i = 0; i < static_cast<int>(drv.placedEdifices.size()); ++i)
+  {
+    const auto& ed = drv.placedEdifices[i];
+    if (ed.kind == GeoEdificeKind::Stratovolcano)
+    {
+      ++nStrato;
+      if (stratoIdx < 0)
+        stratoIdx = i;
+    }
+    else if (ed.kind == GeoEdificeKind::Caldera)
+      ++nCald;
+    else if (ed.kind == GeoEdificeKind::IslandArcVolcano)
+    {
+      ++nArc;
+      if (ed.hasLinkNext)
+        ++nLinked;
+      if (arcIdx < 0)
+        arcIdx = i;
+    }
+    else if (ed.kind == GeoEdificeKind::CoralAtoll)
+    {
+      ++nAtoll;
+      if (atollIdx < 0)
+        atollIdx = i;
+    }
+  }
+  CHECK(nStrato > 0);
+  CHECK(nCald > 0);
+  CHECK(nArc > 0);
+  CHECK(nLinked > 0);
+  CHECK(nAtoll > 0);
+
+  // Verify emergent volcanic island arc, emergent broken coral atoll, and exact chunk-seam continuity
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  const auto& arcEd = drv.placedEdifices[arcIdx];
+  const auto arcFrame = BuildTangentFrame(grid, arcEd.cellId, tctx.radiusMeters, tctx.horizontalScale);
+  double ax = 0.0, az = 0.0;
+  ProjectSphereToLocal(arcFrame, arcEd.sphereDir, ax, az);
+  const auto arcPeak = SampleAuthoritativeSurface(tctx, arcFrame, ax, az, 1.0, 42ULL);
+  CHECK(arcPeak.height > 2.0);
+
+  // Sample around the coral atoll ring to confirm emergent motus (> +0.5 m) AND deep tidal Hoa passes (< -3 m)
+  const auto& atollEd = drv.placedEdifices[atollIdx];
+  const auto atFrame = BuildTangentFrame(grid, atollEd.cellId, tctx.radiusMeters, tctx.horizontalScale);
+  double cx = 0.0, cz = 0.0;
+  ProjectSphereToLocal(atFrame, atollEd.sphereDir, cx, cz);
+  double ringMax = -999.0, ringMin = 999.0;
+  for (int k = 0; k < 36; ++k)
+  {
+    const double ang = static_cast<double>(k) * (2.0 * 3.14159265358979 / 36.0);
+    for (double rf : { 0.55, 0.70, 0.85 })
+    {
+      const double px = cx + std::cos(ang) * atollEd.radiusM * rf;
+      const double pz = cz + std::sin(ang) * atollEd.radiusM * rf;
+      const auto sd = SampleAuthoritativeSurface(tctx, atFrame, px, pz, 1.0, 42ULL);
+      ringMax = std::max(ringMax, sd.height);
+      ringMin = std::min(ringMin, sd.height);
+    }
+  }
+  CHECK(ringMax > 0.5);
+  CHECK(ringMin < -3.0);
+
+  // Chunk border seam check right through a stratovolcano edifice
+  const auto& stEd = drv.placedEdifices[stratoIdx];
+  const auto stFrame = BuildTangentFrame(grid, stEd.cellId, tctx.radiusMeters, tctx.horizontalScale);
+  const auto c0 = BuildChunkData(tctx, stFrame, 0, 0, 256.0, 12, 1.0, 42ULL, false, false);
+  const auto c1 = BuildChunkData(tctx, stFrame, 1, 0, 256.0, 12, 1.0, 42ULL, false, false);
+  double maxSeam = 0.0;
+  for (int iz = 0; iz <= 12; ++iz)
+  {
+    const float y0 = c0.heights[iz * 13 + 12];
+    const float y1 = c1.heights[iz * 13 + 0];
+    maxSeam = std::max(maxSeam, static_cast<double>(std::abs(y0 - y1)));
+  }
+  CHECK(maxSeam < 1.0e-3);
+}

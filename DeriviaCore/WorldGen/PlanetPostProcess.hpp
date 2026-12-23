@@ -108,6 +108,40 @@ struct PlacedSettlementPad
   std::string lithologyId;
 };
 
+/// Discrete tectonic-coupled planetary geological edifice category (replaces dense cellular volcano/atoll grids).
+enum class GeoEdificeKind : std::uint8_t
+{
+  Stratovolcano = 0,    ///< Asymmetric composite stratovolcano massif with rift arms & optional sector collapse.
+  Caldera = 1,          ///< Large irregular collapse caldera with ignimbrite apron, resurgent dome & central lake.
+  ShieldVolcano = 2,    ///< Ultra-broad Hawaiian basaltic shield with dual rift zones.
+  IslandArcVolcano = 3, ///< Emergent volcanic island along a 1D subduction arc spine with submerged connecting ridge.
+  SeamountGuyot = 4,    ///< Age-progressive 1D hotspot seamount / flat-topped guyot along plate motion track.
+  CoralAtoll = 5,       ///< Darwinian organic broken-ring coral atoll / Bora-Bora barrier reef with tidal passes.
+};
+
+/// Deterministically placed macro geological edifice or 1D arc-chain node anchored on the unit sphere.
+struct PlacedGeoEdifice
+{
+  GeoEdificeKind kind = GeoEdificeKind::Stratovolcano;
+  int cellId = 0;
+  std::uint64_t seed = 0;
+  Math::Vec sphereDir{ 0.0, 0.0, 1.0 }; ///< Unit sphere anchor direction.
+  Math::Vec axisDir{ 1.0, 0.0, 0.0 };   ///< Tangent tectonic strike / rift / motion unit vector on sphere.
+  double radiusM = 3400.0;              ///< Outer footprint radius in playable meters.
+  double heightM = 180.0;               ///< Peak vertical relief or target emergent rim height (playable m).
+  double elongation = 1.25;             ///< Elliptical / rift-zone elongation ratio in [1.0, 2.8].
+  double craterRatio = 0.14;            ///< Summit crater or caldera inner radius ratio in [0.0, 0.72].
+  double craterDepthM = 28.0;           ///< Crater / caldera collapse depth (playable m).
+  double breachAngleRad = 0.0;          ///< Azimuth of flank sector collapse or primary tidal pass (rad).
+  double breachStrength = 0.0;          ///< Sector collapse / rim breach intensity in [0.0, 1.0].
+  double ageProgress01 = 0.0;           ///< Evolutionary age in [0, 1] (0 = young cone, 1 = flat guyot / mature atoll).
+  double ridgeLinkWidthM = 0.0;         ///< Half-width of submarine arc/hotspot connecting ridge (playable m).
+  Math::Vec linkNextDir{ 0.0, 0.0, 0.0 };
+  bool hasLinkNext = false;
+  bool hasCalderaLake = false;
+  bool hasCentralIsland = false; ///< Barrier-reef stage with eroded central volcanic island.
+};
+
 /// Complete engine-agnostic derived planetary dataset shared by clients and headless servers.
 struct PlanetDerivedData
 {
@@ -133,15 +167,26 @@ struct PlanetDerivedData
   std::vector<double> cellBiomePrimaryWeight;
   std::vector<PlacedWonder> placedWonders;
   std::vector<PlacedSettlementPad> placedSettlements;
+  std::vector<PlacedGeoEdifice> placedEdifices;
   std::map<std::string, int> wonderCandidateCounts;
   Math::Spatial::KdTree3 wonderIndex;     ///< Prebuilt 3D KD-tree over placedWonders sphere directions.
   Math::Spatial::KdTree3 settlementIndex; ///< Prebuilt 3D KD-tree over placedSettlements sphere directions.
+  Math::Spatial::KdTree3 edificeIndex;    ///< Prebuilt 3D KD-tree over placedEdifices sphere directions.
   double maxWonderRadiusM = 0.0;          ///< Maximum wonder footprint radius for conservative sphere queries (m).
   double maxSettlementOuterRadiusM = 0.0; ///< Maximum settlement plateau + skirt radius (m).
+  double maxEdificeRadiusM = 0.0;         ///< Maximum geological edifice footprint + ridge reach (m).
 };
 
-/// Rebuild wonder and settlement 3D KD-tree spatial indices on derived data.
+/// Rebuild wonder, settlement, and geological edifice 3D KD-tree spatial indices on derived data.
 void RebuildPlanetSpatialIndices(PlanetDerivedData& derived);
+
+/// Deterministically place sparse tectonic volcanoes, calderas, 1D island arcs, hotspot chains, and Darwinian coral atolls.
+void RebuildPlanetGeoEdifices(const Math::SurfaceGrid& grid,
+                              const Geo::PlanetarySurface& surface,
+                              double radiusMeters,
+                              std::uint64_t seed,
+                              const WorldGenCatalogs& wg,
+                              PlanetDerivedData& derived);
 
 /// Extract Barnes (2014) Priority-Flood hydrology, Strahler orders (1..6), and 2-ring incident index.
 HydrologyNetwork BuildHydrologyNetwork(const Math::SurfaceGrid& grid, const Geo::PlanetarySurface& surface, const HydrologyTuning* tuning = nullptr);
