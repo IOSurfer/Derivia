@@ -2660,3 +2660,175 @@ TEST_CASE("DSVH strict boundary invariants: zero water walls on cliffs, zero dik
     CHECK(submergedSpawns == 0);
   }
 }
+
+TEST_CASE("DSVH confluence and fault-scarp invariants: smooth tributary merge, zero delta-border snap, continuous fault crossing")
+{
+  using namespace Derivia::WorldGen;
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Derivia::Geo::PlanetarySurface surf{};
+  surf.cells.resize(static_cast<size_t>(nCells));
+  for (int i = 0; i < nCells; ++i)
+  {
+    surf.cells[i].elevationMeters = 420.0;
+    surf.cells[i].waterDepthMeters = 0.0;
+    surf.cells[i].temperatureC = 20.0;
+    surf.cells[i].precipitationMetersYr = 1.6;
+  }
+
+  // Pick a confluence hub cell C with 3 distinct neighbors: high tributary A, main stem B, and downstream D
+  const int cellC = 0;
+  const auto nbs = grid.Neighbors(cellC);
+  REQUIRE(nbs.size() >= 3);
+  const int cellA = nbs[0];
+  const int cellB = nbs[1];
+  const int cellD = nbs[2];
+  surf.cells[cellA].elevationMeters = 920.0; // Steep high tributary!
+  surf.cells[cellB].elevationMeters = 500.0; // Main trunk!
+  surf.cells[cellC].elevationMeters = 420.0; // Confluence hub!
+  surf.cells[cellD].elevationMeters = 320.0; // Downstream (set as river_delta to also test Voronoi border smoothness!)
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.5);
+  drv.cellSourceLith.assign(nCells, "Sedimentary");
+
+  // 3 river links converging at cellC (A->C, B->C, C->D)
+  RiverLink rAC{};
+  rAC.fromCell = cellA;
+  rAC.toCell = cellC;
+  rAC.nextCell = cellD;
+  rAC.discharge = 650.0;
+  rAC.strahlerOrder = 3;
+  rAC.elevFromM = 920.0;
+  rAC.elevToM = 420.0;
+
+  RiverLink rBC{};
+  rBC.fromCell = cellB;
+  rBC.toCell = cellC;
+  rBC.nextCell = cellD;
+  rBC.discharge = 2800.0;
+  rBC.strahlerOrder = 4;
+  rBC.elevFromM = 500.0;
+  rBC.elevToM = 420.0;
+
+  RiverLink rCD{};
+  rCD.fromCell = cellC;
+  rCD.toCell = cellD;
+  rCD.prevCell = cellB;
+  rCD.discharge = 3450.0;
+  rCD.strahlerOrder = 4;
+  rCD.elevFromM = 420.0;
+  rCD.elevToM = 320.0;
+
+  drv.hydro.terrainRivers = { rAC, rBC, rCD };
+  drv.hydro.cellRivers.resize(static_cast<size_t>(nCells));
+  for (int i = 0; i < nCells; ++i)
+    drv.hydro.cellRivers[i] = { 0, 1, 2 };
+
+  // Attach a 40 m vertical tectonic fault scarp graph on cellC + a river_delta landform on cellD!
+  WorldGenCatalogs wg{};
+  wg.tuning = LoadWorldGenTuningFile("Data/worldgen_tuning.json");
+  LandformDef lfFault{};
+  lfFault.id = "horst_graben";
+  lfFault.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"fb","type":"FaultBlocks2D","params":{"mode":"basin_range","block_width_m":180.0,"throw_m":42.0,"tilt_fraction":0.3,"scarp_width_m":14.0,"seed_offset":7}},
+      {"id":"add","type":"CustomExpr","params":{"expr":"a + b"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"elev","to_node":"add","to_pin":"a"},
+      {"from_node":"fb","from_pin":"height","to_node":"add","to_pin":"b"},
+      {"from_node":"add","from_pin":"out","to_node":"o","to_pin":"height"}
+    ]
+  })json";
+  LandformDef lfDelta{};
+  lfDelta.id = "river_delta";
+  lfDelta.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"elev","to_node":"o","to_pin":"height"}
+    ]
+  })json";
+  wg.landforms = { lfFault, lfDelta };
+  LandformRuleSpec lr0{};
+  lr0.id = "r_fault";
+  lr0.landformId = "horst_graben";
+  LandformRuleSpec lr1{};
+  lr1.id = "r_delta";
+  lr1.landformId = "river_delta";
+  wg.competition.rules = { lr0, lr1 };
+  drv.cellLandformPrimary.assign(nCells, 0);
+  drv.cellLandformPrimary[cellD] = 1;
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  // 1) Confluence + 42 m vertical fault-scarp chunk right at the Y-junction cellC:
+  //    Must have ZERO hard step between Tributary A (920 m) and Trunk B (500 m) AND ZERO break across the 42 m fault scarp!
+  const auto fC = BuildTangentFrame(grid, cellC, tctx.radiusMeters, tctx.horizontalScale);
+  double maxAdjJump = 0.0;
+  int wetVerts = 0;
+  for (int cz = -1; cz <= 0; ++cz)
+  {
+    for (int cx = -1; cx <= 0; ++cx)
+    {
+      const auto cd = BuildChunkData(tctx, fC, cx, cz, 128.0, 24, 1.0, 42ULL, false, false);
+      for (int iz = 0; iz <= cd.resolution; ++iz)
+      {
+        for (int ix = 0; ix <= cd.resolution; ++ix)
+        {
+          const int idx = iz * cd.stride + ix;
+          if (cd.waterDepthsM[idx] <= 0.02f)
+            continue;
+          ++wetVerts;
+          if (ix + 1 <= cd.resolution && cd.waterDepthsM[idx + 1] > 0.02f)
+            maxAdjJump = std::max(maxAdjJump, std::abs(cd.waterSurfaceYs[idx] - cd.waterSurfaceYs[idx + 1]));
+          if (iz + 1 <= cd.resolution && cd.waterDepthsM[idx + cd.stride] > 0.02f)
+            maxAdjJump = std::max(maxAdjJump, std::abs(cd.waterSurfaceYs[idx] - cd.waterSurfaceYs[idx + cd.stride]));
+        }
+      }
+    }
+  }
+  CAPTURE(wetVerts, maxAdjJump);
+  CHECK(wetVerts > 150);
+  // Across a 5.33 m grid step at a steep tributary confluence + 42 m fault scarp, water surface MUST stay smooth!
+  CHECK(maxAdjJump < 1.8);
+
+  // 2) Voronoi border crossing from horst_graben (cellC @ 420 m) into river_delta (cellD @ 320 m):
+  //    Must transition smoothly across the border with ZERO 1-pixel 60 m vertical cliff snap!
+  double dxM = 0.0, dzM = 0.0;
+  ProjectSphereToLocal(fC, grid.Center(cellD).normalized(), dxM, dzM);
+  const double midX = 0.5 * dxM;
+  const double midZ = 0.5 * dzM;
+  const int bCx = static_cast<int>(std::floor(midX / 128.0));
+  const int bCz = static_cast<int>(std::floor(midZ / 128.0));
+  const auto cdBorder = BuildChunkData(tctx, fC, bCx, bCz, 128.0, 24, 1.0, 42ULL, false, false);
+  double maxBorderJump = 0.0;
+  for (int iz = 0; iz <= cdBorder.resolution; ++iz)
+  {
+    for (int ix = 0; ix <= cdBorder.resolution; ++ix)
+    {
+      const int idx = iz * cdBorder.stride + ix;
+      if (cdBorder.waterDepthsM[idx] <= 0.02f)
+        continue;
+      if (ix + 1 <= cdBorder.resolution && cdBorder.waterDepthsM[idx + 1] > 0.02f)
+        maxBorderJump = std::max(maxBorderJump, std::abs(cdBorder.waterSurfaceYs[idx] - cdBorder.waterSurfaceYs[idx + 1]));
+      if (iz + 1 <= cdBorder.resolution && cdBorder.waterDepthsM[idx + cdBorder.stride] > 0.02f)
+        maxBorderJump = std::max(maxBorderJump, std::abs(cdBorder.waterSurfaceYs[idx] - cdBorder.waterSurfaceYs[idx + cdBorder.stride]));
+    }
+  }
+  CAPTURE(maxBorderJump);
+  CHECK(maxBorderJump < 1.8);
+}

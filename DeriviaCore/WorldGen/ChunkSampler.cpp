@@ -484,13 +484,24 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
     const double channelDepth = (hydroT.channelBaseDepthM + hydroT.channelDischargeDepthM * dischBoost) * vNorm * orderDepthBoost;
     const double estDrop = 1.0 - std::clamp((det.macroElevM - 8.0) / 210.0, 0.0, 1.0);
     estSmooth = estDrop * estDrop * (3.0 - 2.0 * estDrop);
-    // Flat sea-level coastal plains (deltas, lagoons, tidal flats) grade smoothly to sea-level water datum!
-    if (det.landformId == "river_delta" || det.landformId == "barrier_lagoon" || det.landformId == "tidal_flat_mangrove")
-      estSmooth = std::max(estSmooth, 0.96);
+    // Flat sea-level coastal plains (deltas, lagoons, tidal flats) blend C1-smoothly across Soft-Voronoi borders!
+    double coastalFlatW = 0.0;
+    for (int m = 0; m < det.landformBlendCount; ++m)
+    {
+      const std::string& lfIdB = det.landformBlends[m].landformId;
+      if (lfIdB == "river_delta" || lfIdB == "barrier_lagoon" || lfIdB == "tidal_flat_mangrove")
+        coastalFlatW += det.landformBlends[m].weight;
+    }
+    coastalFlatW = std::clamp(coastalFlatW, 0.0, 1.0);
+    const double sCoastFlat = coastalFlatW * coastalFlatW * (3.0 - 2.0 * coastalFlatW);
+    estSmooth = std::max(estSmooth, 0.96 * sCoastFlat);
     const double macroPlayY = std::max(0.0, det.macroElevM / vScale);
     // Monotonic hydraulic grade line clamping smoothly to 0.0 m at the ocean mouth (independent of local hCur!)
     const double effWaterY = std::max(0.0, std::min(det.riverWaterY, macroPlayY * (1.0 - estSmooth)) * (1.0 - estSmooth * 0.96));
     const double dryLandGate = 1.0 - std::clamp(lakePondBlend * 1.4, 0.0, 1.0);
+    // C1-smooth inland backfill gate (eliminates the hard estSmooth < 0.5 cliff discontinuity!)
+    const double inlandFadeRaw = 1.0 - std::clamp((estSmooth - 0.18) / 0.38, 0.0, 1.0);
+    const double inlandFloorW = inlandFadeRaw * inlandFadeRaw * (3.0 - 2.0 * inlandFadeRaw) * dryLandGate * (det.isOcean ? 0.0 : 1.0);
 
     // 2a) Gorge / valley flare OUTSIDE wetted channel: carves authentic canyon walls through Rift cliffs, Yardang ridges,
     //     AND coastal beach dunes/spits sticking above sea level (hCur > -0.2), while never raising dikes inside lakes!
@@ -520,16 +531,20 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
         const double targetDepth = std::max(1.35 * vNorm, channelDepth) * rosgenProf;
         const double inlandBed = targetRiverW - targetDepth;
         const double coastBed = -(2.8 * vNorm) * rosgenProf - 0.45 * vNorm;
-        const double bedCeil = (targetRiverW <= 0.6 || det.isOcean) ? coastBed : (inlandBed * (1.0 - estSmooth) + coastBed * estSmooth);
+        // C1-smooth transition from inland bed to submarine estuary bed (no hard ternary snap at 0.6 m or isOcean!)
+        const double lowWaterBlend = 1.0 - std::clamp(targetRiverW / (1.4 * vNorm), 0.0, 1.0);
+        const double oceanFade = std::clamp((-det.macroElevM) / 24.0, 0.0, 1.0);
+        const double coastBlend = std::clamp(std::max(estSmooth, std::max(lowWaterBlend * lowWaterBlend * (3.0 - 2.0 * lowWaterBlend), oceanFade)), 0.0, 1.0);
+        const double bedCeil = inlandBed * (1.0 - coastBlend) + coastBed * coastBlend;
         // Hard upper bound guarantees no Rift wall, Yardang bump, or beach dune can ever dam the river!
         hCur = std::min(hCur, bedCeil);
-        // No-Floating-Edge lower floor: if a canyon/gorge graph dug far below hydraulic grade line outside a lake/ocean,
-        // backfill riverbed floor smoothly so river water never hovers 60 m in mid-air above a dry pit!
+        // Smooth No-Floating-Edge floor: gently lift deep dry pits under the channel using C1 inlandFloorW (never a hard cliff!)
         const double minBedFloor = bedCeil - 3.5 * vNorm;
-        if (!det.isOcean && estSmooth < 0.5 && lakePondBlend < 0.15 && hCur < minBedFloor)
+        if (inlandFloorW > 0.01 && hCur < minBedFloor)
         {
-          const double liftT = std::clamp(chanT * 1.35, 0.0, 1.0);
-          hCur = hCur * (1.0 - liftT) + minBedFloor * liftT;
+          const double liftT = std::clamp(chanT * 1.35, 0.0, 1.0) * inlandFloorW;
+          const double cappedTarget = std::min(minBedFloor, hCur + 18.0 * vNorm);
+          hCur = hCur * (1.0 - liftT) + cappedTarget * liftT;
         }
       }
       else if (lakePondBlend >= 0.12 && lakePondY > kNoWaterY + 1.0)
@@ -546,11 +561,12 @@ void ApplyPostTerrainHydrologyAndCryosphere(SampleDetail& det,
         const double bankCeil = effWaterY + (1.35 - 1.15 * smoothSh) * vNorm * (1.0 - estSmooth * 0.88);
         if (hCur > bankCeil)
           hCur = hCur * (1.0 - smoothSh * 0.78) + bankCeil * (smoothSh * 0.78);
-        // Ensure bank edge stays >= effWaterY outside lakes/estuaries so river ribbons never end in floating vertical edges!
-        if (!det.isOcean && estSmooth < 0.45 && hCur < effWaterY + 0.12 * vNorm)
+        // Smoothly ensure bank edge stays >= effWaterY outside lakes/estuaries using C1 inlandFloorW (no hard 0.45 snap!)
+        if (inlandFloorW > 0.01 && hCur < effWaterY + 0.12 * vNorm)
         {
-          const double edgeLift = (1.0 - smoothSh * 0.5) * dryLandGate;
-          hCur = hCur * (1.0 - edgeLift) + (effWaterY + 0.25 * vNorm) * edgeLift;
+          const double edgeLift = (1.0 - smoothSh * 0.5) * inlandFloorW;
+          const double cappedBank = std::min(effWaterY + 0.25 * vNorm, hCur + 14.0 * vNorm);
+          hCur = hCur * (1.0 - edgeLift) + cappedBank * edgeLift;
         }
       }
 
@@ -1238,6 +1254,21 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
 
     if (nInc > 0)
     {
+      // Accumulate all overlapping river segments for C-infinity smooth confluence elevation & flow blending
+      // (eliminates hard winner-take-all vertical steps and separated water sheets where tributaries join!).
+      struct ActiveRiverHit
+      {
+        double vMask = 0.0;
+        double wMask = 0.0;
+        double elevM = 0.0;
+        double fx = 1.0;
+        double fz = 0.0;
+        double q = 0.0;
+        int order = 1;
+      };
+      std::array<ActiveRiverHit, 16> riverHits{};
+      int nRiverHits = 0;
+
       for (int ii = 0; ii < nInc; ++ii)
       {
         const int ri = incBuf[ii];
@@ -1423,18 +1454,78 @@ SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFra
         }
         const double vMask = std::exp(-(d * d) / (2.0 * valleyHalfW * valleyHalfW)) * headTaper * offshoreAtten * tailFade;
         const double wMask = std::exp(-(d * d) / (2.0 * halfW * halfW)) * headTaper * offshoreAtten * tailFade;
-        if (vMask > bestValleyMask)
+        const double segElevM = rv.elevFromM * (1.0 - t) + rv.elevToM * t;
+        if (vMask > 1.0e-4 || wMask > 1.0e-4)
         {
-          bestValleyMask = vMask;
-          // Strictly monotonic interpolated hydraulic elevation along the global Priority-Flood river link
-          bestMonoRiverElevM = rv.elevFromM * (1.0 - t) + rv.elevToM * t;
+          if (nRiverHits < static_cast<int>(riverHits.size()))
+          {
+            riverHits[nRiverHits++] = ActiveRiverHit{ vMask, wMask, segElevM, fxSeg, fzSeg, rv.discharge, rv.strahlerOrder };
+          }
+          else
+          {
+            // Replace weakest hit if buffer is full
+            int minI = 0;
+            for (int k = 1; k < nRiverHits; ++k)
+              if (riverHits[k].wMask + 0.2 * riverHits[k].vMask < riverHits[minI].wMask + 0.2 * riverHits[minI].vMask)
+                minI = k;
+            if (wMask + 0.2 * vMask > riverHits[minI].wMask + 0.2 * riverHits[minI].vMask)
+              riverHits[minI] = ActiveRiverHit{ vMask, wMask, segElevM, fxSeg, fzSeg, rv.discharge, rv.strahlerOrder };
+          }
         }
-        if (wMask > bestRiverMask)
+      }
+
+      if (nRiverHits > 0)
+      {
+        // C-infinity smooth probabilistic union of masks + Boltzmann lower-elevation-biased confluence elevation blend!
+        double prodInvV = 1.0;
+        double prodInvW = 1.0;
+        double minElevM = 1.0e18;
+        for (int k = 0; k < nRiverHits; ++k)
         {
-          bestRiverMask = wMask;
-          bestRiverQ = rv.discharge;
-          bestRiverOrder = rv.strahlerOrder;
-          bestMonoRiverElevM = rv.elevFromM * (1.0 - t) + rv.elevToM * t;
+          prodInvV *= (1.0 - std::clamp(riverHits[k].vMask, 0.0, 1.0));
+          prodInvW *= (1.0 - std::clamp(riverHits[k].wMask, 0.0, 1.0));
+          if (riverHits[k].vMask > 0.005 || riverHits[k].wMask > 0.005)
+            minElevM = std::min(minElevM, riverHits[k].elevM);
+        }
+        bestValleyMask = std::clamp(1.0 - prodInvV, 0.0, 1.0);
+        bestRiverMask = std::clamp(1.0 - prodInvW, 0.0, 1.0);
+
+        double sumW = 0.0;
+        double sumElev = 0.0;
+        double sumFx = 0.0;
+        double sumFz = 0.0;
+        double maxQ = 0.0;
+        int maxOrd = 1;
+        for (int k = 0; k < nRiverHits; ++k)
+        {
+          const auto& h = riverHits[k];
+          const double spatialW = h.wMask * h.wMask + 0.12 * h.vMask * h.vMask;
+          if (spatialW <= 1.0e-8)
+            continue;
+          // At confluences, higher tributaries smoothly grade down into the lower trunk water surface (zero step!)
+          const double softminBias = std::exp(-std::clamp((h.elevM - minElevM) / 22.0, 0.0, 10.0));
+          const double w = spatialW * (0.18 + 0.82 * softminBias);
+          sumW += w;
+          sumElev += w * h.elevM;
+          sumFx += w * h.fx;
+          sumFz += w * h.fz;
+          if (h.wMask > 0.05 || h.vMask > 0.15)
+          {
+            maxQ = std::max(maxQ, h.q);
+            maxOrd = std::max(maxOrd, h.order);
+          }
+        }
+        if (sumW > 1.0e-8)
+        {
+          bestMonoRiverElevM = sumElev / sumW;
+          const double fLen = std::hypot(sumFx, sumFz);
+          if (fLen > 1.0e-5)
+          {
+            bestFlowX = sumFx / fLen;
+            bestFlowZ = sumFz / fLen;
+          }
+          bestRiverQ = maxQ;
+          bestRiverOrder = maxOrd;
         }
       }
     }
