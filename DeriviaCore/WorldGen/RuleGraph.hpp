@@ -237,6 +237,10 @@ struct PlanetCellInputs
   std::vector<double> aridityIndex;                   ///< Holdridge/UNESCO P / PET aridity ratio (higher = wetter).
   std::vector<double> continentality;                 ///< Normalized continental seasonality index in [0, 1].
   std::vector<double> oceanDepthM;                    ///< Ocean water depth below sea level (m; 0 on land).
+  std::vector<double> divergentStrength;              ///< Mid-ocean ridge / rift divergence intensity in [0, 1].
+  std::vector<double> trenchStrength;                 ///< Subduction trench intensity on oceanic side in [0, 1].
+  std::vector<double> convergentStrength;             ///< Subduction / collision convergence intensity in [0, 1].
+  std::vector<double> passiveMargin;                  ///< Passive continental shelf proximity score in [0, 1].
   std::vector<std::string> landformId;                ///< Primary landform ID winner per cell (for Landform -> Biome coupling).
   std::vector<std::vector<std::string>> landformTags; ///< Primary landform tags per cell.
 };

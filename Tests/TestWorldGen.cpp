@@ -1907,3 +1907,222 @@ TEST_CASE("BiomeCompetition handles terrestrial and marine domains and SurfaceGr
   CHECK(auth.groundFabricId == 2);
   CHECK(std::abs(auth.soilDepthM - cd.soilDepthsM[cIdx]) < 0.25f);
 }
+
+TEST_CASE("Marine landform competition and bathymetry terrain evaluation")
+{
+  using namespace Derivia::WorldGen;
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Derivia::Geo::PlanetarySurface surf{};
+  surf.cells.resize(static_cast<size_t>(nCells));
+  for (int i = 0; i < nCells; ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i).normalized();
+    const double latDeg = std::asin(std::clamp(d.z(), -1.0, 1.0)) * 180.0 / 3.14159265358979;
+    const bool land = (d.x() > 0.25);
+    if (land)
+    {
+      c.elevationMeters = 420.0;
+      c.waterDepthMeters = 0.0;
+    }
+    else if (d.x() < -0.55)
+    {
+      c.elevationMeters = -5800.0;
+      c.waterDepthMeters = 5800.0;
+      c.trenchStrength = 0.85;
+      c.convergentStrength = 0.80;
+    }
+    else if (d.y() < -0.25 && std::abs(d.z()) < 0.55)
+    {
+      c.elevationMeters = -2600.0;
+      c.waterDepthMeters = 2600.0;
+      c.divergentStrength = 0.82;
+    }
+    else if (std::abs(latDeg) < 22.0 && d.x() > -0.10)
+    {
+      c.elevationMeters = -180.0;
+      c.waterDepthMeters = 180.0;
+      c.passiveMarginScore = 0.72;
+    }
+    else
+    {
+      c.elevationMeters = -4200.0;
+      c.waterDepthMeters = 4200.0;
+    }
+    c.temperatureC = 28.0 - 0.55 * std::abs(latDeg);
+    c.precipitationMetersYr = 1.2;
+    c.crustalAgeMyr = (c.divergentStrength > 0.5) ? 15.0 : 120.0;
+  }
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.55);
+  drv.cellSourceLith.assign(nCells, "Basaltic");
+
+  WorldGenCatalogs wg{};
+  LandformDef lfPlain{};
+  lfPlain.id = "shield_peneplain";
+  lfPlain.domain = "land";
+  lfPlain.tags = { "plain" };
+
+  LandformDef lfRidge{};
+  lfRidge.id = "mid_ocean_ridge";
+  lfRidge.domain = "ocean";
+  lfRidge.tags = { "marine", "tectonic" };
+  lfRidge.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"base","type":"CustomExpr","params":{"expr":"clamp(a / 6.0, -110.0, 2.0) - 14.0"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"signed_elev","to_node":"base","to_pin":"a"},
+      {"from_node":"base","from_pin":"out","to_node":"o","to_pin":"height"}
+    ]
+  })json";
+
+  LandformDef lfTrench{};
+  lfTrench.id = "subduction_trench";
+  lfTrench.domain = "ocean";
+  lfTrench.tags = { "marine", "trench" };
+
+  LandformDef lfAtoll{};
+  lfAtoll.id = "coral_atoll_reef";
+  lfAtoll.domain = "ocean";
+  lfAtoll.tags = { "marine", "reef" };
+  lfAtoll.terrainGraphJson = R"json({
+    "nodes":[
+      {"id":"m","type":"InputMacroElev"},
+      {"id":"emergent","type":"CustomExpr","params":{"expr":"max(clamp(a / 6.0, -110.0, 2.0), 4.5)"}},
+      {"id":"o","type":"OutputTerrain"}
+    ],
+    "edges":[
+      {"from_node":"m","from_pin":"signed_elev","to_node":"emergent","to_pin":"a"},
+      {"from_node":"emergent","from_pin":"out","to_node":"o","to_pin":"height"}
+    ]
+  })json";
+
+  wg.landforms = { lfPlain, lfRidge, lfTrench, lfAtoll };
+
+  LandformRuleSpec rPlain{};
+  rPlain.id = "r_plain";
+  rPlain.landformId = "shield_peneplain";
+  rPlain.domain = "land";
+
+  LandformRuleSpec rRidge{};
+  rRidge.id = "r_ridge";
+  rRidge.landformId = "mid_ocean_ridge";
+  rRidge.domain = "ocean";
+  rRidge.distGraphJson = R"json({
+    "nodes":[
+      {"id":"c","type":"InputPlanetCell"},
+      {"id":"rc","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":0.20,"max_val":0.65}},
+      {"id":"o","type":"OutputSuitability","params":{"weight":2.0,"coherence":1.1,"domain":"ocean"}}
+    ],
+    "edges":[
+      {"from_node":"c","from_pin":"divergent_strength","to_node":"rc","to_pin":"field"},
+      {"from_node":"rc","from_pin":"fitness","to_node":"o","to_pin":"suitability"}
+    ]
+  })json";
+
+  LandformRuleSpec rTrench{};
+  rTrench.id = "r_trench";
+  rTrench.landformId = "subduction_trench";
+  rTrench.domain = "ocean";
+  rTrench.distGraphJson = R"json({
+    "nodes":[
+      {"id":"c","type":"InputPlanetCell"},
+      {"id":"rc","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":0.25,"max_val":0.70}},
+      {"id":"o","type":"OutputSuitability","params":{"weight":2.2,"coherence":1.1,"domain":"ocean"}}
+    ],
+    "edges":[
+      {"from_node":"c","from_pin":"trench_strength","to_node":"rc","to_pin":"field"},
+      {"from_node":"rc","from_pin":"fitness","to_node":"o","to_pin":"suitability"}
+    ]
+  })json";
+
+  LandformRuleSpec rAtoll{};
+  rAtoll.id = "r_atoll";
+  rAtoll.landformId = "coral_atoll_reef";
+  rAtoll.domain = "ocean";
+  rAtoll.distGraphJson = R"json({
+    "nodes":[
+      {"id":"c","type":"InputPlanetCell"},
+      {"id":"rt","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":20.0,"max_val":25.0}},
+      {"id":"rp","type":"ResponseCurve","params":{"mode":"ramp_up","min_val":0.25,"max_val":0.60}},
+      {"id":"mul","type":"CustomExpr","params":{"expr":"a * b"}},
+      {"id":"o","type":"OutputSuitability","params":{"weight":2.2,"coherence":1.1,"domain":"ocean"}}
+    ],
+    "edges":[
+      {"from_node":"c","from_pin":"temp_c","to_node":"rt","to_pin":"field"},
+      {"from_node":"c","from_pin":"passive_margin","to_node":"rp","to_pin":"field"},
+      {"from_node":"rt","from_pin":"fitness","to_node":"mul","to_pin":"a"},
+      {"from_node":"rp","from_pin":"fitness","to_node":"mul","to_pin":"b"},
+      {"from_node":"mul","from_pin":"out","to_node":"o","to_pin":"suitability"}
+    ]
+  })json";
+
+  wg.competition.rules = { rPlain, rRidge, rTrench, rAtoll };
+  RecomputePlanetLandforms(grid, surf, 20261223ULL, wg, drv);
+
+  int landWins = 0, ridgeWins = 0, trenchWins = 0, atollWins = 0;
+  int ridgeCell = -1, atollCell = -1;
+  for (int i = 0; i < nCells; ++i)
+  {
+    const int r = drv.cellLandformPrimary[i];
+    if (surf.cells[i].elevationMeters > 0.0)
+    {
+      CHECK(r == 0);
+      ++landWins;
+    }
+    else
+    {
+      CHECK((r == 1 || r == 2 || r == 3));
+      if (r == 1)
+      {
+        ++ridgeWins;
+        if (ridgeCell < 0 && surf.cells[i].divergentStrength > 0.5 && surf.cells[i].temperatureC > 8.0)
+          ridgeCell = i;
+      }
+      else if (r == 2)
+        ++trenchWins;
+      else if (r == 3)
+      {
+        ++atollWins;
+        if (atollCell < 0 && surf.cells[i].passiveMarginScore > 0.5)
+          atollCell = i;
+      }
+    }
+  }
+  CHECK(landWins > 0);
+  CHECK(ridgeWins > 0);
+  CHECK(trenchWins > 0);
+  CHECK(atollWins > 0);
+  CHECK(ridgeCell >= 0);
+  CHECK(atollCell >= 0);
+
+  // Verify marine .terrain.json evaluation in BOTH BuildChunkData and SampleAuthoritativeSurface
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.worldgen = &wg;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  const auto atollFrame = BuildTangentFrame(grid, atollCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto atollCd = BuildChunkData(tctx, atollFrame, 0, 0, 128.0, 8, 1.0, 42ULL, false, false);
+  const int cIdx = (atollCd.resolution / 2) * atollCd.stride + (atollCd.resolution / 2);
+  const auto atollAuth = SampleAuthoritativeSurface(tctx, atollFrame, 64.0, 64.0, 1.0, 42ULL);
+  CHECK(atollCd.heights[cIdx] > 1.0f);
+  CHECK(atollAuth.height > 1.0);
+  CHECK(std::abs(static_cast<double>(atollCd.heights[cIdx]) - atollAuth.height) < 0.25);
+
+  const auto ridgeFrame = BuildTangentFrame(grid, ridgeCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto ridgeCd = BuildChunkData(tctx, ridgeFrame, 0, 0, 128.0, 8, 1.0, 42ULL, false, false);
+  const auto ridgeAuth = SampleAuthoritativeSurface(tctx, ridgeFrame, 64.0, 64.0, 1.0, 42ULL);
+  CHECK(ridgeCd.heights[cIdx] < -50.0f);
+  CHECK(ridgeAuth.height < -50.0);
+}

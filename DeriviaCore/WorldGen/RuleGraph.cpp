@@ -948,6 +948,10 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "aridity_index", PinType::Scalar },
         { "continentality", PinType::Scalar },
         { "ocean_depth_m", PinType::Scalar },
+        { "divergent_strength", PinType::Scalar },
+        { "trench_strength", PinType::Scalar },
+        { "convergent_strength", PinType::Scalar },
+        { "passive_margin", PinType::Scalar },
         { "is_land", PinType::Scalar },
       },
       {} },
@@ -5502,6 +5506,10 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
       res.nodeOutputs[nid + ":aridity_index"] = copyVec(planet.aridityIndex, 1.0);
       res.nodeOutputs[nid + ":continentality"] = copyVec(planet.continentality, 0.5);
       res.nodeOutputs[nid + ":ocean_depth_m"] = copyVec(planet.oceanDepthM, 0.0);
+      res.nodeOutputs[nid + ":divergent_strength"] = copyVec(planet.divergentStrength, 0.0);
+      res.nodeOutputs[nid + ":trench_strength"] = copyVec(planet.trenchStrength, 0.0);
+      res.nodeOutputs[nid + ":convergent_strength"] = copyVec(planet.convergentStrength, 0.0);
+      res.nodeOutputs[nid + ":passive_margin"] = copyVec(planet.passiveMargin, 0.0);
       {
         std::vector<double> landV(n, 0.0);
         for (int i = 0; i < n; ++i)

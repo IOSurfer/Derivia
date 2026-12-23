@@ -398,6 +398,10 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
   pi.aridityIndex.resize(n);
   pi.continentality.resize(n);
   pi.oceanDepthM.resize(n);
+  pi.divergentStrength.resize(n);
+  pi.trenchStrength.resize(n);
+  pi.convergentStrength.resize(n);
+  pi.passiveMargin.resize(n);
   pi.landformId.resize(n);
   pi.landformTags.resize(n);
   for (int i = 0; i < n; ++i)
@@ -439,6 +443,10 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
     const double midLatFactor = std::sin(std::clamp(pi.latitudeAbs[i] / 90.0, 0.0, 1.0) * std::numbers::pi);
     pi.continentality[i] = pi.isLand[i] ? std::clamp(pi.coastalDistNorm[i] * (0.45 + 0.55 * midLatFactor), 0.0, 1.0) : 0.0;
     pi.oceanDepthM[i] = pi.isLand[i] ? 0.0 : std::max(0.0, cs.waterDepthMeters > 0.0 ? cs.waterDepthMeters : -cs.elevationMeters);
+    pi.divergentStrength[i] = std::clamp(cs.divergentStrength, 0.0, 1.0);
+    pi.trenchStrength[i] = std::clamp(cs.trenchStrength, 0.0, 1.0);
+    pi.convergentStrength[i] = std::clamp(cs.convergentStrength, 0.0, 1.0);
+    pi.passiveMargin[i] = std::clamp(cs.passiveMarginScore, 0.0, 1.0);
     if (wg && i < static_cast<int>(derived.cellLandformPrimary.size()))
     {
       const int lfRule = derived.cellLandformPrimary[i];

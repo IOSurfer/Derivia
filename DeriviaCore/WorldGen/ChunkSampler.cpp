@@ -1804,9 +1804,12 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
       std::vector<double> gw;
       if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, wx - 10.0, wz - 10.0, 20.0, 4, regionSeed, macroFn, vScale, gh, 2, &gw) && gh.size() == 25)
       {
-        const bool isCoastalGraph = (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord")
-                                     || HasTag(boundLf->tags, "delta"));
-        const double seaBlend = isCoastalGraph ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0);
+        const bool isMarineGraph = (boundLf->domain == "ocean" || HasTag(boundLf->tags, "marine"));
+        const bool isCoastalGraph = !isMarineGraph
+                                    && (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal")
+                                        || HasTag(boundLf->tags, "fjord") || HasTag(boundLf->tags, "delta"));
+        const double seaBlend = isMarineGraph ? std::clamp((-det.macroElevM + 10.0) / 70.0, 0.0, 1.0)
+                                              : (isCoastalGraph ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0));
         const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
         const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
         const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;
@@ -2143,6 +2146,7 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
     struct EvalGraphLayer
     {
       std::string lfId;
+      bool isMarine = false;
       bool isCoastal = false;
       bool hasWater = false;
       std::vector<double> heights;
@@ -2158,8 +2162,10 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         continue;
       EvalGraphLayer lay;
       lay.lfId = lfId;
-      lay.isCoastal = (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord")
-                       || HasTag(boundLf->tags, "delta"));
+      lay.isMarine = (boundLf->domain == "ocean" || HasTag(boundLf->tags, "marine"));
+      lay.isCoastal = !lay.isMarine
+                      && (boundLf->terrainGraphJson.find("CoastalProfile2D") != std::string::npos || HasTag(boundLf->tags, "coastal") || HasTag(boundLf->tags, "fjord")
+                          || HasTag(boundLf->tags, "delta"));
       if (RuleGraphEngine::EvaluateHeightGrid(boundLf->terrainGraphJson, pX0, pZ0, pSpan, pRes, regionSeed, macroFn, vScale, lay.heights, 3, &lay.water, nullptr)
           && static_cast<int>(lay.heights.size()) == pVerts)
       {
@@ -2190,7 +2196,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           }
           if (alpha <= 1.0e-5)
             continue;
-          const double seaBlend = lay.isCoastal ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0);
+          const double seaBlend = lay.isMarine ? std::clamp((-det.macroElevM + 10.0) / 70.0, 0.0, 1.0)
+                                               : (lay.isCoastal ? std::clamp((det.macroElevM + 260.0) / 220.0, 0.0, 1.0) : std::clamp((det.macroElevM + 12.0) / 90.0, 0.0, 1.0));
           const double landMask = seaBlend * seaBlend * (3.0 - 2.0 * seaBlend);
           const double wonderKeep = 1.0 - std::clamp(static_cast<double>(det.wonderBlend), 0.0, 1.0);
           const double wg = alpha * landMask * (1.0 - static_cast<double>(det.settlementPadBlend)) * wonderKeep;

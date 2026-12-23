@@ -170,3 +170,22 @@ Cheaper models (`flash` / `flash_lite`) can batch-produce all remaining landform
 | `folded_gneiss_range` | Orogenic Metamorphic · Alps / Appalachian Fold Belt | `Gneiss` (`fallback_floor=0.18`), `elev > 1350 m`, `tectonic_strain > 0.58` | `TiltedStrata2D(bed_wavelength_m=220, relief_m=62, dip_ratio=0.62, fold_warp_m=95)` + `NoiseRidged2D(amp=34)` + `ThermalTalus2D(talus_angle_deg=42)` | Relief `90–165 m`, high folded metamorphic ridges |
 | `granite_highlands` | Plutonic Exfoliation · Sierra Nevada / Yosemite Domes | `Granitic`, `elev 750..2800 m`, moderate `weathering` | Broad `KarstTower2D(cell_size_m=175, tower_height_m=58, cone_steepness=1.45, tower_coverage=0.68)` exfoliation bornhardt domes + `NoiseRidged2D` + `ValleyCarve` | Relief `60–115 m`, rounded granite domes & joint valleys |
 | `shield_peneplain` | Cratonic Shield · Canadian / Baltic Shield | Old `crust_age > 0.55`, `Granitic` / `Gneiss`, `elev < 780 m`, low `tectonic_strain < 0.48` | `AlluvialSmooth2D(iterations=3, max_slope_deg=7)` + low-amp `NoiseFbm2D(amp=11)` + glacial-scoured rock-basin lakes (`water_mask` in negative FBM hollows) | Relief `10–26 m`, `flat >= 82%`, shield lake network |
+
+## 6. Marine / Ocean Landforms (`"domain": "ocean"`)
+
+Planetary landform competition is **dual-domain**: `"domain": "land"` rules compete exclusively on subaerial cells (`elevation > 0 m`), while `"domain": "ocean"` rules compete exclusively on marine cells (`water_depth > 0 m`), with zero cross-domain MRF bleed.
+
+### 6.1 Marine Tectonic Pins on `InputPlanetCell`
+In addition to `ocean_depth_m`, `temp_c`, `crust_age`, `coastal_dist`, and `InputPlanetGlobal.relief_1ring` / `latitude_abs`, marine `.dist.json` graphs read real plate-tectonic boundary intensities directly from `Geo::CellSurface`:
+- `divergent_strength` (`[0, 1]`): mid-ocean spreading ridge proximity & intensity.
+- `trench_strength` (`[0, 1]`): oceanic subduction trench intensity.
+- `convergent_strength` (`[0, 1]`): convergent subduction/collision belt intensity (drives volcanic island arcs behind trenches).
+- `passive_margin` (`[0, 1]`): passive continental shelf & margin proximity score.
+
+### 6.2 Mandatory Rules for Marine `.terrain.json` Graphs
+1. **Always wire `InputMacroElev.signed_elev` (NEVER `elev`)**: `elev` is clamped at `+2.5 m` for land, whereas `signed_elev = macroElevM / vScale` preserves negative marine bathymetry.
+2. **Match `SampleWorldSurface` ocean depth compression**: compress the macro bathymetry with `clamp(signed_elev / 6.0, -110.0, 1.5)` before adding local seafloor relief so shorelines (`-60..+10 m`) and cross-landform Soft-Voronoi transitions stay 100% continuous with zero vertical steps.
+3. **Never clamp the seabed floor above `0 m`** (except intentionally emergent archipelagos):
+   - Submerged bathymetric landforms (`continental_shelf_terrace`, `submarine_canyon_slope`, `mid_ocean_ridge`, `subduction_trench`, `abyssal_plain_hills`, `seamount_guyot_chain`) stay below `0 m`.
+   - Emergent marine landforms (`volcanic_island_arc`, `coral_atoll_reef`) rise cleanly above `y = 0 m` (emergent volcanic cones or `+2..+6 m` annular coral motu rings enclosing `-3..-10 m` shallow lagoons) while remaining `"domain": "ocean"` so their surrounding seafloor and drop-off blend naturally into neighboring ocean cells.
+4. **Catalog & Bindings**: mark `"domain": "ocean"` and include `"marine"` in `"tags"` inside `catalogs/landforms.json`, add `"domain": "ocean"` to the matching entry in `bindings/landform_selection.json` plus `OutputSuitability.domain = "ocean"` in `distributions/<id>.dist.json`. `ChunkSampler` automatically applies an inverted smoothstep `oceanMask` over `-60..+10 m` so marine graphs never leak onto inland continents.

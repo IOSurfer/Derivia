@@ -98,6 +98,7 @@ struct LandformDef
   double reliefAmpM = 96.0; ///< Relief amplitude (m).
   std::string terrainGraphFile;
   std::string terrainGraphJson;
+  std::string domain = "land"; ///< Competition domain: "land" or "ocean".
   std::vector<std::string> tags;
 };
 

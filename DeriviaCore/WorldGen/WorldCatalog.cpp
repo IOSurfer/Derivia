@@ -262,6 +262,12 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
         if (fs::exists(gPath))
           lf.terrainGraphJson = ReadFileText(gPath);
       }
+      lf.domain = j.value("domain", "land");
+      for (const auto& t : j.value("tags", Json::array()))
+      {
+        if (t.is_string())
+          lf.tags.push_back(t.get<std::string>());
+      }
       wg.landforms.push_back(std::move(lf));
     }
   }
@@ -552,7 +558,18 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
         }
       }
       ParseEnvPred(j.value("env_predicate", Json::object()), r.pred);
-      r.domain = j.value("domain", "land");
+      if (j.contains("domain") && j["domain"].is_string())
+      {
+        r.domain = j["domain"].get<std::string>();
+      }
+      else if (const auto* lfDef = FindLandformById(wg, r.landformId))
+      {
+        r.domain = lfDef->domain;
+      }
+      else
+      {
+        r.domain = "land";
+      }
       wg.competition.rules.push_back(std::move(r));
     }
   }
