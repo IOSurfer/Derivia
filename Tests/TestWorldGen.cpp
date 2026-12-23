@@ -2266,3 +2266,107 @@ TEST_CASE("Planetary GeoEdifices place sparse volcanoes, 1D island arcs, and bro
   }
   CHECK(maxSeam < 1.0e-3);
 }
+
+TEST_CASE("DSVH volumetric water prevents bank climbing, merges estuaries cleanly, and provides SampleWaterAt")
+{
+  using namespace Derivia::WorldGen;
+  Math::Icosphere grid(2);
+  const int nCells = grid.Size();
+  Derivia::Geo::PlanetarySurface surf{};
+  surf.cells.resize(static_cast<size_t>(nCells));
+  int highCell = -1, coastCell = -1, oceanCell = -1;
+  for (int i = 0; i < nCells; ++i)
+  {
+    auto& c = surf.cells[i];
+    const auto d = grid.Center(i).normalized();
+    if (d.x() > 0.35)
+    {
+      c.elevationMeters = 520.0;
+      c.waterDepthMeters = 0.0;
+      if (highCell < 0)
+        highCell = i;
+    }
+    else if (d.x() > 0.05)
+    {
+      c.elevationMeters = 45.0;
+      c.waterDepthMeters = 0.0;
+      if (coastCell < 0)
+        coastCell = i;
+    }
+    else
+    {
+      c.elevationMeters = -1800.0;
+      c.waterDepthMeters = 1800.0;
+      if (oceanCell < 0)
+        oceanCell = i;
+    }
+    c.temperatureC = 20.0;
+    c.precipitationMetersYr = 1.6;
+  }
+  CHECK(highCell >= 0);
+  CHECK(coastCell >= 0);
+  CHECK(oceanCell >= 0);
+
+  PlanetDerivedData drv{};
+  drv.topology = ComputePlanetTopology(grid, surf, {});
+  drv.cellWeathering.assign(nCells, 0.5);
+  drv.cellSourceLith.assign(nCells, "Sedimentary");
+  drv.hydro.cellRivers.resize(static_cast<size_t>(nCells));
+  // Synthetic trunk river running from highCell -> coastCell -> oceanCell
+  RiverLink r1{};
+  r1.fromCell = highCell;
+  r1.toCell = coastCell;
+  r1.discharge = 1800.0;
+  r1.strahlerOrder = 4;
+  r1.elevFromM = 520.0;
+  r1.elevToM = 45.0;
+  RiverLink r2{};
+  r2.fromCell = coastCell;
+  r2.toCell = oceanCell;
+  r2.discharge = 2400.0;
+  r2.strahlerOrder = 4;
+  r2.elevFromM = 45.0;
+  r2.elevToM = 0.0;
+  drv.hydro.terrainRivers = { r1, r2 };
+  for (int i = 0; i < nCells; ++i)
+    drv.hydro.cellRivers[i] = { 0, 1 };
+
+  WorldTerrainContext tctx{};
+  tctx.grid = &grid;
+  tctx.surface = &surf;
+  tctx.derived = &drv;
+  tctx.radiusMeters = 6371200.0;
+  tctx.horizontalScale = 50.0;
+  tctx.verticalScale = 5.0;
+
+  // Verify volumetric water invariants across a chunk containing the trunk river
+  const auto frame = BuildTangentFrame(grid, coastCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto cd = BuildChunkData(tctx, frame, 0, 0, 256.0, 16, 1.0, 42ULL, false, false);
+  bool foundRiver = false;
+  for (size_t i = 0; i < cd.heights.size(); ++i)
+  {
+    if (cd.waterDepthsM[i] > 0.02f)
+    {
+      // Fundamental DSVH invariant: water depth == W - B strictly > 0!
+      CHECK(cd.waterSurfaceYs[i] > cd.heights[i]);
+      CHECK(std::abs((cd.waterSurfaceYs[i] - cd.heights[i]) - static_cast<double>(cd.waterDepthsM[i])) < 0.05);
+      if (cd.waterTypes[i] == static_cast<std::uint8_t>(WaterBodyType::River))
+        foundRiver = true;
+    }
+    else
+    {
+      // Zero bank climb: dry terrain has 0 riverMask!
+      CHECK(cd.riverMasks[i] <= 0.01f);
+    }
+  }
+  CHECK(foundRiver);
+
+  // Verify SampleWaterAt matches ocean depth & salinity cleanly
+  const auto ocFrame = BuildTangentFrame(grid, oceanCell, tctx.radiusMeters, tctx.horizontalScale);
+  const auto wsOc = SampleWaterAt(tctx, ocFrame, 0.0, 0.0, 1.0, 42ULL);
+  CHECK(wsOc.hasWater);
+  CHECK(wsOc.type == WaterBodyType::Ocean);
+  CHECK(std::abs(wsOc.waterSurfaceY) < 1.0e-3);
+  CHECK(wsOc.depthM > 5.0);
+  CHECK(wsOc.salinity01 > 0.85f);
+}

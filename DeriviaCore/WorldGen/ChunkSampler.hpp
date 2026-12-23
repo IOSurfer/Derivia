@@ -115,6 +115,13 @@ struct SampleDetail
   float soilDepthM = 0.8f;                                  ///< Local biome-driven soil depth (m).
   float rockExposureBias = 0.0f;                            ///< Local surface cover rock exposure adjustment in [-0.5, 0.5].
   float snowBias = 0.0f;                                    ///< Local snow cover offset in [-0.5, 0.5].
+  double waterSurfaceY = -1.0e9;                            ///< Authoritative volumetric free-surface elevation W(x,z) (playable m; <= -1e8 if dry).
+  float waterDepthM = 0.0f;                                 ///< True 3D water depth max(0, W - B) (playable m).
+  float waterSalinity01 = 0.0f;                             ///< 0 = freshwater river/lake/pond, 1 = open marine ocean.
+  float waterTurbidity01 = 0.25f;                           ///< 0 = crystal-clear alpine/coral, 1 = sediment-laden river/marsh.
+  float waterFlowVelX = 0.0f;                               ///< Volumetric water surface flow velocity X (m/s).
+  float waterFlowVelZ = 0.0f;                               ///< Volumetric water surface flow velocity Z (m/s).
+  std::uint8_t waterType = 0;                               ///< 0=None, 1=Ocean, 2=River, 3=Lake, 4=Pond, 5=Marsh.
   double landformPrimaryWeight = 1.0;
   struct LandformBlendWeight
   {
@@ -256,6 +263,13 @@ struct ChunkData
   std::vector<float> soilDepthsM;
   std::vector<float> rockExposureBiases;
   std::vector<float> snowBiases;
+  std::vector<double> waterSurfaceYs;
+  std::vector<float> waterDepthsM;
+  std::vector<float> waterSalinities;
+  std::vector<float> waterTurbidities;
+  std::vector<float> waterFlowVelXs;
+  std::vector<float> waterFlowVelZs;
+  std::vector<std::uint8_t> waterTypes;
 
   int midCell = 0;
   SampleDetail midDetail{};
@@ -280,8 +294,39 @@ double ComputeBlendedSnowlineM(const WorldTerrainContext& ctx, const Math::Vec& 
 /// Sample full surface height, biome/lithology, hydrology, roads, wonders, and settlement pads at (wx, wz).
 SampleDetail SampleWorldSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
 
+/// Discrete water body classification for physics, rendering, and gameplay interaction.
+enum class WaterBodyType : std::uint8_t
+{
+  None = 0,
+  Ocean = 1,
+  River = 2,
+  Lake = 3,
+  Pond = 4,
+  Marsh = 5,
+};
+
+/// Authoritative 3D volumetric water query result at a world (wx, wz) point (bit-exact with rendered water mesh).
+struct WaterSample
+{
+  bool hasWater = false;
+  bool isFrozen = false;
+  WaterBodyType type = WaterBodyType::None;
+  double waterSurfaceY = 0.0; ///< Free-surface elevation W(x,z) (playable m).
+  double bedY = 0.0;          ///< Terrain bed elevation B(x,z) (playable m).
+  double depthM = 0.0;        ///< True 3D water column depth max(0, W - B) (playable m).
+  float flowVelX = 0.0f;      ///< Surface current velocity X (m/s).
+  float flowVelZ = 0.0f;      ///< Surface current velocity Z (m/s).
+  float salinity01 = 0.0f;    ///< 0 = fresh, 1 = marine.
+  float turbidity01 = 0.25f;  ///< 0 = crystal clear, 1 = turbid.
+  float tempC = 14.0f;
+  std::array<float, 3> tintRgb{ 0.11f, 0.48f, 0.68f };
+};
+
 /// Sample authoritative surface detail including multi-landform rule-graph height and water-mask blending at (wx, wz).
 SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
+
+/// Query authoritative 3D volumetric water depth, free-surface elevation, flow vector, salinity, and turbidity at (wx, wz).
+WaterSample SampleWaterAt(const WorldTerrainContext& ctx, const TangentFrame& frame, double wx, double wz, double reliefScale, std::uint64_t regionSeed);
 
 /// Convenience wrapper returning only playable surface height (m) and optional cell/strategy outputs.
 double SampleWorldHeight(const WorldTerrainContext& ctx,
