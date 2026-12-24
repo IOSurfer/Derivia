@@ -3530,20 +3530,53 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
   {
     const auto& wg = *ctx.worldgen;
     const auto& midCsI = surface.cells[cd.midCell];
-    const bool viableClimate = (midCsI.precipitationMetersYr > 0.25 && midCsI.temperatureC > -8.0 && midCsI.elevationMeters > -50.0);
-    if (viableClimate)
+    auto isWoodyCanopy = [](const FloraDef& fl) -> bool
     {
-      auto isWoodyCanopy = [](const FloraDef& fl) -> bool
-      {
-        if (fl.heightM < 2.8)
+      if (fl.heightM < 2.8)
+        return false;
+      static constexpr const char* kRejectTags[] = { "deadwood", "grass", "herb", "moss", "mushroom", "aquatic", "kelp", "coral", "marine" };
+      for (const char* rt : kRejectTags)
+        if (HasTag(fl.tags, rt))
           return false;
-        static constexpr const char* kRejectTags[] = { "deadwood", "grass", "herb", "moss", "mushroom", "aquatic", "kelp", "coral" };
-        for (const char* rt : kRejectTags)
-          if (HasTag(fl.tags, rt))
-            return false;
-        return true;
-      };
+      return true;
+    };
 
+    if (includeSpawns && !cd.spawns.empty())
+    {
+      // When LOD0 3D spawns were already generated, derive impostors 1:1 from the exact woody flora spawns
+      // so LOD0 impostor -> 3D handoff has zero species, height, or position mismatch.
+      std::unordered_map<std::string, const FloraDef*> floraById;
+      floraById.reserve(wg.flora.size());
+      for (const auto& fl : wg.flora)
+        floraById.emplace(fl.id, &fl);
+      cd.impostors.reserve(std::min<size_t>(360, cd.spawns.size()));
+      for (const auto& sp : cd.spawns)
+      {
+        if (cd.impostors.size() >= 360)
+          break;
+        if (sp.category != "flora")
+          continue;
+        auto it = floraById.find(sp.kind);
+        if (it == floraById.end() || !isWoodyCanopy(*it->second))
+          continue;
+        const FloraDef& fl = *it->second;
+        const float hM = static_cast<float>(std::clamp(fl.heightM * sp.scaleY, 2.6, 36.0));
+        const bool isConifer = HasTag(fl.tags, "conifer") || HasTag(fl.tags, "pine") || HasTag(fl.tags, "spruce") || HasTag(fl.tags, "fir") || HasTag(fl.tags, "redwood");
+        const float rM = hM * (isConifer ? 0.34f : 0.44f);
+        ChunkImpostorInstance inst{};
+        inst.speciesId = fl.id;
+        inst.lx = static_cast<float>(sp.lx);
+        inst.y = static_cast<float>(sp.y);
+        inst.lz = static_cast<float>(sp.lz);
+        inst.heightM = hM;
+        inst.radiusM = rM;
+        inst.yaw = static_cast<float>(sp.yaw);
+        inst.tint = static_cast<float>(Hash01(HashString64(fl.id) ^ regionSeed, static_cast<int>(std::floor(sp.lx)), static_cast<int>(std::floor(sp.lz))));
+        cd.impostors.push_back(std::move(inst));
+      }
+    }
+    else if (midCsI.precipitationMetersYr > 0.14 && midCsI.temperatureC > -10.0 && midCsI.elevationMeters > -50.0)
+    {
       const auto* midBiome = ResolveCellPrimaryBiome(wg, drv, midCsI, cd.midCell);
       const std::string midBiomeId = midBiome ? midBiome->id : "";
       std::vector<std::string> suppressed;
@@ -3556,17 +3589,31 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         }
       }
 
-      std::vector<const FloraDef*> candidates;
+      struct ImpostorRulePool
+      {
+        const FloraBindingRule* rule = nullptr;
+        double weight = 0.0;
+        double maxSlopeDeg = 35.0;
+        double minSoilM = 0.0;
+        bool riparianOnly = false;
+        std::vector<const FloraDef*> species;
+      };
+
+      std::vector<ImpostorRulePool> pools;
+      double totalWeight = 0.0;
+      double totalDryWeight = 0.0;
       for (size_t ri = 0; ri < wg.floraRules.size(); ++ri)
       {
         const auto& rule = wg.floraRules[ri];
         if (rule.domain == "ocean")
           continue;
-        if (!rule.distGraphJson.empty() && ctx.derived && ri < ctx.derived->cellFloraRuleSuitability.size() && cd.midCell >= 0
+        double macroSuit = 1.0;
+        const bool hasDistGraph = !rule.distGraphJson.empty();
+        if (hasDistGraph && ctx.derived && ri < ctx.derived->cellFloraRuleSuitability.size() && cd.midCell >= 0
             && cd.midCell < static_cast<int>(ctx.derived->cellFloraRuleSuitability[ri].size()))
         {
-          const double macroS = static_cast<double>(ctx.derived->cellFloraRuleSuitability[ri][static_cast<size_t>(cd.midCell)]);
-          if (macroS < rule.microSite.macroThreshold)
+          macroSuit = static_cast<double>(ctx.derived->cellFloraRuleSuitability[ri][static_cast<size_t>(cd.midCell)]);
+          if (macroSuit < rule.microSite.macroThreshold)
             continue;
         }
         else
@@ -3580,6 +3627,12 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
           if (rule.pred.hasMaxTemp && midCsI.temperatureC - 18.0 > rule.pred.maxTempC)
             continue;
         }
+
+        ImpostorRulePool pool{};
+        pool.rule = &rule;
+        pool.maxSlopeDeg = rule.hasMicroSite ? rule.microSite.maxSlopeDeg : rule.pred.maxSlopeDeg;
+        pool.minSoilM = rule.hasMicroSite ? rule.microSite.minSoilDepthM : rule.pred.minSoilM;
+        pool.riparianOnly = (rule.distributionMode == "riparian_ribbon") || (rule.hasMicroSite && rule.microSite.riverAffinity > 0.45);
         for (const auto& fl : wg.flora)
         {
           if (!fl.wildSpawnEnabled || HasTag(fl.tags, "cultivated_only") || !isWoodyCanopy(fl))
@@ -3619,16 +3672,28 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
               ok = false;
               break;
             }
-          if (ok && std::find(candidates.begin(), candidates.end(), &fl) == candidates.end())
-            candidates.push_back(&fl);
+          if (ok)
+            pool.species.push_back(&fl);
         }
+        if (pool.species.empty())
+          continue;
+        const double macroScale = hasDistGraph ? std::clamp(0.32 + 0.92 * macroSuit, 0.15, 1.35) : 1.0;
+        pool.weight = std::max(0.5, rule.densityPerChunk * macroScale);
+        totalWeight += pool.weight;
+        if (!pool.riparianOnly)
+          totalDryWeight += pool.weight;
+        pools.push_back(std::move(pool));
       }
 
-      if (candidates.empty() && midCsI.precipitationMetersYr > 0.35 && midCsI.temperatureC > -4.0 && midCsI.elevationMeters > 2.0)
+      if (wg.floraRules.empty() && pools.empty() && midCsI.precipitationMetersYr > 0.35 && midCsI.temperatureC > -4.0 && midCsI.elevationMeters > 2.0)
       {
+        ImpostorRulePool fallbackPool{};
+        fallbackPool.weight = 48.0;
         for (const auto& fl : wg.flora)
         {
           if (!fl.wildSpawnEnabled || HasTag(fl.tags, "cultivated_only") || !isWoodyCanopy(fl) || fl.heightM < 3.0)
+            continue;
+          if (!FloraClimateCompatible(fl, midCsI.temperatureC, midCsI.precipitationMetersYr))
             continue;
           bool sup = false;
           for (const auto& t : suppressed)
@@ -3638,19 +3703,26 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
               break;
             }
           if (!sup)
-            candidates.push_back(&fl);
+            fallbackPool.species.push_back(&fl);
+        }
+        if (!fallbackPool.species.empty())
+        {
+          totalWeight = fallbackPool.weight;
+          totalDryWeight = fallbackPool.weight;
+          pools.push_back(std::move(fallbackPool));
         }
       }
 
-      if (!candidates.empty())
+      if (!pools.empty() && totalWeight > 0.0)
       {
         const int gridN = (chunkSize <= 140.0) ? 11 : ((chunkSize <= 280.0) ? 17 : 21);
         const double cellSz = chunkSize / static_cast<double>(gridN);
-        const double precipCover = std::clamp((midCsI.precipitationMetersYr - 0.18) / 1.15, 0.18, 0.96);
-        const double tempCover = std::clamp((midCsI.temperatureC + 8.0) / 18.0, 0.25, 1.0);
-        const double biomeCover = precipCover * tempCover;
+        // Derive canopy cover directly from the summed active woody rule densities instead of a climate-blind constant,
+        // so dense forests stay lush while savannas/steppes/deserts match LOD0 density cleanly.
+        const double dryCover = std::clamp(totalDryWeight / 78.0, 0.0, 0.94);
+        const double wetCover = std::clamp(totalWeight / 78.0, 0.0, 0.96);
         const bool isMacroLod = (chunkSize > 140.0);
-        const float sizeBoost = isMacroLod ? 1.12f : 1.0f;
+        const float sizeBoost = isMacroLod ? 1.10f : 1.0f;
         const std::uint64_t impSeed = HashU64(regionSeed ^ 0x494D504F53544F52ULL ^ (static_cast<std::uint64_t>(cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cz) * 19349663ULL)
                                               ^ static_cast<std::uint64_t>(gridN * 83492791ULL));
 
@@ -3697,8 +3769,11 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
             const float maxCornerWaterD =
               (!cd.waterDepthsM.empty()) ? std::max(std::max(cd.waterDepthsM[i00], cd.waterDepthsM[i10]), std::max(cd.waterDepthsM[i01], cd.waterDepthsM[i11])) : 0.0f;
             const float maxCornerRiv = std::max(std::max(cd.riverMasks[i00], cd.riverMasks[i10]), std::max(cd.riverMasks[i01], cd.riverMasks[i11]));
+            const double localWet = (!cd.groundWetnesses.empty()) ? static_cast<double>(cd.groundWetnesses[i00]) : 0.25;
+            const double localSoil = (!cd.soilDepthsM.empty()) ? static_cast<double>(cd.soilDepthsM[i00]) : 0.6;
+            const bool isNearWater = (localWet > 0.48) || (py < kGlobalWaterY + 10.0 && midCsI.elevationMeters < 25.0);
 
-            if (py <= kGlobalWaterY + 1.2 || maxCornerWaterD > 0.01f || maxCornerRiv > 0.02f || rivM > 0.02f || iceM > 0.28f || roadM > 0.25f || padM > 0.15f || py > snowY + 2.5)
+            if (py <= kGlobalWaterY + 1.2 || maxCornerWaterD > 0.01f || maxCornerRiv > 0.02f || rivM > 0.02f || iceM > 0.28f || roadM > 0.25f || padM > 0.15f || py > snowY - 3.0)
               continue;
 
             const double dhdx = (cd.heights[i10] - cd.heights[i00]) / std::max(0.5, step);
@@ -3710,20 +3785,54 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
 
             const double wx = x0 + lx;
             const double wz = z0 + lz;
+            const double effCover = isNearWater ? wetCover : dryCover;
+            if (effCover <= 0.01)
+              continue;
             const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * 0.007, wz * 0.007, regionSeed ^ 0x51A9DULL, standFbm);
-            const double prob = std::clamp(biomeCover * (0.35 + 1.05 * standN), 0.0, 0.96);
+            const double prob = std::clamp(effCover * (0.32 + 1.05 * standN), 0.0, 0.94);
             if (Hash01(cellSeed, gx + 31, gz + 7) > prob)
               continue;
 
-            // Use a coarse stand noise to pick coherent groves of the same species across ridges.
-            const double spNoise = std::clamp(0.5 + 0.5 * Math::Fbm2D(wx * 0.0045 + 19.3, wz * 0.0045 - 7.1, regionSeed ^ 0x77EEULL, standFbm), 0.0, 0.9999);
-            const size_t spIdx = std::min(candidates.size() - 1, static_cast<size_t>(spNoise * candidates.size()));
-            const FloraDef& fl = *candidates[spIdx];
+            // Pick a rule weighted by density * macroSuitability, excluding riparian-only rules on dry hilltops
+            double availW = 0.0;
+            for (const auto& p : pools)
+            {
+              if (p.riparianOnly && !isNearWater)
+                continue;
+              if (slopeDeg > p.maxSlopeDeg || localSoil < p.minSoilM)
+                continue;
+              availW += p.weight;
+            }
+            if (availW <= 0.0)
+              continue;
+            const double ruleNoise = std::clamp(0.5 + 0.5 * Math::Fbm2D(wx * 0.0038 + 11.7, wz * 0.0038 - 5.3, regionSeed ^ 0x62CCULL, standFbm), 0.0, 0.9999);
+            const double targetW = ruleNoise * availW;
+            const ImpostorRulePool* chosenPool = nullptr;
+            double accW = 0.0;
+            for (const auto& p : pools)
+            {
+              if (p.riparianOnly && !isNearWater)
+                continue;
+              if (slopeDeg > p.maxSlopeDeg || localSoil < p.minSoilM)
+                continue;
+              accW += p.weight;
+              if (accW >= targetW)
+              {
+                chosenPool = &p;
+                break;
+              }
+            }
+            if (!chosenPool || chosenPool->species.empty())
+              continue;
+
+            const double spNoise = std::clamp(0.5 + 0.5 * Math::Fbm2D(wx * 0.0055 + 19.3, wz * 0.0055 - 7.1, regionSeed ^ 0x77EEULL, standFbm), 0.0, 0.9999);
+            const size_t spIdx = std::min(chosenPool->species.size() - 1, static_cast<size_t>(spNoise * chosenPool->species.size()));
+            const FloraDef& fl = *chosenPool->species[spIdx];
 
             const double matSpan = std::max(0.05, fl.maxMaturity - fl.minMaturity);
             const double maturity = fl.minMaturity + Hash01(cellSeed, gx + 5, gz + 23) * matSpan;
             const float hM = static_cast<float>(std::clamp(fl.heightM * maturity * sizeBoost, 2.6, 36.0));
-            const bool isConifer = HasTag(fl.tags, "conifer") || HasTag(fl.tags, "pine") || HasTag(fl.tags, "spruce") || HasTag(fl.tags, "fir");
+            const bool isConifer = HasTag(fl.tags, "conifer") || HasTag(fl.tags, "pine") || HasTag(fl.tags, "spruce") || HasTag(fl.tags, "fir") || HasTag(fl.tags, "redwood");
             const float rM = hM * (isConifer ? 0.34f : 0.44f);
             const float sink = rM * static_cast<float>(std::clamp(tanSlope * 0.48, 0.08, 0.55));
 
