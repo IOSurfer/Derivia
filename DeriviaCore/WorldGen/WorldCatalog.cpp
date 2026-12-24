@@ -381,6 +381,8 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       if (j.contains("interactable") && j["interactable"].is_object())
         f.tool = j["interactable"].value("tool", "axe");
       f.preferMorphGraph = j.value("prefer_morph_graph", false);
+      f.wildOrigin = j.value("wild_origin", "wild_native");
+      f.wildSpawnEnabled = j.value("wild_spawn_enabled", f.wildOrigin != "cultivated_only") && !HasTag(f.tags, "cultivated_only");
       if (j.contains("morphology_graph") && j["morphology_graph"].is_object())
       {
         f.morphGraphJson = j["morphology_graph"].dump();
@@ -921,6 +923,8 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvDouble(h, f.maxMaturity);
     FnvStr(h, f.morphGraphJson);
     FnvBool(h, f.preferMorphGraph);
+    FnvStr(h, f.wildOrigin);
+    FnvBool(h, f.wildSpawnEnabled);
     FnvStrVec(h, f.tags);
   }
 

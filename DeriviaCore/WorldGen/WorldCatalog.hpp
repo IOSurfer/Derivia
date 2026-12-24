@@ -146,6 +146,8 @@ struct FloraDef
   std::string morphGraphFile;
   std::string morphGraphJson;
   bool preferMorphGraph = false;
+  std::string wildOrigin = "wild_native"; ///< "wild_native", "wild_progenitor", or "cultivated_only".
+  bool wildSpawnEnabled = true;           ///< False for cultivated_only domesticated crops (never spawned in wild chunks).
 };
 
 /// Ambient vibe prop catalog entry.

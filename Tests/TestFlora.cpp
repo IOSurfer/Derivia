@@ -7,6 +7,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -373,4 +375,29 @@ TEST_CASE("FloraDistribution micro-site filtering enforces water, cliff, snowlin
   const std::string h2 = ComputeWorldGenContentHash(wg);
   REQUIRE(h0 != h1);
   REQUIRE(h1 != h2);
+}
+
+TEST_CASE("WorldCatalog marks cultivated_only crops as non-wild while keeping wild progenitors spawnable", "[worldgen][flora][catalog]")
+{
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() / "derivia_flora_origin_test";
+  fs::create_directories(root / "catalogs");
+  {
+    std::ofstream out(root / "catalogs" / "flora.json");
+    out << R"JSON({"flora": [
+      {"id": "bread_wheat", "tags": ["cereal_grain", "crop", "cultivated_only"], "wild_origin": "cultivated_only"},
+      {"id": "wild_emmer_wheat", "tags": ["cereal_grain", "wild_progenitor"], "wild_origin": "wild_progenitor"},
+      {"id": "valley_oak", "tags": ["broadleaf"]}
+    ]})JSON";
+  }
+  const auto wg = LoadWorldGenDir(root.string());
+  REQUIRE(wg.flora.size() == 3);
+  REQUIRE_FALSE(wg.flora[0].wildSpawnEnabled);
+  REQUIRE(wg.flora[0].wildOrigin == "cultivated_only");
+  REQUIRE(wg.flora[1].wildSpawnEnabled);
+  REQUIRE(wg.flora[1].wildOrigin == "wild_progenitor");
+  REQUIRE(wg.flora[2].wildSpawnEnabled);
+  REQUIRE(wg.flora[2].wildOrigin == "wild_native");
+  std::error_code ec;
+  fs::remove_all(root, ec);
 }
