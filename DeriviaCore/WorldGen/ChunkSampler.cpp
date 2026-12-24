@@ -2,6 +2,7 @@
 #include "DeriviaCore/Geoscience/Terrain.hpp"
 #include "DeriviaCore/Math/Noise.hpp"
 #include "DeriviaCore/Math/Spatial/SpatialHashGrid.hpp"
+#include "DeriviaCore/WorldGen/FloraDistribution.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3556,16 +3557,29 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
       }
 
       std::vector<const FloraDef*> candidates;
-      for (const auto& rule : wg.floraRules)
+      for (size_t ri = 0; ri < wg.floraRules.size(); ++ri)
       {
-        if (rule.pred.hasMinPrecip && midCsI.precipitationMetersYr < rule.pred.minPrecipM)
+        const auto& rule = wg.floraRules[ri];
+        if (rule.domain == "ocean")
           continue;
-        if (rule.pred.hasMaxPrecip && midCsI.precipitationMetersYr > rule.pred.maxPrecipM)
-          continue;
-        if (rule.pred.hasMinTemp && midCsI.temperatureC + 14.0 < rule.pred.minTempC)
-          continue;
-        if (rule.pred.hasMaxTemp && midCsI.temperatureC - 18.0 > rule.pred.maxTempC)
-          continue;
+        if (!rule.distGraphJson.empty() && ctx.derived && ri < ctx.derived->cellFloraRuleSuitability.size() && cd.midCell >= 0
+            && cd.midCell < static_cast<int>(ctx.derived->cellFloraRuleSuitability[ri].size()))
+        {
+          const double macroS = static_cast<double>(ctx.derived->cellFloraRuleSuitability[ri][static_cast<size_t>(cd.midCell)]);
+          if (macroS < rule.microSite.macroThreshold)
+            continue;
+        }
+        else
+        {
+          if (rule.pred.hasMinPrecip && midCsI.precipitationMetersYr < rule.pred.minPrecipM)
+            continue;
+          if (rule.pred.hasMaxPrecip && midCsI.precipitationMetersYr > rule.pred.maxPrecipM)
+            continue;
+          if (rule.pred.hasMinTemp && midCsI.temperatureC + 14.0 < rule.pred.minTempC)
+            continue;
+          if (rule.pred.hasMaxTemp && midCsI.temperatureC - 18.0 > rule.pred.maxTempC)
+            continue;
+        }
         for (const auto& fl : wg.flora)
         {
           if (!isWoodyCanopy(fl))
@@ -3940,21 +3954,45 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
     };
     int totalFloraInChunk = 0;
     const int maxFloraPerChunk = spT.maxFloraPerChunk;
-
-    for (const auto& rule : wg.floraRules)
+    const auto sampleWaterType = [&](double lx, double lz) -> std::uint8_t
     {
+      if (static_cast<int>(cd.waterTypes.size()) != stride * stride)
+        return 0;
+      const int gx = std::clamp(static_cast<int>(std::llround(lx / step)), 0, res);
+      const int gz = std::clamp(static_cast<int>(std::llround(lz / step)), 0, res);
+      return cd.waterTypes[static_cast<size_t>(gz * stride + gx)];
+    };
+
+    for (size_t ri = 0; ri < wg.floraRules.size(); ++ri)
+    {
+      const auto& rule = wg.floraRules[ri];
       if (totalFloraInChunk >= maxFloraPerChunk)
         break;
       const double coarseT = midCsW.temperatureC + wMicroTemp;
       const double coarseP = midCsW.precipitationMetersYr * wMicroPrecip;
-      if (rule.pred.hasMinPrecip && coarseP < rule.pred.minPrecipM)
-        continue;
-      if (rule.pred.hasMaxPrecip && coarseP > rule.pred.maxPrecipM)
-        continue;
-      if (rule.pred.hasMinTemp && coarseT + 14.0 < rule.pred.minTempC)
-        continue;
-      if (rule.pred.hasMaxTemp && coarseT - 18.0 > rule.pred.maxTempC)
-        continue;
+      const bool hasDistGraph = !rule.distGraphJson.empty();
+      double macroSuit = 1.0;
+      if (hasDistGraph && drv && ri < drv->cellFloraRuleSuitability.size() && cd.midCell >= 0 && cd.midCell < static_cast<int>(drv->cellFloraRuleSuitability[ri].size()))
+      {
+        macroSuit = static_cast<double>(drv->cellFloraRuleSuitability[ri][static_cast<size_t>(cd.midCell)]);
+        if (macroSuit < rule.microSite.macroThreshold)
+          continue;
+      }
+      else
+      {
+        if (rule.domain == "ocean" && midCsW.waterDepthMeters <= 0.0)
+          continue;
+        if (rule.domain != "ocean" && midCsW.waterDepthMeters > 0.0 && midCsW.elevationMeters <= 0.0)
+          continue;
+        if (rule.pred.hasMinPrecip && coarseP < rule.pred.minPrecipM)
+          continue;
+        if (rule.pred.hasMaxPrecip && coarseP > rule.pred.maxPrecipM)
+          continue;
+        if (rule.pred.hasMinTemp && coarseT + 14.0 < rule.pred.minTempC)
+          continue;
+        if (rule.pred.hasMaxTemp && coarseT - 18.0 > rule.pred.maxTempC)
+          continue;
+      }
 
       std::vector<const FloraDef*> candidates;
       std::vector<std::string> suppressed;
@@ -4012,6 +4050,7 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
       if (candidates.empty())
         continue;
 
+      const bool isOceanRule = (rule.domain == "ocean");
       const bool isMono = (rule.distributionMode == "monoculture_grove");
       const bool isUnder = (rule.distributionMode == "canopy_understory");
       const bool isRiparian = (rule.distributionMode == "riparian_ribbon");
@@ -4019,8 +4058,9 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
       const double patchFreq = 1.0 / std::max(24.0, rule.patchScaleM);
       const std::uint64_t ruleHash = HashString64(rule.id);
       const double ruleHashOff = static_cast<double>(HashU64(ruleHash) & 4095ULL) * 0.13;
-      const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * (isUnder ? 1.25 : 1.35))), 4, 160);
-      const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult)), 2, 95);
+      const double macroDensityScale = hasDistGraph ? std::clamp(0.32 + 0.92 * macroSuit, 0.15, 1.35) : 1.0;
+      const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale * (isUnder ? 1.25 : 1.35))), 4, 160);
+      const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale)), 2, 95);
       int placedForRule = 0;
 
       for (int i = 0; i < attempts && placedForRule < capForRule && totalFloraInChunk < maxFloraPerChunk; ++i)
@@ -4035,19 +4075,16 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         float rivM = 0.0f, roadM = 0.0f;
         sampleGrid(lx, lz, py, slopeDeg, rivM, roadM, snowY);
 
-        if (py < kGlobalWaterY + spT.floraMinAboveWaterM || py > snowY - spT.floraSnowlineBufferM || roadM > 0.14f || rivM > 0.02f || sampleMaxWaterNear(lx, lz, 4.0) > 0.01f
-            || sampleIceMask(lx, lz) > 0.28f || sampleSettlePad(lx, lz) > 0.15f)
-          continue;
-        if (slopeDeg > rule.pred.maxSlopeDeg)
+        if (roadM > 0.14f || sampleSettlePad(lx, lz) > 0.15f)
           continue;
 
         const double localSoilM = sampleLocalField(cd.soilDepthsM, lx, lz, soilBase);
         const double localWet = sampleLocalField(cd.groundWetnesses, lx, lz, 0.25);
         const double localRockExp = sampleLocalField(cd.rockExposureBiases, lx, lz, 0.0);
-        if (!isUnder && !isSparse && !isRiparian && (localSoilM < 0.14 || localRockExp > 0.42))
-          continue;
-        if (rule.pred.minSoilM > 0.01 && localSoilM < rule.pred.minSoilM)
-          continue;
+        const double localIce = static_cast<double>(sampleIceMask(lx, lz));
+        const double localWaterDepth = sampleLocalField(cd.waterDepthsM, lx, lz, 0.0);
+        const double pointElevM = py * vScale;
+        const double pointTempC = coarseT - (pointElevM - midCsW.elevationMeters) * tsT.troposphericLapseRateCPerM;
 
         if (activeWonder)
         {
@@ -4056,43 +4093,100 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
             continue;
         }
 
-        const double pointElevM = py * vScale;
-        const double pointTempC = coarseT - (pointElevM - midCsW.elevationMeters) * tsT.troposphericLapseRateCPerM;
-        if (rule.pred.hasMinTemp && pointTempC < rule.pred.minTempC)
-          continue;
-        if (rule.pred.hasMaxTemp && pointTempC > rule.pred.maxTempC)
-          continue;
-        if (rule.pred.hasMinElev && pointElevM < rule.pred.minElevM)
-          continue;
-        if (rule.pred.hasMaxElev && pointElevM > rule.pred.maxElevM)
-          continue;
-
-        const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * patchFreq + ruleHashOff, wz * patchFreq - ruleHashOff, regionSeed ^ kSaltStandNoise, standParams);
-        if (isRiparian)
+        if (rule.hasMicroSite)
         {
-          const bool nearWater = (sampleMaxWaterNear(lx, lz, 16.0) > 0.05f || localWet > 0.48 || py < kGlobalWaterY + 16.0);
-          if (!nearWater && standN < spT.floraStandNoiseRiparian)
+          if (slopeDeg > rule.microSite.maxSlopeDeg)
             continue;
-        }
-        else if (isMono)
-        {
-          if (standN < spT.floraStandNoiseMonoculture)
-            continue;
-        }
-        else if (isUnder)
-        {
-          if (standN < spT.floraStandNoiseUnderstory)
-            continue;
-        }
-        else if (isSparse)
-        {
-          if (standN < spT.floraStandNoiseSparse)
+          double maxWaterNear4 = 0.0;
+          if (isOceanRule)
+          {
+            const std::uint8_t wt = sampleWaterType(lx, lz);
+            if (wt != static_cast<std::uint8_t>(WaterBodyType::Ocean))
+              continue;
+          }
+          else
+          {
+            if (py < kGlobalWaterY + rule.microSite.minHeightAboveWaterM || py > snowY - rule.microSite.minSnowlineMarginM || localIce > 0.28 || localWaterDepth > 0.015
+                || rivM > 0.02f)
+              continue;
+            maxWaterNear4 = static_cast<double>(sampleMaxWaterNear(lx, lz, 4.0));
+            if (maxWaterNear4 > 0.01)
+              continue;
+          }
+          const bool needsWaterProx = (std::abs(rule.microSite.riverAffinity) > 0.05);
+          const double maxWaterNear16 = needsWaterProx ? static_cast<double>(sampleMaxWaterNear(lx, lz, 16.0)) : 0.0;
+          const double localValley = needsWaterProx ? sampleLocalField(cd.valleyMasks, lx, lz, 0.0) : 0.0;
+          FloraMicroSiteInput mIn{};
+          mIn.wx = wx;
+          mIn.wz = wz;
+          mIn.heightM = py;
+          mIn.waterSurfaceM = kGlobalWaterY;
+          mIn.waterDepthM = isOceanRule ? std::max(localWaterDepth, std::max(0.0, kGlobalWaterY - py)) : std::max(localWaterDepth, maxWaterNear4);
+          mIn.slopeDeg = slopeDeg;
+          mIn.localElevM = pointElevM;
+          mIn.localTempC = pointTempC;
+          mIn.snowlineY = snowY;
+          mIn.riverMask = static_cast<double>(rivM);
+          mIn.nearWaterMask = std::clamp(maxWaterNear16 * 1.5, 0.0, 1.0);
+          mIn.valleyMask = localValley;
+          mIn.iceMask = localIce;
+          mIn.groundWetness = localWet;
+          mIn.soilDepthM = localSoilM;
+          mIn.rockExposure = std::clamp(localRockExp, 0.0, 1.0);
+          mIn.vegCover = std::clamp(0.45 + localSoilM * 0.35 - std::max(0.0, localRockExp), 0.0, 1.0);
+          mIn.macroSuitability = macroSuit;
+          mIn.seed = regionSeed;
+          const auto mEval = EvaluateMicroFloraSite(rule, mIn);
+          if (!mEval.pass)
             continue;
         }
         else
         {
-          if (standN < spT.floraStandNoiseDefault)
+          if (py < kGlobalWaterY + spT.floraMinAboveWaterM || py > snowY - spT.floraSnowlineBufferM || rivM > 0.02f || localIce > 0.28 || localWaterDepth > 0.015
+              || sampleMaxWaterNear(lx, lz, 4.0) > 0.01f)
             continue;
+          if (slopeDeg > rule.pred.maxSlopeDeg)
+            continue;
+          if (!isUnder && !isSparse && !isRiparian && (localSoilM < 0.14 || localRockExp > 0.42))
+            continue;
+          if (rule.pred.minSoilM > 0.01 && localSoilM < rule.pred.minSoilM)
+            continue;
+          if (rule.pred.hasMinTemp && pointTempC < rule.pred.minTempC)
+            continue;
+          if (rule.pred.hasMaxTemp && pointTempC > rule.pred.maxTempC)
+            continue;
+          if (rule.pred.hasMinElev && pointElevM < rule.pred.minElevM)
+            continue;
+          if (rule.pred.hasMaxElev && pointElevM > rule.pred.maxElevM)
+            continue;
+
+          const double standN = 0.5 + 0.5 * Math::Fbm2D(wx * patchFreq + ruleHashOff, wz * patchFreq - ruleHashOff, regionSeed ^ kSaltStandNoise, standParams);
+          if (isRiparian)
+          {
+            const bool nearWater = (sampleMaxWaterNear(lx, lz, 16.0) > 0.05f || localWet > 0.48 || py < kGlobalWaterY + 16.0);
+            if (!nearWater && standN < spT.floraStandNoiseRiparian)
+              continue;
+          }
+          else if (isMono)
+          {
+            if (standN < spT.floraStandNoiseMonoculture)
+              continue;
+          }
+          else if (isUnder)
+          {
+            if (standN < spT.floraStandNoiseUnderstory)
+              continue;
+          }
+          else if (isSparse)
+          {
+            if (standN < spT.floraStandNoiseSparse)
+              continue;
+          }
+          else
+          {
+            if (standN < spT.floraStandNoiseDefault)
+              continue;
+          }
         }
 
         const FloraDef* pick = nullptr;
@@ -4150,7 +4244,7 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         sp.tiltX = tiltX;
         sp.tiltZ = tiltZ;
         sp.hasInteractable = true;
-        sp.category = "flora";
+        sp.category = isOceanRule ? "marine_flora" : "flora";
         sp.interactId = pick->id;
         sp.tool = pick->tool;
         sp.roles = pick->roles;

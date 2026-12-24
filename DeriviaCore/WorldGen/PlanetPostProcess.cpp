@@ -1,4 +1,5 @@
 #include "DeriviaCore/WorldGen/PlanetPostProcess.hpp"
+#include "DeriviaCore/WorldGen/FloraDistribution.hpp"
 #include "DeriviaCore/WorldGen/WorldProjection.hpp"
 
 #include <algorithm>
@@ -404,6 +405,8 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
   pi.passiveMargin.resize(n);
   pi.landformId.resize(n);
   pi.landformTags.resize(n);
+  pi.biomeId.resize(n);
+  pi.biomeTags.resize(n);
   for (int i = 0; i < n; ++i)
   {
     const auto& nbs = grid.Neighbors(i);
@@ -456,6 +459,17 @@ PlanetCellInputs BuildPlanetCellInputs(const Math::SurfaceGrid& grid, const Geo:
         pi.landformId[i] = lfId;
         if (const auto* lfDef = FindLandformById(*wg, lfId))
           pi.landformTags[i] = lfDef->tags;
+      }
+    }
+    if (wg && i < static_cast<int>(derived.cellBiomePrimary.size()))
+    {
+      const int bioRule = derived.cellBiomePrimary[i];
+      if (bioRule >= 0 && bioRule < static_cast<int>(wg->biomeCompetition.rules.size()))
+      {
+        const std::string& bioId = wg->biomeCompetition.rules[bioRule].landformId;
+        pi.biomeId[i] = bioId;
+        if (const auto* bioDef = FindBiomeById(*wg, bioId))
+          pi.biomeTags[i] = bioDef->tags;
       }
     }
     if (pi.isLand[i] != 0)
@@ -1000,6 +1014,8 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   }
   if (wg && !wg->biomeCompetition.rules.empty())
     RecomputePlanetBiomes(grid, surface, seed, *wg, derived);
+  if (wg && !wg->floraRules.empty())
+    RecomputePlanetFloraSuitability(grid, surface, seed, *wg, derived);
 
   derived.placedWonders.clear();
   derived.wonderCandidateCounts.clear();

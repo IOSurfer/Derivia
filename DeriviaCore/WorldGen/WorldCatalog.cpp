@@ -1,4 +1,5 @@
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
+#include "DeriviaCore/WorldGen/FloraDistribution.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 #include "DeriviaCore/WorldGen/WorldProjection.hpp"
 
@@ -357,6 +358,7 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
   }
   if (fs::exists(catDir / "flora.json"))
   {
+    const fs::path floraMorphDir = root / "flora_morphs";
     const auto doc = Json::parse(ReadFileText(catDir / "flora.json"));
     for (const auto& j : doc.value("flora", Json::array()))
     {
@@ -378,6 +380,27 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       }
       if (j.contains("interactable") && j["interactable"].is_object())
         f.tool = j["interactable"].value("tool", "axe");
+      f.preferMorphGraph = j.value("prefer_morph_graph", false);
+      if (j.contains("morphology_graph") && j["morphology_graph"].is_object())
+      {
+        f.morphGraphJson = j["morphology_graph"].dump();
+      }
+      if (j.contains("morph_graph_file") && j["morph_graph_file"].is_string())
+      {
+        f.morphGraphFile = j["morph_graph_file"].get<std::string>();
+        const fs::path mp = floraMorphDir / f.morphGraphFile;
+        if (fs::exists(mp))
+          f.morphGraphJson = ReadFileText(mp);
+      }
+      else if (f.morphGraphJson.empty())
+      {
+        const fs::path autoMp = floraMorphDir / (f.id + ".flora.morph.json");
+        if (fs::exists(autoMp))
+        {
+          f.morphGraphFile = f.id + ".flora.morph.json";
+          f.morphGraphJson = ReadFileText(autoMp);
+        }
+      }
       wg.flora.push_back(std::move(f));
     }
   }
@@ -667,11 +690,14 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
   }
   if (fs::exists(bindDir / "flora_distribution.json"))
   {
+    const fs::path floraDistDir = root / "flora_dist";
     const auto doc = Json::parse(ReadFileText(bindDir / "flora_distribution.json"));
     for (const auto& j : doc.value("rules", Json::array()))
     {
       FloraBindingRule r{};
       r.id = j.value("id", "");
+      r.name = j.value("name", r.id);
+      r.domain = j.value("domain", "land");
       for (const auto& t : j.value("target_tags_all", Json::array()))
         r.targetTagsAll.push_back(t.get<std::string>());
       for (const auto& t : j.value("target_tags_any", Json::array()))
@@ -683,6 +709,26 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       r.distributionMode = j.value("distribution_mode", "clustered_stand");
       r.minSpacingM = j.value("min_spacing_m", 4.0);
       r.patchScaleM = j.value("patch_scale_m", 58.0);
+      if (j.contains("dist_graph_file") && j["dist_graph_file"].is_string())
+      {
+        r.distGraphFile = j["dist_graph_file"].get<std::string>();
+        const fs::path gp = floraDistDir / r.distGraphFile;
+        if (fs::exists(gp))
+          r.distGraphJson = ReadFileText(gp);
+      }
+      else
+      {
+        const fs::path autoGp = floraDistDir / (r.id + ".flora.dist.json");
+        if (fs::exists(autoGp))
+        {
+          r.distGraphFile = r.id + ".flora.dist.json";
+          r.distGraphJson = ReadFileText(autoGp);
+        }
+      }
+      r.microSite = ParseFloraMicroSiteConfig(r.distGraphJson, &r);
+      r.hasMicroSite = !r.distGraphJson.empty();
+      if (!r.microSite.domain.empty())
+        r.domain = r.microSite.domain;
       wg.floraRules.push_back(std::move(r));
     }
     for (const auto& j : doc.value("biome_overrides", Json::array()))
@@ -873,6 +919,8 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvDouble(h, f.heightM);
     FnvDouble(h, f.minMaturity);
     FnvDouble(h, f.maxMaturity);
+    FnvStr(h, f.morphGraphJson);
+    FnvBool(h, f.preferMorphGraph);
     FnvStrVec(h, f.tags);
   }
 
@@ -927,6 +975,7 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
   for (const auto& fr : wg.floraRules)
   {
     FnvStr(h, fr.id);
+    FnvStr(h, fr.domain);
     FnvStrVec(h, fr.targetTagsAll);
     FnvStrVec(h, fr.targetTagsAny);
     FnvStrVec(h, fr.excludeTags);
@@ -935,6 +984,7 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvStr(h, fr.distributionMode);
     FnvDouble(h, fr.minSpacingM);
     FnvDouble(h, fr.patchScaleM);
+    FnvStr(h, fr.distGraphJson);
   }
 
   FnvInt(h, static_cast<int>(wg.biomeFloraOverrides.size()));

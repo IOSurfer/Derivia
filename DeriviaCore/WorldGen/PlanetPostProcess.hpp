@@ -165,6 +165,7 @@ struct PlanetDerivedData
   std::vector<int> cellBiomePrimary;
   std::vector<int> cellBiomeSecondary;
   std::vector<double> cellBiomePrimaryWeight;
+  std::vector<std::vector<float>> cellFloraRuleSuitability; ///< Precomputed planetary suitability [ruleIdx][cellId] in [0, 1].
   std::vector<PlacedWonder> placedWonders;
   std::vector<PlacedSettlementPad> placedSettlements;
   std::vector<PlacedGeoEdifice> placedEdifices;

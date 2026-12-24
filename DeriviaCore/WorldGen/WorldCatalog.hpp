@@ -130,7 +130,7 @@ struct BiomeDef
   std::vector<std::string> tags;
 };
 
-/// Flora species catalog entry.
+/// Flora species catalog entry with optional procedural morphology DAG (.flora.morph.json).
 struct FloraDef
 {
   std::string id;
@@ -143,6 +143,9 @@ struct FloraDef
   double maxMaturity = 1.50;
   std::string tool = "axe";
   std::vector<std::string> yieldPool;
+  std::string morphGraphFile;
+  std::string morphGraphJson;
+  bool preferMorphGraph = false;
 };
 
 /// Ambient vibe prop catalog entry.
@@ -200,10 +203,35 @@ struct WonderDef
   std::vector<std::string> propKinds;
 };
 
-/// Flora ecological distribution binding rule.
+/// Local sub-chunk micro-site suitability configuration attached to a flora distribution rule or .flora.dist.json.
+struct FloraMicroSiteConfig
+{
+  std::string domain = "land"; ///< "land", "ocean", or "coastal".
+  double maxSlopeDeg = 35.0;
+  double optSlopeDeg = 6.0;
+  double minHeightAboveWaterM = 0.6;
+  double maxHeightAboveWaterM = 1.0e5;
+  double minWaterDepthM = 0.0; ///< Marine depth minimum (m; > 0 for submerged ocean flora).
+  double maxWaterDepthM = 0.0; ///< Marine depth maximum (m; > 0 for submerged ocean flora).
+  double minWetness = 0.0;
+  double maxWetness = 1.0;
+  double minSoilDepthM = 0.0;
+  double maxRockExposure = 1.0;
+  double minSnowlineMarginM = 8.0;
+  double riverAffinity = 0.0;       ///< > 0 prefers riverbanks/valleys; < 0 avoids floodplains.
+  double canopyShadeAffinity = 0.0; ///< > 0 understory prefers dense forest vegCover; < 0 sun-loving pioneer.
+  double patchScaleM = 58.0;
+  double patchThreshold = 0.0; ///< Minimum coherent stand noise in [0, 1].
+  double minSpacingM = 4.0;    ///< Self-thinning minimum distance (m).
+  double macroThreshold = 0.12;
+};
+
+/// Flora ecological distribution binding rule (macro planetary .flora.dist.json + micro-site evaluator).
 struct FloraBindingRule
 {
   std::string id;
+  std::string name;
+  std::string domain = "land";
   std::vector<std::string> targetTagsAll;
   std::vector<std::string> targetTagsAny;
   std::vector<std::string> excludeTags;
@@ -212,6 +240,10 @@ struct FloraBindingRule
   std::string distributionMode = "clustered_stand";
   double minSpacingM = 4.0;  ///< Minimum self-thinning spacing (m).
   double patchScaleM = 58.0; ///< Stand/grove noise patch scale (m).
+  std::string distGraphFile;
+  std::string distGraphJson;
+  FloraMicroSiteConfig microSite{};
+  bool hasMicroSite = false;
 };
 
 /// Per-biome flora suppression and species multiplier override.

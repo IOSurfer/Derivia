@@ -243,6 +243,8 @@ struct PlanetCellInputs
   std::vector<double> passiveMargin;                  ///< Passive continental shelf proximity score in [0, 1].
   std::vector<std::string> landformId;                ///< Primary landform ID winner per cell (for Landform -> Biome coupling).
   std::vector<std::vector<std::string>> landformTags; ///< Primary landform tags per cell.
+  std::vector<std::string> biomeId;                   ///< Primary biome ID winner per cell (for Biome -> Flora coupling).
+  std::vector<std::vector<std::string>> biomeTags;    ///< Primary biome tags per cell.
 };
 
 struct PlanetGraphEvalResult

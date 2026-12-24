@@ -989,6 +989,16 @@ const std::vector<InternalNodeDef>& GetRegistry()
         { "tag", "string", "", 0.0, 0.0, {} },
         { "fallback_floor", "float", 0.15, 0.0, 1.0, {} },
       } },
+    { "InputBiomeMask",
+      "PlanetInput",
+      "Biome Mask",
+      {},
+      { { "match", PinType::Scalar } },
+      {
+        { "biome_id", "string", "", 0.0, 0.0, {} },
+        { "tag", "string", "", 0.0, 0.0, {} },
+        { "fallback_floor", "float", 0.15, 0.0, 1.0, {} },
+      } },
     { "SphereNeighborhood",
       "Sphere",
       "Sphere Neighborhood",
@@ -5557,6 +5567,34 @@ PlanetGraphEvalResult RuleGraphEngine::EvaluatePlanetGraph(const std::string& gr
         if (!matched && !wantTag.empty() && i < static_cast<int>(planet.landformTags.size()))
         {
           for (const auto& t : planet.landformTags[i])
+          {
+            if (t == wantTag)
+            {
+              matched = true;
+              break;
+            }
+          }
+        }
+        if (matched)
+          out[i] = 1.0;
+      }
+      latestKey = nid + ":match";
+      res.nodeOutputs[latestKey] = std::move(out);
+    }
+    else if (gn.type == "InputBiomeMask")
+    {
+      const std::string wantId = GetStringParam(gn, def, "biome_id", "");
+      const std::string wantTag = GetStringParam(gn, def, "tag", "");
+      const double floorVal = std::clamp(GetDoubleParam(gn, def, "fallback_floor", 0.15), 0.0, 1.0);
+      std::vector<double> out(n, floorVal);
+      for (int i = 0; i < n; ++i)
+      {
+        bool matched = false;
+        if (!wantId.empty() && i < static_cast<int>(planet.biomeId.size()) && planet.biomeId[i] == wantId)
+          matched = true;
+        if (!matched && !wantTag.empty() && i < static_cast<int>(planet.biomeTags.size()))
+        {
+          for (const auto& t : planet.biomeTags[i])
           {
             if (t == wantTag)
             {
