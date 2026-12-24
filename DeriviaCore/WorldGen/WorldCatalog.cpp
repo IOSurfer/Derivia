@@ -1,5 +1,6 @@
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
 #include "DeriviaCore/WorldGen/FloraDistribution.hpp"
+#include "DeriviaCore/WorldGen/FloraMorphology.hpp"
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 #include "DeriviaCore/WorldGen/WorldProjection.hpp"
 
@@ -383,6 +384,17 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       f.preferMorphGraph = j.value("prefer_morph_graph", false);
       f.wildOrigin = j.value("wild_origin", "wild_native");
       f.wildSpawnEnabled = j.value("wild_spawn_enabled", f.wildOrigin != "cultivated_only") && !HasTag(f.tags, "cultivated_only");
+      auto readRgb = [&](const char* key, std::array<float, 3>& dst)
+      {
+        if (j.contains(key) && j[key].is_array() && j[key].size() >= 3)
+          for (int k = 0; k < 3; ++k)
+            dst[k] = j[key][k].get<float>();
+      };
+      readRgb("trunk_rgb", f.trunkRgb);
+      readRgb("foliage_rgb", f.foliageRgb);
+      readRgb("accent_rgb", f.accentRgb);
+      for (const auto& fg : j.value("functional_groups", Json::array()))
+        f.functionalGroups.push_back(fg.get<std::string>());
       if (j.contains("morphology_graph") && j["morphology_graph"].is_object())
       {
         f.morphGraphJson = j["morphology_graph"].dump();
@@ -402,6 +414,20 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
           f.morphGraphFile = f.id + ".flora.morph.json";
           f.morphGraphJson = ReadFileText(autoMp);
         }
+      }
+      if (f.morphGraphJson.empty())
+      {
+        FloraFallbackSpec spec{};
+        spec.id = f.id;
+        spec.grammar = f.grammar;
+        spec.heightM = f.heightM;
+        spec.trunkRgb = f.trunkRgb;
+        spec.foliageRgb = f.foliageRgb;
+        spec.accentRgb = f.accentRgb;
+        spec.tags = f.tags;
+        spec.functionalGroups = f.functionalGroups;
+        f.morphGraphJson = FloraMorphologyEngine::BuildFallbackGraphJson(spec);
+        f.morphGraphIsFallback = true;
       }
       wg.flora.push_back(std::move(f));
     }
@@ -925,6 +951,7 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvBool(h, f.preferMorphGraph);
     FnvStr(h, f.wildOrigin);
     FnvBool(h, f.wildSpawnEnabled);
+    FnvStrVec(h, f.functionalGroups);
     FnvStrVec(h, f.tags);
   }
 
@@ -1033,6 +1060,34 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
 bool HasTag(const std::vector<std::string>& tags, const std::string& tag)
 {
   return std::find(tags.begin(), tags.end(), tag) != tags.end();
+}
+
+bool FloraClimateCompatible(const FloraDef& f, double tempC, double precipM)
+{
+  // Thermal belts in mean annual temperature (deg C); a species passes if any of its climate tags accepts the site.
+  bool hasThermalTag = false;
+  bool thermalOk = false;
+  auto check = [&](const char* tag, double lo, double hi)
+  {
+    if (!HasTag(f.tags, tag))
+      return;
+    hasThermalTag = true;
+    if (tempC >= lo && tempC <= hi)
+      thermalOk = true;
+  };
+  check("tropical", 16.0, 60.0);
+  check("subtropical", 8.0, 32.0);
+  check("temperate", -4.0, 26.0);
+  check("cold_hardy", -30.0, 14.0);
+  check("alpine", -30.0, 12.0);
+  check("tundra", -40.0, 6.0);
+  if (hasThermalTag && !thermalOk)
+    return false;
+  // Dryland specialists are excluded from wet sites (m / yr) unless they also carry a wet-tolerant tag.
+  const bool dryOnly = (HasTag(f.tags, "xerophyte") || HasTag(f.tags, "arid")) && !HasTag(f.tags, "hydrophyte");
+  if (dryOnly && precipM > 1.2)
+    return false;
+  return true;
 }
 
 bool MatchesEnv(const EnvPredicate& p, double tempC, double precipM, double elevM, double slopeDeg, double soilM, const std::string& lith)

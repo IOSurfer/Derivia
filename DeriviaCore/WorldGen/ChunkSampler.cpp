@@ -3584,6 +3584,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         {
           if (!fl.wildSpawnEnabled || HasTag(fl.tags, "cultivated_only") || !isWoodyCanopy(fl))
             continue;
+          if (!FloraClimateCompatible(fl, midCsI.temperatureC, midCsI.precipitationMetersYr))
+            continue;
           bool ok = true;
           for (const auto& t : rule.targetTagsAll)
             if (!HasTag(fl.tags, t))
@@ -4010,6 +4012,8 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
       for (const auto& fl : wg.flora)
       {
         if (!fl.wildSpawnEnabled || HasTag(fl.tags, "cultivated_only") || HasTag(fl.tags, "deadwood"))
+          continue;
+        if (rule.domain != "ocean" && !FloraClimateCompatible(fl, coarseT, coarseP))
           continue;
         bool ok = true;
         for (const auto& t : rule.targetTagsAll)

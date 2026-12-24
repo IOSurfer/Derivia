@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -148,6 +149,7 @@ struct MorphPayload
   std::vector<SkeletonAnchor> spine;
   float roughness = 0.84f;
   int triBudget = 4500;
+  double targetHeightM = 0.0; ///< When > 0, OutputFlora uniformly rescales the mesh so its top reaches this height (m).
 };
 
 /// Emit a front-facing triangle under Godot's CW convention: outward normal = normalize((c - a) x (b - a)).
@@ -750,6 +752,7 @@ const std::vector<FloraMorphNodeDef>& StaticNodeDefs()
         { "roughness", "float", 0.84, 0, false, "", 0.15, 0.98, {} },
         { "tri_budget", "int", 0.0, 3200, false, "", 200.0, 12000.0, {} },
         { "snap_to_ground", "bool", 0.0, 0, true, "", 0.0, 1.0, {} },
+        { "target_height_m", "float", 0.0, 0, false, "", 0.0, 60.0, {} },
       } },
   };
   return kDefs;
@@ -1595,6 +1598,7 @@ FloraMorphMeshResult FloraMorphologyEngine::EvaluateGraph(const std::string& gra
         }
         payload.roughness = static_cast<float>(std::clamp(GetDoubleP(nd, def, "roughness", 0.84), 0.15, 0.98));
         payload.triBudget = std::clamp(GetIntP(nd, def, "tri_budget", 3200), 200, 12000);
+        payload.targetHeightM = std::clamp(GetDoubleP(nd, def, "target_height_m", 0.0), 0.0, 60.0);
         const bool snapGround = GetBoolP(nd, def, "snap_to_ground", true);
         if (snapGround && !payload.tris.empty())
         {
@@ -1626,7 +1630,15 @@ FloraMorphMeshResult FloraMorphologyEngine::EvaluateGraph(const std::string& gra
   }
 
   auto& finalP = results[outputNodeId];
-  const double matScale = (maturityOverride > 0.0) ? std::clamp(maturityOverride, 0.20, 3.0) : 1.0;
+  double matScale = (maturityOverride > 0.0) ? std::clamp(maturityOverride, 0.20, 3.0) : 1.0;
+  if (finalP.targetHeightM > 0.0 && !finalP.tris.empty())
+  {
+    double rawMaxY = 0.0;
+    for (const auto& t : finalP.tris)
+      rawMaxY = std::max({ rawMaxY, t.a.y(), t.b.y(), t.c.y() });
+    if (rawMaxY > 1.0e-3)
+      matScale *= finalP.targetHeightM / rawMaxY;
+  }
 
   if (static_cast<int>(finalP.tris.size()) > finalP.triBudget)
     out.warnings.push_back("Triangle count (" + std::to_string(finalP.tris.size()) + ") exceeds tri_budget (" + std::to_string(finalP.triBudget) + ").");
@@ -1695,6 +1707,285 @@ FloraMorphMeshResult FloraMorphologyEngine::EvaluateGraph(const std::string& gra
   if (nTris == 0)
     out.warnings.push_back("Evaluated flora graph produced 0 triangles.");
   return out;
+}
+
+namespace
+{
+std::string RgbToHex(const std::array<float, 3>& c)
+{
+  char buf[8];
+  auto ch = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+  std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", ch(c[0]), ch(c[1]), ch(c[2]));
+  return buf;
+}
+
+bool HasAny(const std::vector<std::string>& v, std::initializer_list<const char*> keys)
+{
+  for (const auto* k : keys)
+    if (std::find(v.begin(), v.end(), k) != v.end())
+      return true;
+  return false;
+}
+} // namespace
+
+std::string FloraMorphologyEngine::BuildFallbackGraphJson(const FloraFallbackSpec& spec)
+{
+  const double h = std::clamp(spec.heightM, 0.15, 40.0);
+  const std::string bark = RgbToHex(spec.trunkRgb);
+  const std::string leaf = RgbToHex(spec.foliageRgb);
+  const std::string tip = RgbToHex(spec.accentRgb);
+  const std::string& g = spec.grammar;
+  const bool marine = HasAny(spec.tags, { "marine", "ocean" });
+  const bool flowering = HasAny(spec.functionalGroups, { "ornamental_flower", "nectar_honey" });
+  const bool fruiting = HasAny(spec.functionalGroups, { "fruit", "nut_crop" });
+  const std::uint64_t seedBase = HashStr64(spec.id) % 90000ULL;
+  auto seedOf = [&](int salt) { return static_cast<int>((seedBase + static_cast<std::uint64_t>(salt) * 97ULL) % 99999ULL); };
+
+  Json nodes = Json::array();
+  Json edges = Json::array();
+  auto addNode = [&](const std::string& id, const std::string& type, Json params)
+  { nodes.push_back({ { "id", id }, { "type", type }, { "x", 40 + 280 * static_cast<int>(nodes.size()) }, { "y", 80 }, { "params", std::move(params) } }); };
+  auto link = [&](const std::string& a, const std::string& ap, const std::string& b, const std::string& bp)
+  { edges.push_back({ { "from_node", a }, { "from_pin", ap }, { "to_node", b }, { "to_pin", bp } }); };
+
+  std::string skel = "skel";
+  std::string foliageShape = "icosa_puff";
+  std::string attach = "tips";
+  double foliageSize = std::max(0.25, 0.22 * h);
+  double aspect = 0.7;
+
+  if (marine && (g == "fungi_cluster"))
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", 0.8 },
+              { "base_radius", 0.18 },
+              { "top_radius", 0.10 },
+              { "buttress_flare", 1.4 },
+              { "steps", 3 },
+              { "segments", 6 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "coral_fan";
+    attach = "apex";
+    foliageSize = std::max(0.4, 0.9 * h);
+    aspect = 1.1;
+  }
+  else if (marine)
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h) },
+              { "base_radius", 0.10 },
+              { "top_radius", 0.04 },
+              { "bend_amp", 0.4 },
+              { "spiral_turns", 0.4 },
+              { "steps", 7 },
+              { "segments", 5 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "kelp_ribbon";
+    attach = "nodes";
+    foliageSize = std::max(0.3, 0.2 * h);
+    aspect = 1.3;
+  }
+  else if (g == "conifer_weber_penn" || g == "giant_redwood_spire" || g == "dawn_redwood_buttress")
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h) },
+              { "base_radius", 0.05 + 0.03 * h },
+              { "top_radius", 0.04 },
+              { "buttress_flare", g == "conifer_weber_penn" ? 1.25 : 1.5 },
+              { "bend_amp", 0.06 },
+              { "steps", 8 },
+              { "segments", 7 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "tiered_cone";
+    attach = "nodes";
+    foliageSize = std::max(0.3, 0.24 * h);
+    aspect = 0.85;
+  }
+  else if (g == "palm_frond")
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h) },
+              { "base_radius", 0.06 + 0.02 * h },
+              { "top_radius", 0.04 + 0.01 * h },
+              { "bend_amp", 0.30 },
+              { "steps", 7 },
+              { "segments", 6 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "palm_frond";
+    attach = "apex";
+    foliageSize = std::max(0.4, 0.32 * h);
+    aspect = 1.0;
+  }
+  else if (g == "bamboo_culm" || g == "wetland_reed")
+  {
+    const bool reed = (g == "wetland_reed");
+    const double r = reed ? 0.03 : std::max(0.04, 0.012 * h);
+    addNode("culm_a",
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h) },
+              { "base_radius", r },
+              { "top_radius", r * 0.5 },
+              { "buttress_flare", 1.1 },
+              { "bend_amp", 0.2 },
+              { "steps", 5 },
+              { "segments", 4 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    addNode("culm_b",
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h * 0.8) },
+              { "base_radius", r * 0.9 },
+              { "top_radius", r * 0.45 },
+              { "buttress_flare", 1.1 },
+              { "bend_amp", -0.25 },
+              { "spiral_turns", 0.3 },
+              { "steps", 5 },
+              { "segments", 4 },
+              { "seed", seedOf(2) },
+              { "bark_color", bark } });
+    addNode(skel, "SkeletonMerge", { { "offset_y_m", 0.0 }, { "scale_b", 0.9 } });
+    link("culm_a", "skeleton", skel, "a");
+    link("culm_b", "skeleton", skel, "b");
+    foliageShape = reed ? "broad_blade" : "bamboo_tuft";
+    attach = reed ? "all" : "branches";
+    foliageSize = std::max(0.25, reed ? 0.35 * h : 0.14 * h);
+    aspect = 0.9;
+  }
+  else if (g == "cactus_columnar")
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", std::max(0.8, h) },
+              { "base_radius", 0.06 + 0.05 * h },
+              { "top_radius", 0.05 + 0.04 * h },
+              { "buttress_flare", 1.15 },
+              { "bend_amp", 0.05 },
+              { "steps", 5 },
+              { "segments", 7 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "succulent_pad";
+    attach = "branches";
+    foliageSize = std::max(0.25, 0.25 * h);
+    aspect = 1.5;
+  }
+  else if (g == "fern_rosette" || g == "alpine_cushion")
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", 0.8 }, { "base_radius", 0.08 }, { "top_radius", 0.05 }, { "steps", 3 }, { "segments", 5 }, { "seed", seedOf(1) }, { "bark_color", bark } });
+    foliageShape =
+      (g == "alpine_cushion") ? "icosa_puff" : (HasAny(spec.functionalGroups, { "ornamental_foliage", "aquatic_ornamental", "tuber_starch" }) ? "broad_blade" : "fern_frond");
+    attach = "apex";
+    foliageSize = std::max(0.3, (g == "alpine_cushion") ? 1.2 : 1.0);
+    aspect = (g == "alpine_cushion") ? 0.45 : 0.9;
+  }
+  else if (g == "fungi_cluster")
+  {
+    addNode(skel,
+            "TrunkSpline",
+            { { "height_m", 0.8 },
+              { "base_radius", 0.12 },
+              { "top_radius", 0.08 },
+              { "buttress_flare", 1.3 },
+              { "bend_amp", 0.15 },
+              { "steps", 4 },
+              { "segments", 6 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = flowering ? "flower_rosette" : "mushroom_cap";
+    attach = "apex";
+    foliageSize = 0.7;
+    aspect = 0.55;
+  }
+  else if (g == "shrub_lsystem" || g == "berry_bush_cluster" || g == "vine_deadwood")
+  {
+    addNode(skel,
+            "LSystemTurtle",
+            { { "axiom", "FA" },
+              { "rule_1", "A(0.6)->F[+&A][-&A]/>A; A(0.4)->F[+A]/>[-A]" },
+              { "iterations", 2 },
+              { "step_length", std::max(0.25, h / 2.6) },
+              { "length_decay", 0.78 },
+              { "base_radius", std::max(0.04, 0.035 * h) },
+              { "radius_decay", 0.70 },
+              { "angle_deg", 40.0 },
+              { "roll_deg", 120.0 },
+              { "tropism", 0.10 },
+              { "gnarl", 0.16 },
+              { "segments", 5 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "icosa_puff";
+    attach = "tips";
+    foliageSize = std::max(0.25, 0.32 * h);
+    aspect = 0.75;
+  }
+  else
+  {
+    // Broadleaf, deciduous, orchard, and any unknown grammar family: stochastic L-System crown.
+    addNode(skel,
+            "LSystemTurtle",
+            { { "axiom", "FA" },
+              { "rule_1", "A(0.68)->F[+&A][-&A]/>A; A(0.32)->F[+A]/>[-&A]A" },
+              { "iterations", 3 },
+              { "step_length", std::max(0.3, h / 3.4) },
+              { "length_decay", 0.74 },
+              { "base_radius", std::max(0.05, 0.04 * h) },
+              { "radius_decay", 0.68 },
+              { "angle_deg", 34.0 },
+              { "roll_deg", 122.0 },
+              { "tropism", 0.14 },
+              { "gnarl", 0.14 },
+              { "envelope_shape", "sphere" },
+              { "envelope_radius_m", std::max(1.0, 0.38 * h) },
+              { "segments", 6 },
+              { "seed", seedOf(1) },
+              { "bark_color", bark } });
+    foliageShape = "icosa_puff";
+    attach = "tips";
+    foliageSize = std::max(0.3, 0.2 * h);
+    aspect = 0.72;
+  }
+
+  addNode("fol",
+          "FoliagePrimitive",
+          { { "shape", foliageShape },
+            { "attach_mode", attach },
+            { "size_m", std::min(foliageSize, 10.0) },
+            { "aspect_y", aspect },
+            { "density", 1.0 },
+            { "jitter", 0.18 },
+            { "seed", seedOf(3) },
+            { "color", leaf },
+            { "tip_color", tip } });
+  link(skel, "skeleton", "fol", "skeleton");
+  link(skel, "skeleton", "out", "skeleton");
+  link("fol", "geometry", "out", "foliage");
+
+  const bool wantsAccent = (flowering || fruiting) && foliageShape != "flower_rosette" && foliageShape != "coral_fan" && foliageShape != "kelp_ribbon";
+  if (wantsAccent)
+  {
+    addNode(
+      "acc",
+      "FruitFlowerAccent",
+      { { "shape", flowering ? "blossom" : "berry_cluster" }, { "size_m", std::clamp(0.05 * h, 0.08, 0.4) }, { "count_per_anchor", 1 }, { "seed", seedOf(4) }, { "color", tip } });
+    link(skel, "skeleton", "acc", "skeleton");
+    link("acc", "geometry", "out", "accent");
+  }
+
+  addNode("out", "OutputFlora", { { "roughness", 0.84 }, { "tri_budget", 3200 }, { "snap_to_ground", true }, { "target_height_m", h } });
+
+  Json doc = { { "id", spec.id }, { "name", spec.id }, { "generated_fallback", true }, { "nodes", nodes }, { "edges", edges } };
+  return doc.dump();
 }
 
 std::vector<std::string> FloraMorphologyEngine::GetPresetIds()

@@ -2,6 +2,7 @@
 
 #include "DeriviaCore/WorldGen/RuleGraph.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -73,6 +74,19 @@ struct FloraMorphMeshResult
 
 const char* FloraMorphPinTypeToString(FloraMorphPinType t);
 
+/// Catalog-level description used to synthesize a fallback morphology graph.
+struct FloraFallbackSpec
+{
+  std::string id;
+  std::string grammar;  ///< Catalog grammar family (e.g. "conifer_weber_penn", "wetland_reed").
+  double heightM = 4.0; ///< Nominal mature height (m).
+  std::array<float, 3> trunkRgb{ 0.36f, 0.24f, 0.16f };
+  std::array<float, 3> foliageRgb{ 0.22f, 0.50f, 0.30f };
+  std::array<float, 3> accentRgb{ 0.30f, 0.58f, 0.34f };
+  std::vector<std::string> tags;
+  std::vector<std::string> functionalGroups;
+};
+
 /// Engine-agnostic procedural L-System & botanical/exotic primitive DAG evaluator.
 /// Shared by headless servers, C++ unit tests, and Godot/Vulkan clients.
 class FloraMorphologyEngine
@@ -96,5 +110,8 @@ public:
 
   /// Return canonical JSON graph for a built-in preset ID (empty string if unknown).
   static std::string GetPresetGraphJson(const std::string& presetId);
+
+  /// Build a deterministic fallback morphology graph for a catalog species that has no authored graph or imported model.
+  static std::string BuildFallbackGraphJson(const FloraFallbackSpec& spec);
 };
 } // namespace Derivia::WorldGen

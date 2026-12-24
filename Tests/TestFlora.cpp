@@ -398,6 +398,81 @@ TEST_CASE("WorldCatalog marks cultivated_only crops as non-wild while keeping wi
   REQUIRE(wg.flora[1].wildOrigin == "wild_progenitor");
   REQUIRE(wg.flora[2].wildSpawnEnabled);
   REQUIRE(wg.flora[2].wildOrigin == "wild_native");
+  REQUIRE_FALSE(wg.flora[0].morphGraphJson.empty());
+  REQUIRE(wg.flora[0].morphGraphIsFallback);
   std::error_code ec;
   fs::remove_all(root, ec);
+}
+
+TEST_CASE("FloraMorphology BuildFallbackGraphJson produces grounded finite meshes across grammar families", "[worldgen][flora][morph]")
+{
+  const std::vector<std::pair<std::string, double>> grammars = {
+    { "conifer_weber_penn", 18.0 }, { "giant_redwood_spire", 42.0 }, { "palm_frond", 12.0 },        { "bamboo_culm", 9.0 },
+    { "wetland_reed", 1.8 },        { "cactus_columnar", 5.5 },      { "fern_rosette", 1.2 },       { "alpine_cushion", 0.5 },
+    { "fungi_cluster", 0.4 },       { "shrub_lsystem", 2.2 },        { "berry_bush_cluster", 1.6 }, { "broadleaf_lsystem", 14.0 },
+  };
+  for (const auto& [grammar, h] : grammars)
+  {
+    FloraFallbackSpec spec{};
+    spec.id = "test_" + grammar;
+    spec.grammar = grammar;
+    spec.heightM = h;
+    spec.trunkRgb = { 0.34, 0.25, 0.17 };
+    spec.foliageRgb = { 0.28, 0.50, 0.24 };
+    spec.accentRgb = { 0.85, 0.45, 0.25 };
+    spec.tags = { "temperate" };
+
+    const std::string gJson = FloraMorphologyEngine::BuildFallbackGraphJson(spec);
+    REQUIRE_FALSE(gJson.empty());
+    const auto rep = FloraMorphologyEngine::ValidateGraph(gJson);
+    REQUIRE(rep.ok);
+    const auto mesh = FloraMorphologyEngine::EvaluateGraph(gJson, 4242ULL, 0);
+    REQUIRE(mesh.ok);
+    REQUIRE(mesh.allFinite);
+    REQUIRE(mesh.isGrounded);
+    REQUIRE(mesh.triCount > 16);
+    REQUIRE(mesh.maxY == Catch::Approx(static_cast<float>(h)).epsilon(0.15));
+  }
+
+  // Marine coral & kelp fallback
+  FloraFallbackSpec kelp{};
+  kelp.id = "giant_marine_kelp";
+  kelp.grammar = "wetland_reed";
+  kelp.heightM = 12.0;
+  kelp.tags = { "marine", "ocean" };
+  const auto kelpMesh = FloraMorphologyEngine::EvaluateGraph(FloraMorphologyEngine::BuildFallbackGraphJson(kelp), 99ULL, 0);
+  REQUIRE(kelpMesh.ok);
+  REQUIRE(kelpMesh.isGrounded);
+  REQUIRE(kelpMesh.triCount > 16);
+
+  FloraFallbackSpec coral{};
+  coral.id = "precious_red_coral";
+  coral.grammar = "shrub_lsystem";
+  coral.heightM = 1.4;
+  coral.tags = { "marine", "ocean" };
+  const auto coralMesh = FloraMorphologyEngine::EvaluateGraph(FloraMorphologyEngine::BuildFallbackGraphJson(coral), 99ULL, 0);
+  REQUIRE(coralMesh.ok);
+  REQUIRE(coralMesh.isGrounded);
+  REQUIRE(coralMesh.triCount > 16);
+}
+
+TEST_CASE("FloraClimateCompatible enforces thermal belt and arid-vs-wetland guards", "[worldgen][flora][catalog]")
+{
+  FloraDef tropical{};
+  tropical.id = "cacao_tree";
+  tropical.tags = { "tropical", "understory" };
+  REQUIRE(FloraClimateCompatible(tropical, 25.0, 2.2));
+  REQUIRE_FALSE(FloraClimateCompatible(tropical, 2.0, 1.0));
+
+  FloraDef tundra{};
+  tundra.id = "arctic_willow";
+  tundra.tags = { "tundra", "cold_hardy" };
+  REQUIRE(FloraClimateCompatible(tundra, -4.0, 0.4));
+  REQUIRE_FALSE(FloraClimateCompatible(tundra, 26.0, 1.5));
+
+  FloraDef xerophyte{};
+  xerophyte.id = "jojoba_shrub";
+  xerophyte.tags = { "arid", "xerophyte" };
+  REQUIRE(FloraClimateCompatible(xerophyte, 24.0, 0.2));
+  REQUIRE_FALSE(FloraClimateCompatible(xerophyte, 24.0, 2.0));
 }

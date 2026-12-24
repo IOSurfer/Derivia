@@ -4,6 +4,7 @@
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
 #include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -148,7 +149,15 @@ struct FloraDef
   bool preferMorphGraph = false;
   std::string wildOrigin = "wild_native"; ///< "wild_native", "wild_progenitor", or "cultivated_only".
   bool wildSpawnEnabled = true;           ///< False for cultivated_only domesticated crops (never spawned in wild chunks).
+  bool morphGraphIsFallback = false;      ///< True when morphGraphJson was synthesized from the grammar family.
+  std::array<float, 3> trunkRgb{ 0.36f, 0.24f, 0.16f };
+  std::array<float, 3> foliageRgb{ 0.22f, 0.50f, 0.30f };
+  std::array<float, 3> accentRgb{ 0.30f, 0.58f, 0.34f };
+  std::vector<std::string> functionalGroups;
 };
+
+/// Return true when a species' climate tags are compatible with a site temperature (deg C) and precipitation (m / yr).
+bool FloraClimateCompatible(const FloraDef& f, double tempC, double precipM);
 
 /// Ambient vibe prop catalog entry.
 struct PropDef
