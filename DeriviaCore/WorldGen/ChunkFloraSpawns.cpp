@@ -594,7 +594,7 @@ void PopulateChunkGroundcover(const WorldTerrainContext& ctx, ChunkData& cd, std
   const int midFab = (!cd.groundFabricIds.empty() && centerIdx < static_cast<int>(cd.groundFabricIds.size())) ? cd.groundFabricIds[centerIdx] : 0;
   // Bare desert sand (4), salt crust (5), and frost-shattered scree (7) stay clean except around damp oases/seeps.
   const double baseDensity = (midFab == 4 || midFab == 5) ? 0.08 : ((midFab == 7) ? 0.14 : std::clamp(0.52 + midCs.precipitationMetersYr * 0.38, 0.38, 0.96));
-  const int gridN = 34; // Dense organic patches (capped at 960 low-profile multi-blade clumps per LOD0 chunk)
+  const int gridN = 42; // Lush continuous B-spline meadow drifts (capped at 1500 multi-blade clumps per LOD0 chunk)
   const double cellSz = chunkSize / static_cast<double>(gridN);
   const std::uint64_t gcSeed = HashU64(regionSeed ^ 0x67726F756E646376ULL ^ (static_cast<std::uint64_t>(cd.cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cd.cz) * 19349663ULL));
 
@@ -603,10 +603,10 @@ void PopulateChunkGroundcover(const WorldTerrainContext& ctx, ChunkData& cd, std
   patchFp.lacunarity = 2.0;
   patchFp.gain = 0.5;
 
-  cd.groundcover.reserve(760);
-  for (int gz = 0; gz < gridN && cd.groundcover.size() < 960; ++gz)
+  cd.groundcover.reserve(1150);
+  for (int gz = 0; gz < gridN && cd.groundcover.size() < 1500; ++gz)
   {
-    for (int gx = 0; gx < gridN && cd.groundcover.size() < 960; ++gx)
+    for (int gx = 0; gx < gridN && cd.groundcover.size() < 1500; ++gx)
     {
       const std::uint64_t s = HashU64(gcSeed ^ static_cast<std::uint64_t>(gz * 211 + gx * 997));
       const double lx = (gx + 0.08 + 0.84 * Hash01(s, gx, gz + 3)) * cellSz;
