@@ -252,7 +252,7 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   const double cPerpX = -cDirZ;
   const double cPerpZ = cDirX;
 
-  static const std::array<double, 3> kStations = { 0.50, 0.35, 0.65 };
+  static const std::array<double, 2> kStations = { 0.50, 0.35 };
   bool found = false;
   double bestDepth = -1.0;
   double bestMask = -1.0;
@@ -260,31 +260,61 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   double bestZ = 0.0;
   SampleDetail bestSd{};
 
+  auto considerSample = [&](double px, double pz, const SampleDetail& sd)
+  {
+    const bool ok = requireLiquid ? (sd.waterType == 2 && sd.waterDepthM >= 0.14f && sd.iceMask < 0.35f) : (sd.waterDepthM >= 0.04f || sd.riverMask >= 0.25f);
+    if (!ok)
+      return;
+    const double d = static_cast<double>(sd.waterDepthM);
+    const double m = static_cast<double>(sd.riverMask);
+    if (!found || d > bestDepth + 1.0e-4 || (std::abs(d - bestDepth) <= 1.0e-4 && m > bestMask))
+    {
+      found = true;
+      bestDepth = d;
+      bestMask = m;
+      bestX = px;
+      bestZ = pz;
+      bestSd = sd;
+    }
+  };
+
   for (double tSt : kStations)
   {
     const double baseX = fx + vx * tSt;
     const double baseZ = fz + vz * tSt;
-    for (double s = -240.0; s <= 240.0; s += 16.0)
+    // First probe the chord station directly: riverSignedDistM jumps straight to the meandering centerline in 1 sample!
+    const SampleDetail sd0 = samplePre(tf, baseX, baseZ, regionSeed);
+    considerSample(baseX, baseZ, sd0);
+    if (std::abs(sd0.riverSignedDistM) < 500.0f)
     {
-      const double px = baseX + cPerpX * s;
-      const double pz = baseZ + cPerpZ * s;
-      const SampleDetail sd = samplePre(tf, px, pz, regionSeed);
-      const bool ok = requireLiquid ? (sd.waterType == 2 && sd.waterDepthM >= 0.14f && sd.iceMask < 0.35f) : (sd.waterDepthM >= 0.04f || sd.riverMask >= 0.25f);
-      if (!ok)
-        continue;
-      const double d = static_cast<double>(sd.waterDepthM);
-      const double m = static_cast<double>(sd.riverMask);
-      if (!found || d > bestDepth + 1.0e-4 || (std::abs(d - bestDepth) <= 1.0e-4 && m > bestMask))
+      double fxR = static_cast<double>(sd0.riverFlowX);
+      double fzR = static_cast<double>(sd0.riverFlowZ);
+      const double fLen = std::hypot(fxR, fzR);
+      if (fLen >= 0.1)
       {
-        found = true;
-        bestDepth = d;
-        bestMask = m;
-        bestX = px;
-        bestZ = pz;
-        bestSd = sd;
+        fxR /= fLen;
+        fzR /= fLen;
+        const double jump = std::clamp(static_cast<double>(sd0.riverSignedDistM), -320.0, 320.0);
+        const double jx = baseX - (-fzR) * jump;
+        const double jz = baseZ - fxR * jump;
+        considerSample(jx, jz, samplePre(tf, jx, jz, regionSeed));
       }
     }
-    if (found && requireLiquid && bestDepth >= 0.35)
+    if (!found)
+    {
+      // Coarse lateral sweep fallback (only 6 extra probes) if center sample fell outside the river corridor.
+      static const std::array<double, 6> kOffsets = { -180.0, -108.0, -48.0, 48.0, 108.0, 180.0 };
+      for (double s : kOffsets)
+      {
+        const double px = baseX + cPerpX * s;
+        const double pz = baseZ + cPerpZ * s;
+        const SampleDetail sd = samplePre(tf, px, pz, regionSeed);
+        considerSample(px, pz, sd);
+        if (found && std::abs(sd.riverSignedDistM) < 200.0f)
+          break;
+      }
+    }
+    if (found && (!requireLiquid || bestDepth >= 0.25))
       break;
   }
 
@@ -340,7 +370,7 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   auto measureBankDist = [&](double sign) -> double
   {
     double w = 0.0;
-    for (double d = 4.0; d <= 60.0; d += 4.0)
+    for (double d = 8.0; d <= 56.0; d += 8.0)
     {
       const SampleDetail sd = samplePre(tf, cx + pX * sign * d, cz + pZ * sign * d, regionSeed);
       if (sd.waterDepthM < 0.08f && sd.riverMask < 0.25f)
@@ -940,11 +970,14 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
     const double sameRuleMinAng = rule.minSpacingPlayM / playableR;
     int placed = 0;
     int attempts = 0;
-    const int maxAttempts = std::max(48, rule.maxInstances * 12);
+    const bool isRiverRule = (rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill");
+    const int maxAttempts = isRiverRule ? std::max(36, rule.maxInstances * 6) : std::max(48, rule.maxInstances * 12);
 
     auto tryPlaceFromCandidate = [&](const Cand& cand, bool requireLiquidRiver) -> bool
     {
       const int cid = cand.cellId;
+      if (isRiverRule && requireLiquidRiver && surface.cells[cid].temperatureC < -2.0)
+        return false;
       const Math::Vec baseDir = grid.Center(cid).normalized();
       if (tooCloseAny(baseDir, rule.id, sameRuleMinAng))
         return false;
@@ -985,8 +1018,10 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
                   });
 
         const bool isRiverStruct = (rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill");
-        for (int ri : links)
+        const size_t maxLinks = isRiverStruct ? std::min<size_t>(links.size(), 2) : links.size();
+        for (size_t li = 0; li < maxLinks; ++li)
         {
+          const int ri = links[li];
           const auto& rv = derived.hydro.terrainRivers[ri];
           double fx = 0.0, fz = 0.0, tx = 0.0, tz = 0.0;
           ProjectSphereToLocal(tf, grid.Center(rv.fromCell).normalized(), fx, fz);
