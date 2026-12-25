@@ -234,7 +234,7 @@ struct RiverChannelHit
 };
 
 template <typename SampleFn>
-bool FindActiveRiverChannel(const SampleFn& samplePre,
+bool FindActiveRiverChannel(const SampleFn& sampleFast,
                             const TangentFrame& tf,
                             std::uint64_t regionSeed,
                             double fx,
@@ -252,26 +252,28 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   const double cPerpX = -cDirZ;
   const double cPerpZ = cDirX;
 
-  static const std::array<double, 2> kStations = { 0.50, 0.35 };
+  static const std::array<double, 3> kStations = { 0.50, 0.35, 0.65 };
   bool found = false;
-  double bestDepth = -1.0;
   double bestMask = -1.0;
+  double bestAbsDist = 1.0e9;
   double bestX = 0.0;
   double bestZ = 0.0;
   SampleDetail bestSd{};
 
   auto considerSample = [&](double px, double pz, const SampleDetail& sd)
   {
-    const bool ok = requireLiquid ? (sd.waterType == 2 && sd.waterDepthM >= 0.14f && sd.iceMask < 0.35f) : (sd.waterDepthM >= 0.04f || sd.riverMask >= 0.25f);
+    const float minMask = requireLiquid ? 0.45f : 0.22f;
+    const bool ok =
+      !sd.isOcean && sd.macroElevM > 5.0 && sd.wonderBlend < 0.25f && sd.settlementPadBlend < 0.35f && sd.riverMask >= minMask && (!requireLiquid || sd.localTempC >= 1.5f);
     if (!ok)
       return;
-    const double d = static_cast<double>(sd.waterDepthM);
     const double m = static_cast<double>(sd.riverMask);
-    if (!found || d > bestDepth + 1.0e-4 || (std::abs(d - bestDepth) <= 1.0e-4 && m > bestMask))
+    const double absD = std::abs(static_cast<double>(sd.riverSignedDistM));
+    if (!found || m > bestMask + 1.0e-4 || (std::abs(m - bestMask) <= 1.0e-4 && absD < bestAbsDist))
     {
       found = true;
-      bestDepth = d;
       bestMask = m;
+      bestAbsDist = absD;
       bestX = px;
       bestZ = pz;
       bestSd = sd;
@@ -282,8 +284,8 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   {
     const double baseX = fx + vx * tSt;
     const double baseZ = fz + vz * tSt;
-    // First probe the chord station directly: riverSignedDistM jumps straight to the meandering centerline in 1 sample!
-    const SampleDetail sd0 = samplePre(tf, baseX, baseZ, regionSeed);
+    // Fast chord probe: riverSignedDistM jumps straight onto the meandering centerline in 1 sample (~0.03 ms).
+    const SampleDetail sd0 = sampleFast(tf, baseX, baseZ, regionSeed);
     considerSample(baseX, baseZ, sd0);
     if (std::abs(sd0.riverSignedDistM) < 500.0f)
     {
@@ -297,24 +299,23 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
         const double jump = std::clamp(static_cast<double>(sd0.riverSignedDistM), -320.0, 320.0);
         const double jx = baseX - (-fzR) * jump;
         const double jz = baseZ - fxR * jump;
-        considerSample(jx, jz, samplePre(tf, jx, jz, regionSeed));
+        considerSample(jx, jz, sampleFast(tf, jx, jz, regionSeed));
       }
     }
     if (!found)
     {
-      // Coarse lateral sweep fallback (only 6 extra probes) if center sample fell outside the river corridor.
-      static const std::array<double, 6> kOffsets = { -180.0, -108.0, -48.0, 48.0, 108.0, 180.0 };
+      static const std::array<double, 8> kOffsets = { -200.0, -140.0, -80.0, -32.0, 32.0, 80.0, 140.0, 200.0 };
       for (double s : kOffsets)
       {
         const double px = baseX + cPerpX * s;
         const double pz = baseZ + cPerpZ * s;
-        const SampleDetail sd = samplePre(tf, px, pz, regionSeed);
+        const SampleDetail sd = sampleFast(tf, px, pz, regionSeed);
         considerSample(px, pz, sd);
         if (found && std::abs(sd.riverSignedDistM) < 200.0f)
           break;
       }
     }
-    if (found && (!requireLiquid || bestDepth >= 0.25))
+    if (found && bestMask >= 0.72)
       break;
   }
 
@@ -337,13 +338,13 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
     const double step = std::clamp(static_cast<double>(curSd.riverSignedDistM), -28.0, 28.0);
     const double nx = cx - (-fzR) * step;
     const double nz = cz - fxR * step;
-    const SampleDetail refSd = samplePre(tf, nx, nz, regionSeed);
-    if (static_cast<double>(refSd.waterDepthM) >= 0.70 * bestDepth)
+    const SampleDetail refSd = sampleFast(tf, nx, nz, regionSeed);
+    if (static_cast<double>(refSd.riverMask) >= bestMask - 0.05)
     {
       cx = nx;
       cz = nz;
       curSd = refSd;
-      bestDepth = std::max(bestDepth, static_cast<double>(refSd.waterDepthM));
+      bestMask = std::max(bestMask, static_cast<double>(refSd.riverMask));
     }
     else
     {
@@ -370,10 +371,10 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   auto measureBankDist = [&](double sign) -> double
   {
     double w = 0.0;
-    for (double d = 8.0; d <= 56.0; d += 8.0)
+    for (double d = 4.0; d <= 64.0; d += 4.0)
     {
-      const SampleDetail sd = samplePre(tf, cx + pX * sign * d, cz + pZ * sign * d, regionSeed);
-      if (sd.waterDepthM < 0.08f && sd.riverMask < 0.25f)
+      const SampleDetail sd = sampleFast(tf, cx + pX * sign * d, cz + pZ * sign * d, regionSeed);
+      if (sd.riverMask < 0.22f)
         return d;
       w = d;
     }
@@ -386,9 +387,9 @@ bool FindActiveRiverChannel(const SampleFn& samplePre,
   outHit.centerZ = cz;
   outHit.flowX = flowX;
   outHit.flowZ = flowZ;
-  outHit.halfWaterW = std::clamp(0.5 * (leftW + rightW), 6.0, 44.0);
-  outHit.waterSurfaceY = (curSd.waterSurfaceY > -1.0e8) ? curSd.waterSurfaceY : (curSd.height + curSd.waterDepthM);
-  outHit.maxDepthM = std::max(0.0, bestDepth);
+  outHit.halfWaterW = std::clamp(0.5 * (leftW + rightW), 6.0, 46.0);
+  outHit.waterSurfaceY = curSd.riverWaterY;
+  outHit.maxDepthM = std::max(0.0, static_cast<double>(curSd.riverMask));
   return true;
 }
 } // namespace
@@ -842,6 +843,7 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
     return false;
   };
 
+  auto sampleFast = [&](const TangentFrame& tf, double wx, double wz, std::uint64_t rSeed) -> SampleDetail { return SampleWorldSurface(preCtx, tf, wx, wz, 1.15, rSeed); };
   auto samplePre = [&](const TangentFrame& tf, double wx, double wz, std::uint64_t rSeed) -> SampleDetail { return SampleAuthoritativeSurface(preCtx, tf, wx, wz, 1.15, rSeed); };
 
   for (const auto& rule : rules)
@@ -971,7 +973,7 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
     int placed = 0;
     int attempts = 0;
     const bool isRiverRule = (rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill");
-    const int maxAttempts = isRiverRule ? std::max(36, rule.maxInstances * 6) : std::max(48, rule.maxInstances * 12);
+    const int maxAttempts = isRiverRule ? std::max(32, rule.maxInstances * 4) : std::max(48, rule.maxInstances * 12);
 
     auto tryPlaceFromCandidate = [&](const Cand& cand, bool requireLiquidRiver) -> bool
     {
@@ -1044,7 +1046,7 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
 
           if (isRiverStruct)
           {
-            if (FindActiveRiverChannel(samplePre, tf, regionSeed, fx, fz, vx, vz, requireLiquidRiver, riverHit))
+            if (FindActiveRiverChannel(sampleFast, tf, regionSeed, fx, fz, vx, vz, requireLiquidRiver, riverHit))
             {
               ax = riverHit.centerX;
               az = riverHit.centerZ;
@@ -1091,50 +1093,65 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
         if (requireLiquidRiver && !hasActiveChannel)
           return false;
 
+        // Single authoritative mid-span check before expanding & sampling the 5 control points.
+        const SampleDetail midAuth = samplePre(tf, ax, az, regionSeed);
+        if (requireLiquidRiver && !(midAuth.waterType == 2 && midAuth.waterDepthM >= 0.10f && midAuth.iceMask < 0.35f))
+          return false;
+
         const int nCtrl = std::max(3, rule.splineControlCount);
         const double spanM = hasActiveChannel ? std::clamp(riverHit.halfWaterW * 2.0 + 42.0, 60.0, 128.0) : rule.splineSpanM;
         double halfSpan = spanM * 0.5;
         const double bowAmp = (Hash01(instSeed, cid, 41) > 0.5 ? 1.0 : -1.0) * (5.0 + 4.5 * Hash01(instSeed, cid, 43));
 
+        // Expand halfSpan using fast SampleWorldSurface until both endpoints leave the river corridor.
         std::vector<double> xs(nCtrl), zs(nCtrl), gys(nCtrl), wys(nCtrl);
-        double maxWaterY = -1.0e9;
-        bool endsDry = false;
-        for (int extPass = 0; extPass < 2; ++extPass)
+        for (int extPass = 0; extPass < 3; ++extPass)
         {
-          maxWaterY = -1.0e9;
-          SampleDetail end0Sd{};
-          SampleDetail end1Sd{};
           for (int k = 0; k < nCtrl; ++k)
           {
             const double u = (nCtrl > 1) ? (static_cast<double>(k) / static_cast<double>(nCtrl - 1) * 2.0 - 1.0) : 0.0;
             const double bow = (1.0 - u * u) * bowAmp;
             xs[k] = ax + perpX * (u * halfSpan) + dirX * bow;
             zs[k] = az + perpZ * (u * halfSpan) + dirZ * bow;
-            const SampleDetail sd = samplePre(tf, xs[k], zs[k], regionSeed);
-            if (k == 0)
-              end0Sd = sd;
-            if (k == nCtrl - 1)
-              end1Sd = sd;
-            gys[k] = sd.height;
-            if (sd.waterDepthM > 0.05 && sd.waterSurfaceY > -1.0e8)
-            {
-              wys[k] = sd.waterSurfaceY;
-              maxWaterY = std::max(maxWaterY, sd.waterSurfaceY);
-            }
-            else
-            {
-              wys[k] = sd.height;
-            }
           }
-          endsDry = (end0Sd.waterDepthM < 0.08f && end1Sd.waterDepthM < 0.08f);
-          if (endsDry || !hasActiveChannel)
+          if (!hasActiveChannel)
+            break;
+          const SampleDetail e0Fast = sampleFast(tf, xs.front(), zs.front(), regionSeed);
+          const SampleDetail e1Fast = sampleFast(tf, xs.back(), zs.back(), regionSeed);
+          if (e0Fast.riverMask < 0.18f && e1Fast.riverMask < 0.18f)
             break;
           halfSpan += 16.0;
         }
+
+        // Single final authoritative pass on the nCtrl=5 control points.
+        double maxWaterY = -1.0e9;
+        if (midAuth.waterDepthM > 0.05f && midAuth.waterSurfaceY > -1.0e8)
+          maxWaterY = std::max(maxWaterY, midAuth.waterSurfaceY);
+        SampleDetail end0Sd{};
+        SampleDetail end1Sd{};
+        for (int k = 0; k < nCtrl; ++k)
+        {
+          const SampleDetail sd = samplePre(tf, xs[k], zs[k], regionSeed);
+          if (k == 0)
+            end0Sd = sd;
+          if (k == nCtrl - 1)
+            end1Sd = sd;
+          gys[k] = sd.height;
+          if (sd.waterDepthM > 0.05 && sd.waterSurfaceY > -1.0e8)
+          {
+            wys[k] = sd.waterSurfaceY;
+            maxWaterY = std::max(maxWaterY, sd.waterSurfaceY);
+          }
+          else
+          {
+            wys[k] = sd.height;
+          }
+        }
+        const bool endsDry = (end0Sd.waterDepthM < 0.08f && end1Sd.waterDepthM < 0.08f);
         if (hasActiveChannel && requireLiquidRiver && !endsDry)
           return false;
 
-        if (hasActiveChannel && riverHit.waterSurfaceY > -1.0e8)
+        if (hasActiveChannel && riverHit.waterSurfaceY > -1.0e8 && maxWaterY < -1.0e8)
           maxWaterY = std::max(maxWaterY, riverHit.waterSurfaceY);
 
         const double bank0 = gys.front();
@@ -1245,8 +1262,8 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
           const double bankOff = riverHit.halfWaterW + 10.5;
           double candX = riverHit.centerX + perpX * bankOff * side0;
           double candZ = riverHit.centerZ + perpZ * bankOff * side0;
-          const SampleDetail sdS0 = samplePre(tf, candX, candZ, regionSeed);
-          if (sdS0.waterDepthM > 0.05f || sdS0.height < 1.6)
+          const SampleDetail sdS0 = sampleFast(tf, candX, candZ, regionSeed);
+          if (sdS0.riverMask > 0.18f || sdS0.isOcean)
           {
             candX = riverHit.centerX - perpX * bankOff * side0;
             candZ = riverHit.centerZ - perpZ * bankOff * side0;
