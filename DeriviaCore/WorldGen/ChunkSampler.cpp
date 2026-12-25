@@ -4679,7 +4679,13 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
         }
         else if (isFreshRule)
         {
-          spawnY = floatNow ? (py + effWaterDepth - 0.03) : (py - 0.08);
+          // Anchor freshwater aquatics against the authoritative DSVH free-surface W(x,z) for 0.000 m surface alignment.
+          const auto wsExact = SampleWaterAt(ctx, frame, wx, wz, reliefScale, regionSeed);
+          if (!wsExact.hasWater || wsExact.isFrozen || wsExact.type == WaterBodyType::Ocean || wsExact.depthM < 0.05)
+            continue;
+          if (!floatNow && wsExact.depthM > 1.35)
+            continue;
+          spawnY = floatNow ? (wsExact.waterSurfaceY - 0.03) : (wsExact.bedY - 0.08);
           spawnCategory = "aquatic_flora";
         }
         else if (isShoreRule)
