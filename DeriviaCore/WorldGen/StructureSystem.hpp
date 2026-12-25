@@ -128,6 +128,9 @@ struct StructureLocateHit
 /// Return the curated 1890s Belle Epoque & Scientific Expedition structure rule catalog (11 archetypes).
 std::vector<StructureRuleDef> BuildDefaultStructureCatalog();
 
+/// Parse structure placement rules from a JSON text buffer (returns empty vector on invalid/missing rules).
+std::vector<StructureRuleDef> LoadStructureRulesJson(const std::string& jsonText);
+
 /// Load structure placement rules from JSON (structure_sets.json), falling back to defaults if empty/invalid.
 std::vector<StructureRuleDef> LoadStructureRulesFile(const std::string& jsonPath);
 

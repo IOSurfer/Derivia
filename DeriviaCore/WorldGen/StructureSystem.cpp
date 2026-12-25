@@ -657,17 +657,16 @@ std::vector<StructureRuleDef> BuildDefaultStructureCatalog()
   return out;
 }
 
-std::vector<StructureRuleDef> LoadStructureRulesFile(const std::string& jsonPath)
+std::vector<StructureRuleDef> LoadStructureRulesJson(const std::string& jsonText)
 {
   try
   {
-    std::ifstream in(jsonPath);
-    if (!in)
-      return BuildDefaultStructureCatalog();
-    Json doc = Json::parse(in);
+    if (jsonText.empty())
+      return {};
+    Json doc = Json::parse(jsonText);
     const auto& arr = doc.contains("rules") ? doc["rules"] : (doc.contains("structures") ? doc["structures"] : Json::array());
     if (!arr.is_array() || arr.empty())
-      return BuildDefaultStructureCatalog();
+      return {};
 
     std::vector<StructureRuleDef> rules;
     rules.reserve(arr.size());
@@ -719,6 +718,24 @@ std::vector<StructureRuleDef> LoadStructureRulesFile(const std::string& jsonPath
       rules.push_back(std::move(r));
       ++idx;
     }
+    return rules;
+  }
+  catch (...)
+  {
+    return {};
+  }
+}
+
+std::vector<StructureRuleDef> LoadStructureRulesFile(const std::string& jsonPath)
+{
+  try
+  {
+    std::ifstream in(jsonPath);
+    if (!in)
+      return BuildDefaultStructureCatalog();
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    auto rules = LoadStructureRulesJson(ss.str());
     return rules.empty() ? BuildDefaultStructureCatalog() : rules;
   }
   catch (...)

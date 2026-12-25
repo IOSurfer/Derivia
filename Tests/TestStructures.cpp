@@ -469,3 +469,54 @@ TEST_CASE("PlanetSnapshotIO v4 round-trips placedStructures and rebuilds structu
   std::error_code ec;
   std::filesystem::remove(snapPath, ec);
 }
+
+TEST_CASE("StructureSystem LoadStructureRulesJson validates and hot-reloads custom rules")
+{
+  CHECK(LoadStructureRulesJson("").empty());
+  CHECK(LoadStructureRulesJson("{not valid json").empty());
+  CHECK(LoadStructureRulesJson(R"({"rules": []})").empty());
+
+  const std::string customJson = R"({
+    "schema_version": 1,
+    "rules": [
+      {
+        "id": "custom_beacon_tower",
+        "name": "Custom Beacon Tower",
+        "name_zh": "定制灯塔",
+        "kind": "template",
+        "template_id": "alpine_geodetic_observatory",
+        "sim_tier": "SIM_WILDERNESS_COARSE",
+        "beardifier": "beard_thin",
+        "min_elev_m": 10.0,
+        "max_elev_m": 5000.0,
+        "max_instances": 6,
+        "min_spacing_play_m": 2200.0,
+        "tags": ["beacon", "#custom_test"],
+        "weight": 1.8
+      }
+    ]
+  })";
+  const auto rules = LoadStructureRulesJson(customJson);
+  REQUIRE(rules.size() == 1);
+  CHECK(rules[0].id == "custom_beacon_tower");
+  CHECK(rules[0].nameZh == "定制灯塔");
+  CHECK(rules[0].maxInstances == 6);
+  CHECK(rules[0].minSpacingPlayM == Catch::Approx(2200.0).margin(1e-6));
+  CHECK(rules[0].weight == Catch::Approx(1.8).margin(1e-6));
+  REQUIRE(rules[0].tags.size() == 2);
+  CHECK(rules[0].tags[0] == "#beacon");
+  CHECK(rules[0].tags[1] == "#custom_test");
+
+  Math::Icosphere grid(3);
+  const auto surf = MakeSyntheticContinentSurface(grid);
+  WorldGenCatalogs wg = MakeMinimalStructureCatalog();
+  wg.structureRules = rules;
+  PlanetDerivedData drv{};
+  drv.hydro = BuildHydrologyNetwork(grid, surf);
+  PopulatePlanetDerivedData(grid, surf, nullptr, false, 0, 6371200.0, 5.0, 1899ULL, &wg, drv, 50.0);
+  REQUIRE(!drv.placedStructures.empty());
+  for (const auto& ps : drv.placedStructures)
+  {
+    CHECK(ps.ruleId == "custom_beacon_tower");
+  }
+}
