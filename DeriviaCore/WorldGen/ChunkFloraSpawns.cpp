@@ -590,24 +590,28 @@ void PopulateChunkGroundcover(const WorldTerrainContext& ctx, ChunkData& cd, std
   if (midCs.elevationMeters < -20.0 || midCs.temperatureC < -8.0 || midCs.precipitationMetersYr < 0.14)
     return;
 
-  // Determine biome groundcover richness & style from groundFabricId + precipitation
   const int centerIdx = (res / 2) * stride + (res / 2);
   const int midFab = (!cd.groundFabricIds.empty() && centerIdx < static_cast<int>(cd.groundFabricIds.size())) ? cd.groundFabricIds[centerIdx] : 0;
-  // Skip bare desert sand (4), salt crust (5), and polar scree (7) except along damp oases
-  const double baseDensity = (midFab == 4 || midFab == 5) ? 0.12 : ((midFab == 7) ? 0.25 : std::clamp(0.45 + midCs.precipitationMetersYr * 0.42, 0.30, 1.0));
-  const int gridN = 22; // Up to 484 candidates, capped at 420 crisp GPU groundcover tufts per LOD0 chunk
+  // Bare desert sand (4), salt crust (5), and frost-shattered scree (7) stay clean except around damp oases/seeps.
+  const double baseDensity = (midFab == 4 || midFab == 5) ? 0.08 : ((midFab == 7) ? 0.14 : std::clamp(0.52 + midCs.precipitationMetersYr * 0.38, 0.38, 0.96));
+  const int gridN = 34; // Dense organic patches (capped at 960 low-profile multi-blade clumps per LOD0 chunk)
   const double cellSz = chunkSize / static_cast<double>(gridN);
   const std::uint64_t gcSeed = HashU64(regionSeed ^ 0x67726F756E646376ULL ^ (static_cast<std::uint64_t>(cd.cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cd.cz) * 19349663ULL));
 
-  cd.groundcover.reserve(380);
-  for (int gz = 0; gz < gridN && cd.groundcover.size() < 420; ++gz)
+  Math::FractalParameters patchFp{};
+  patchFp.octaves = 2;
+  patchFp.lacunarity = 2.0;
+  patchFp.gain = 0.5;
+
+  cd.groundcover.reserve(760);
+  for (int gz = 0; gz < gridN && cd.groundcover.size() < 960; ++gz)
   {
-    for (int gx = 0; gx < gridN && cd.groundcover.size() < 420; ++gx)
+    for (int gx = 0; gx < gridN && cd.groundcover.size() < 960; ++gx)
     {
       const std::uint64_t s = HashU64(gcSeed ^ static_cast<std::uint64_t>(gz * 211 + gx * 997));
-      const double lx = (gx + 0.12 + 0.76 * Hash01(s, gx, gz + 3)) * cellSz;
-      const double lz = (gz + 0.12 + 0.76 * Hash01(s, gx + 7, gz)) * cellSz;
-      if (lx < 1.5 || lz < 1.5 || lx > chunkSize - 1.5 || lz > chunkSize - 1.5)
+      const double lx = (gx + 0.08 + 0.84 * Hash01(s, gx, gz + 3)) * cellSz;
+      const double lz = (gz + 0.08 + 0.84 * Hash01(s, gx + 7, gz)) * cellSz;
+      if (lx < 1.2 || lz < 1.2 || lx > chunkSize - 1.2 || lz > chunkSize - 1.2)
         continue;
 
       const double fx = std::clamp(lx / chunkSize, 0.0, 0.99999) * res;
@@ -638,41 +642,51 @@ void PopulateChunkGroundcover(const WorldTerrainContext& ctx, ChunkData& cd, std
       const double dx = (cd.heights[i10] - cd.heights[i00]) / std::max(0.5, step);
       const double dz = (cd.heights[i01] - cd.heights[i00]) / std::max(0.5, step);
       const double slopeDeg = std::atan(std::hypot(dx, dz)) * kRadToDeg;
-      if (slopeDeg > 34.0)
+      if (slopeDeg > 30.0)
         continue;
 
       const float soil = (!cd.soilDepthsM.empty()) ? cd.soilDepthsM[i00] : 0.6f;
       const float rock = (!cd.rockExposureBiases.empty()) ? cd.rockExposureBiases[i00] : 0.0f;
       const float wet = (!cd.groundWetnesses.empty()) ? cd.groundWetnesses[i00] : 0.25f;
-      if (soil < 0.08f || rock > 0.52f)
+      if (soil < 0.10f || rock > 0.45f)
         continue;
 
       const int fab = (!cd.groundFabricIds.empty()) ? cd.groundFabricIds[i00] : midFab;
-      double localProb = baseDensity * std::clamp(0.60 + static_cast<double>(soil) * 0.40 - static_cast<double>(rock) * 0.85, 0.0, 1.0);
-      if ((fab == 4 || fab == 5) && wet < 0.35f)
-        localProb *= 0.08;
+      if ((fab == 4 || fab == 5 || fab == 7) && wet < 0.42f)
+        continue;
+
+      // Organic meadow/forest-floor clumping noise so tufts form natural lush drifts instead of uniform spikes.
+      const double wx = cd.x0 + lx;
+      const double wz = cd.z0 + lz;
+      const double driftN = 0.5 + 0.5 * Math::Fbm2D(wx * 0.042, wz * 0.042, regionSeed ^ 0x67C1A0ULL, patchFp);
+      const double clumpMask = std::clamp((driftN - 0.30) / 0.48, 0.0, 1.0);
+      const double localProb = baseDensity * clumpMask * std::clamp(0.58 + static_cast<double>(soil) * 0.42 - static_cast<double>(rock) * 0.90, 0.0, 1.0);
       if (Hash01(s, gx + 19, gz + 29) > localProb)
         continue;
 
-      std::uint8_t style = 0; // meadow grass
+      // 5 distinct ecological groundcover styles paired with ShaderMaterialRegistry mesh+shader profiles:
+      //   0 = meadow_grass, 1 = steppe_bunchgrass, 2 = forest_fern, 3 = tundra_moss, 4 = wetland_sedge
+      std::uint8_t style = 0;
       if (fab == 1 || fab == 4)
-        style = 1; // steppe / dry bunchgrass
+        style = 1;
       else if (fab == 2)
-        style = 2; // forest floor fern / bamboo groundcover
-      else if (fab == 3 || fab == 6)
-        style = 3; // moss / wetland sedge
+        style = 2;
+      else if (fab == 3 || fab == 7)
+        style = 3;
+      else if (fab == 6)
+        style = 4;
 
       const auto& st = cd.strats[i00];
-      const float vShift = static_cast<float>((Hash01(s, gx + 41, gz + 13) - 0.5) * 0.14);
+      const float vShift = static_cast<float>((Hash01(s, gx + 41, gz + 13) - 0.5) * 0.10);
       ChunkGroundcoverInstance gc{};
       gc.lx = static_cast<float>(lx);
-      gc.y = static_cast<float>(py - 0.04);
+      gc.y = static_cast<float>(py - 0.02);
       gc.lz = static_cast<float>(lz);
-      gc.scale = static_cast<float>(0.68 + Hash01(s, gx + 53, gz + 17) * 0.85) * (style == 2 ? 1.25f : 1.0f);
+      gc.scale = static_cast<float>(0.68 + Hash01(s, gx + 53, gz + 17) * 0.54) * (0.85f + 0.28f * static_cast<float>(clumpMask));
       gc.yaw = static_cast<float>(Hash01(s, gx + 67, gz + 23) * kTwoPi);
-      gc.r = std::clamp(st.surfaceR * (0.92f + vShift), 0.05f, 0.95f);
-      gc.g = std::clamp(st.surfaceG * (1.06f + vShift), 0.08f, 0.96f);
-      gc.b = std::clamp(st.surfaceB * (0.88f + vShift * 0.5f), 0.04f, 0.92f);
+      gc.r = std::clamp(st.surfaceR * (0.98f + vShift), 0.05f, 0.98f);
+      gc.g = std::clamp(st.surfaceG * (1.03f + vShift), 0.06f, 0.98f);
+      gc.b = std::clamp(st.surfaceB * (0.96f + vShift * 0.5f), 0.04f, 0.96f);
       gc.style = style;
       cd.groundcover.push_back(gc);
     }
