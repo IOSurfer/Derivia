@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeriviaCore/Geoscience/Surface.hpp"
+#include "DeriviaCore/WorldGen/FloraRegistries.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
 #include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
 
@@ -217,13 +218,13 @@ struct WonderDef
 /// Local sub-chunk micro-site suitability configuration attached to a flora distribution rule or .flora.dist.json.
 struct FloraMicroSiteConfig
 {
-  std::string domain = "land"; ///< "land", "ocean", or "coastal".
+  std::string domain = "land"; ///< "land", "freshwater", "shoreline", or "ocean".
   double maxSlopeDeg = 35.0;
   double optSlopeDeg = 6.0;
   double minHeightAboveWaterM = 0.6;
   double maxHeightAboveWaterM = 1.0e5;
-  double minWaterDepthM = 0.0; ///< Marine depth minimum (m; > 0 for submerged ocean flora).
-  double maxWaterDepthM = 0.0; ///< Marine depth maximum (m; > 0 for submerged ocean flora).
+  double minWaterDepthM = 0.0; ///< Water depth minimum (m; > 0 for submerged ocean or freshwater flora).
+  double maxWaterDepthM = 0.0; ///< Water depth maximum (m; > 0 for submerged ocean, freshwater, or shoreline flora).
   double minWetness = 0.0;
   double maxWetness = 1.0;
   double minSoilDepthM = 0.0;
@@ -235,6 +236,7 @@ struct FloraMicroSiteConfig
   double patchThreshold = 0.0; ///< Minimum coherent stand noise in [0, 1].
   double minSpacingM = 4.0;    ///< Self-thinning minimum distance (m).
   double macroThreshold = 0.12;
+  bool allowFloating = false; ///< True for freshwater guilds supporting floating surface-anchored flora (lotus, waterlily).
 };
 
 /// Flora ecological distribution binding rule (macro planetary .flora.dist.json + micro-site evaluator).
@@ -242,15 +244,21 @@ struct FloraBindingRule
 {
   std::string id;
   std::string name;
-  std::string domain = "land";
+  std::string domain = "land";              ///< "land", "freshwater", "shoreline", or "ocean".
+  std::string stratum = "canopy";           ///< "canopy", "understory", "groundcover", "aquatic", "marine", or "specialty".
+  std::string exclusiveGroup;               ///< Competitive exclusion group (e.g. "canopy_dominant", "marine_benthic").
+  std::vector<std::string> preferredBiomes; ///< Biomes granting strong macro competitive advantage to this guild.
   std::vector<std::string> targetTagsAll;
   std::vector<std::string> targetTagsAny;
   std::vector<std::string> excludeTags;
   EnvPredicate pred;
   double densityPerChunk = 8.0;
   std::string distributionMode = "clustered_stand";
-  double minSpacingM = 4.0;  ///< Minimum self-thinning spacing (m).
-  double patchScaleM = 58.0; ///< Stand/grove noise patch scale (m).
+  double minSpacingM = 4.0;    ///< Minimum self-thinning spacing (m).
+  double patchScaleM = 58.0;   ///< Stand/grove noise patch scale (m).
+  double standScaleM = 420.0;  ///< Macro competitive stand territory scale (m).
+  double dominantShare = 0.82; ///< Fraction of placements assigned to the stand's primary dominant species.
+  int maxSpeciesPerChunk = 2;  ///< Hard cap on unique species spawned by this rule in a single chunk.
   std::string distGraphFile;
   std::string distGraphJson;
   FloraMicroSiteConfig microSite{};
@@ -301,6 +309,9 @@ struct WorldGenCatalogs
   std::vector<BiomeFloraOverride> biomeFloraOverrides;
   std::vector<PropVibeRule> propRules;
   std::vector<OutcropRule> outcropRules;
+  FloraSpeciesRegistry floraSpeciesRegistry;
+  FloraDistributionRegistry floraDistributionRegistry;
+  FloraModelRegistry floraModelRegistry;
   WorldGenTuning tuning{};
   std::string contentHash; ///< Deterministic 64-bit FNV-1a hex digest across catalogs, graphs, rules, and tuning.
   std::string sourceDir;

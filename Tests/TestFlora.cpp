@@ -513,3 +513,160 @@ TEST_CASE("FloraClimateCompatible enforces thermal belt and arid-vs-wetland guar
   REQUIRE(FloraClimateCompatible(xerophyte, 24.0, 0.2));
   REQUIRE_FALSE(FloraClimateCompatible(xerophyte, 24.0, 2.0));
 }
+
+TEST_CASE("Decoupled 3-registry architecture isolates species, distribution, and model generation", "[worldgen][flora][registry]")
+{
+  WorldGenCatalogs wg{};
+
+  const auto presetIds = FloraMorphologyEngine::GetPresetIds();
+  REQUIRE_FALSE(presetIds.empty());
+
+  FloraDef bamboo{};
+  bamboo.id = "moso_bamboo";
+  bamboo.name = "Moso Bamboo";
+  bamboo.grammar = "bamboo_culm";
+  bamboo.heightM = 8.0;
+  bamboo.tags = { "subtropical", "bamboo", "harvestable_wood" };
+  bamboo.morphGraphJson = FloraMorphologyEngine::GetPresetGraphJson(presetIds.front());
+  wg.flora.push_back(bamboo);
+
+  FloraDef lotus{};
+  lotus.id = "sacred_lotus";
+  lotus.name = "Sacred Lotus";
+  lotus.grammar = "fern_rosette";
+  lotus.heightM = 1.2;
+  lotus.tags = { "subtropical", "hydrophyte", "aquatic_ornamental", "floating_aquatic" };
+  lotus.morphGraphJson = FloraMorphologyEngine::GetPresetGraphJson(presetIds.back());
+  wg.flora.push_back(lotus);
+
+  FloraDef crop{};
+  crop.id = "bread_wheat";
+  crop.name = "Bread Wheat";
+  crop.wildOrigin = "cultivated_only";
+  crop.wildSpawnEnabled = false;
+  crop.tags = { "temperate", "cultivated_only" };
+  wg.flora.push_back(crop);
+
+  FloraBindingRule bambooRule{};
+  bambooRule.id = "bamboo_monoculture_groves";
+  bambooRule.domain = "land";
+  bambooRule.stratum = "canopy";
+  bambooRule.exclusiveGroup = "canopy_dominant";
+  bambooRule.preferredBiomes = { "bamboo_highland" };
+  bambooRule.targetTagsAll = { "bamboo" };
+  bambooRule.dominantShare = 0.96;
+  bambooRule.maxSpeciesPerChunk = 1;
+  wg.floraRules.push_back(bambooRule);
+
+  FloraBindingRule lotusRule{};
+  lotusRule.id = "aquatic_ornamental_margins";
+  lotusRule.domain = "freshwater";
+  lotusRule.stratum = "aquatic";
+  lotusRule.targetTagsAll = { "aquatic_ornamental" };
+  wg.floraRules.push_back(lotusRule);
+
+  RebuildFloraRegistries(wg);
+
+  // 1. Species registry
+  REQUIRE(wg.floraSpeciesRegistry.Count() == 3);
+  REQUIRE(wg.floraSpeciesRegistry.IsWildSpawnable("moso_bamboo"));
+  REQUIRE_FALSE(wg.floraSpeciesRegistry.IsWildSpawnable("bread_wheat"));
+  REQUIRE(wg.floraSpeciesRegistry.IsFloatingAquatic("sacred_lotus"));
+  REQUIRE_FALSE(wg.floraSpeciesRegistry.IsFloatingAquatic("moso_bamboo"));
+
+  // 2. Distribution registry
+  REQUIRE(wg.floraDistributionRegistry.RuleCount() == 2);
+  REQUIRE(wg.floraDistributionRegistry.RulesInExclusiveGroup("canopy_dominant").size() == 1);
+  REQUIRE(wg.floraDistributionRegistry.RulesInStratum("aquatic").size() == 1);
+  const auto matchedBamboo = wg.floraDistributionRegistry.MatchSpeciesIdsForRule(wg.floraSpeciesRegistry, "bamboo_monoculture_groves", 18.0, 1.5, "bamboo_highland", true);
+  REQUIRE(matchedBamboo.size() == 1);
+  REQUIRE(matchedBamboo[0] == "moso_bamboo");
+  const auto matchedLotus = wg.floraDistributionRegistry.MatchSpeciesIdsForRule(wg.floraSpeciesRegistry, "aquatic_ornamental_margins", 20.0, 1.3, "", true);
+  REQUIRE(matchedLotus.size() == 1);
+  REQUIRE(matchedLotus[0] == "sacred_lotus");
+
+  // 3. Model registry (hot-override does not mutate species or distribution registries)
+  REQUIRE(wg.floraModelRegistry.Count() == 3);
+  REQUIRE_FALSE(wg.floraModelRegistry.ResolveGraphJson("moso_bamboo").empty());
+  const std::string customGraph = FloraMorphologyEngine::GetPresetGraphJson("deciduous_oak_lsystem");
+  wg.floraModelRegistry.RegisterOverride("moso_bamboo", customGraph, true);
+  REQUIRE(wg.floraModelRegistry.ResolveGraphJson("moso_bamboo") == customGraph);
+  REQUIRE(wg.floraSpeciesRegistry.Find("moso_bamboo")->name == "Moso Bamboo");
+}
+
+TEST_CASE("EvaluateMicroFloraSite handles freshwater, shoreline, and ocean aquatic habitats", "[worldgen][flora][aquatic]")
+{
+  FloraBindingRule freshRule{};
+  freshRule.id = "aquatic_ornamental_margins";
+  freshRule.domain = "freshwater";
+  freshRule.hasMicroSite = true;
+  freshRule.microSite.domain = "freshwater";
+  freshRule.microSite.minWaterDepthM = 0.08;
+  freshRule.microSite.maxWaterDepthM = 3.2;
+  freshRule.microSite.maxSlopeDeg = 22.0;
+  freshRule.microSite.patchThreshold = 0.0;
+  freshRule.microSite.allowFloating = true;
+
+  FloraMicroSiteInput inWater{};
+  inWater.wx = 120.0;
+  inWater.wz = 80.0;
+  inWater.heightM = 12.0;
+  inWater.waterSurfaceM = 13.0;
+  inWater.waterDepthM = 1.0;
+  inWater.slopeDeg = 3.0;
+  inWater.localTempC = 22.0;
+  inWater.macroSuitability = 0.85;
+  inWater.iceMask = 0.0;
+  REQUIRE(EvaluateMicroFloraSite(freshRule, inWater).pass);
+
+  // Dry ground rejected for freshwater rule
+  FloraMicroSiteInput dryGround = inWater;
+  dryGround.waterDepthM = 0.0;
+  const auto dryRes = EvaluateMicroFloraSite(freshRule, dryGround);
+  REQUIRE_FALSE(dryRes.pass);
+  REQUIRE(dryRes.rejectReason == "freshwater_depth");
+
+  // Frozen water rejected for freshwater rule
+  FloraMicroSiteInput frozenWater = inWater;
+  frozenWater.iceMask = 0.7;
+  const auto iceRes = EvaluateMicroFloraSite(freshRule, frozenWater);
+  REQUIRE_FALSE(iceRes.pass);
+  REQUIRE(iceRes.rejectReason == "frozen_ice");
+
+  // Shoreline rule accepts BOTH shallow water and damp bank without 4m dry clearance penalty
+  FloraBindingRule shoreRule{};
+  shoreRule.id = "wetland_reed_margins";
+  shoreRule.domain = "shoreline";
+  shoreRule.hasMicroSite = true;
+  shoreRule.microSite.domain = "shoreline";
+  shoreRule.microSite.minWaterDepthM = 0.0;
+  shoreRule.microSite.maxWaterDepthM = 1.6;
+  shoreRule.microSite.minHeightAboveWaterM = -2.0;
+  shoreRule.microSite.maxHeightAboveWaterM = 10.0;
+  shoreRule.microSite.maxSlopeDeg = 24.0;
+  shoreRule.microSite.patchThreshold = 0.0;
+
+  FloraMicroSiteInput shallowShore = inWater;
+  shallowShore.waterDepthM = 0.45;
+  shallowShore.nearWaterMask = 1.0;
+  REQUIRE(EvaluateMicroFloraSite(shoreRule, shallowShore).pass);
+
+  FloraMicroSiteInput dampBank = inWater;
+  dampBank.waterDepthM = 0.0;
+  dampBank.heightM = 1.5;
+  dampBank.waterSurfaceM = 0.0;
+  dampBank.nearWaterMask = 0.8;
+  dampBank.groundWetness = 0.65;
+  REQUIRE(EvaluateMicroFloraSite(shoreRule, dampBank).pass);
+
+  // Dry terrestrial rule still strictly rejects submerged points
+  FloraBindingRule landRule{};
+  landRule.id = "temperate_broadleaf_woods";
+  landRule.domain = "land";
+  landRule.hasMicroSite = true;
+  landRule.microSite.domain = "land";
+  landRule.microSite.patchThreshold = 0.0;
+  const auto subLand = EvaluateMicroFloraSite(landRule, inWater);
+  REQUIRE_FALSE(subLand.pass);
+  REQUIRE(subLand.rejectReason == "submerged_or_water_margin");
+}

@@ -44,7 +44,7 @@ double EvaluateLegacyRuleCellSuitability(const FloraBindingRule& rule, const Pla
     if (isLand)
       return 0.0;
   }
-  else if (rule.domain == "land")
+  else if (rule.domain == "land" || rule.domain == "freshwater" || rule.domain == "shoreline")
   {
     if (!isLand)
       return 0.0;
@@ -139,13 +139,32 @@ FloraMicroSiteConfig ParseFloraMicroSiteConfig(const std::string& distGraphJson,
       cfg.canopyShadeAffinity = -0.35;
       cfg.patchThreshold = 0.56;
     }
+    else if (cfg.domain == "freshwater")
+    {
+      cfg.minWaterDepthM = 0.08;
+      cfg.maxWaterDepthM = 3.5;
+      cfg.minHeightAboveWaterM = -50.0;
+      cfg.maxHeightAboveWaterM = 5000.0;
+      cfg.maxSlopeDeg = std::min(cfg.maxSlopeDeg, 24.0);
+      cfg.patchThreshold = 0.28;
+      cfg.allowFloating = true;
+    }
+    else if (cfg.domain == "shoreline")
+    {
+      cfg.minWaterDepthM = 0.0;
+      cfg.maxWaterDepthM = 1.6;
+      cfg.minHeightAboveWaterM = -2.2;
+      cfg.maxHeightAboveWaterM = 12.0;
+      cfg.riverAffinity = 0.85;
+      cfg.patchThreshold = 0.34;
+    }
     else if (fallbackRule->distributionMode == "marine_reef" || cfg.domain == "ocean")
     {
       cfg.domain = "ocean";
-      cfg.minWaterDepthM = 1.2;
-      cfg.maxWaterDepthM = 48.0;
+      cfg.minWaterDepthM = 0.6;
+      cfg.maxWaterDepthM = 95.0;
       cfg.minHeightAboveWaterM = -1000.0;
-      cfg.patchThreshold = 0.42;
+      cfg.patchThreshold = 0.36;
     }
     else
     {
@@ -184,6 +203,7 @@ FloraMicroSiteConfig ParseFloraMicroSiteConfig(const std::string& distGraphJson,
       cfg.patchThreshold = std::clamp(ms.value("patch_threshold", cfg.patchThreshold), 0.0, 0.92);
       cfg.minSpacingM = std::max(0.8, ms.value("min_spacing_m", cfg.minSpacingM));
       cfg.macroThreshold = std::clamp(ms.value("macro_threshold", cfg.macroThreshold), 0.0, 0.95);
+      cfg.allowFloating = ms.value("allow_floating", cfg.allowFloating || cfg.domain == "freshwater");
     }
   }
   catch (...)
@@ -445,6 +465,8 @@ FloraMicroSiteEval EvaluateMicroFloraSite(const FloraBindingRule& rule, const Fl
 
   // Domain & water depth gate
   const bool isOcean = (cfg.domain == "ocean");
+  const bool isFreshwater = (cfg.domain == "freshwater");
+  const bool isShoreline = (cfg.domain == "shoreline");
   if (isOcean)
   {
     if (in.waterDepthM < cfg.minWaterDepthM || (cfg.maxWaterDepthM > 0.0 && in.waterDepthM > cfg.maxWaterDepthM))
@@ -455,6 +477,60 @@ FloraMicroSiteEval EvaluateMicroFloraSite(const FloraBindingRule& rule, const Fl
     if (in.iceMask > 0.45)
     {
       out.rejectReason = "sea_ice";
+      return out;
+    }
+  }
+  else if (isFreshwater)
+  {
+    const double minD = std::max(0.04, cfg.minWaterDepthM);
+    const double maxD = (cfg.maxWaterDepthM > 0.0) ? cfg.maxWaterDepthM : 4.0;
+    if (in.waterDepthM < minD || in.waterDepthM > maxD)
+    {
+      out.rejectReason = "freshwater_depth";
+      return out;
+    }
+    if (in.iceMask > 0.25)
+    {
+      out.rejectReason = "frozen_ice";
+      return out;
+    }
+    if (in.heightM > in.snowlineY - cfg.minSnowlineMarginM)
+    {
+      out.rejectReason = "above_snowline";
+      return out;
+    }
+  }
+  else if (isShoreline)
+  {
+    const double maxD = (cfg.maxWaterDepthM > 0.0) ? cfg.maxWaterDepthM : 1.6;
+    const double heightAboveWater = in.heightM - in.waterSurfaceM;
+    if (in.waterDepthM > maxD)
+    {
+      out.rejectReason = "shoreline_too_deep";
+      return out;
+    }
+    const bool inShallowWater = (in.waterDepthM > 0.015 || in.riverMask > 0.02);
+    if (!inShallowWater)
+    {
+      if (heightAboveWater < cfg.minHeightAboveWaterM || heightAboveWater > cfg.maxHeightAboveWaterM)
+      {
+        out.rejectReason = "shoreline_elevation";
+        return out;
+      }
+      if (in.nearWaterMask < 0.05 && in.groundWetness < std::max(0.32, cfg.minWetness))
+      {
+        out.rejectReason = "not_shoreline";
+        return out;
+      }
+    }
+    if (in.iceMask > 0.25)
+    {
+      out.rejectReason = "frozen_ice";
+      return out;
+    }
+    if (in.heightM > in.snowlineY - cfg.minSnowlineMarginM)
+    {
+      out.rejectReason = "above_snowline";
       return out;
     }
   }
@@ -489,17 +565,17 @@ FloraMicroSiteEval EvaluateMicroFloraSite(const FloraBindingRule& rule, const Fl
     out.rejectReason = "too_steep";
     return out;
   }
-  if (in.soilDepthM < cfg.minSoilDepthM)
+  if (!isFreshwater && !isOcean && in.soilDepthM < cfg.minSoilDepthM)
   {
     out.rejectReason = "shallow_soil";
     return out;
   }
-  if (in.rockExposure > cfg.maxRockExposure)
+  if (!isFreshwater && !isOcean && in.rockExposure > cfg.maxRockExposure)
   {
     out.rejectReason = "bare_rock";
     return out;
   }
-  if (in.groundWetness < cfg.minWetness || in.groundWetness > cfg.maxWetness)
+  if (!isFreshwater && !isOcean && !isShoreline && (in.groundWetness < cfg.minWetness || in.groundWetness > cfg.maxWetness))
   {
     out.rejectReason = "wetness_out_of_range";
     return out;
@@ -541,9 +617,9 @@ FloraMicroSiteEval EvaluateMicroFloraSite(const FloraBindingRule& rule, const Fl
   // Riparian & canopy shade modulation
   double effThreshold = cfg.patchThreshold;
   double affinityScore = 1.0;
-  if (cfg.riverAffinity > 0.05)
+  if (cfg.riverAffinity > 0.05 && !isFreshwater && !isOcean)
   {
-    const double waterProx = std::max({ in.nearWaterMask, in.valleyMask * 0.85, SmoothStep(0.45, 0.85, in.groundWetness) });
+    const double waterProx = std::max({ in.nearWaterMask, in.valleyMask * 0.85, SmoothStep(0.45, 0.85, in.groundWetness), in.waterDepthM > 0.01 ? 1.0 : 0.0 });
     if (waterProx < 0.12 && standN < std::max(effThreshold, 0.72))
     {
       out.rejectReason = "not_riparian";

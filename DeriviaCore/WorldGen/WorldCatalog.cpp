@@ -737,6 +737,9 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       r.distributionMode = j.value("distribution_mode", "clustered_stand");
       r.minSpacingM = j.value("min_spacing_m", 4.0);
       r.patchScaleM = j.value("patch_scale_m", 58.0);
+      if (j.contains("preferred_biomes") && j["preferred_biomes"].is_array())
+        for (const auto& pb : j["preferred_biomes"])
+          r.preferredBiomes.push_back(pb.get<std::string>());
       if (j.contains("dist_graph_file") && j["dist_graph_file"].is_string())
       {
         r.distGraphFile = j["dist_graph_file"].get<std::string>();
@@ -757,6 +760,62 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       r.hasMicroSite = !r.distGraphJson.empty();
       if (!r.microSite.domain.empty())
         r.domain = r.microSite.domain;
+      // Ecological stratum, competitive exclusion group & stand dominance defaults (overridable in JSON)
+      std::string defaultStratum = "canopy";
+      std::string defaultExcl = "";
+      double defaultStandScale = 420.0;
+      double defaultDomShare = 0.82;
+      int defaultMaxSpecies = 2;
+      if (r.domain == "ocean" || r.distributionMode == "marine_reef")
+      {
+        defaultStratum = "marine";
+        defaultExcl = "marine_benthic";
+        defaultStandScale = 360.0;
+        defaultDomShare = 0.78;
+        defaultMaxSpecies = 2;
+      }
+      else if (r.domain == "freshwater" || r.domain == "shoreline")
+      {
+        defaultStratum = "aquatic";
+        defaultStandScale = 260.0;
+        defaultDomShare = 0.78;
+        defaultMaxSpecies = 2;
+      }
+      else if (r.distributionMode == "canopy_understory")
+      {
+        defaultStratum = "understory";
+        defaultStandScale = 280.0;
+        defaultDomShare = 0.76;
+        defaultMaxSpecies = 2;
+      }
+      else if (r.distributionMode == "sparse_pioneer")
+      {
+        defaultStratum = "specialty";
+        defaultStandScale = 340.0;
+        defaultDomShare = 0.85;
+        defaultMaxSpecies = 1;
+      }
+      else if (r.distributionMode == "monoculture_grove")
+      {
+        defaultStratum = "canopy";
+        defaultExcl = "canopy_dominant";
+        defaultStandScale = 460.0;
+        defaultDomShare = 0.96;
+        defaultMaxSpecies = 1;
+      }
+      else if (r.distributionMode != "riparian_ribbon")
+      {
+        defaultStratum = "canopy";
+        defaultExcl = "canopy_dominant";
+        defaultStandScale = 420.0;
+        defaultDomShare = 0.84;
+        defaultMaxSpecies = 2;
+      }
+      r.stratum = j.value("stratum", defaultStratum);
+      r.exclusiveGroup = j.value("exclusive_group", defaultExcl);
+      r.standScaleM = std::max(64.0, j.value("stand_scale_m", defaultStandScale));
+      r.dominantShare = std::clamp(j.value("dominant_share", defaultDomShare), 0.25, 1.0);
+      r.maxSpeciesPerChunk = std::clamp(j.value("max_species_per_chunk", defaultMaxSpecies), 1, 6);
       wg.floraRules.push_back(std::move(r));
     }
     for (const auto& j : doc.value("biome_overrides", Json::array()))
@@ -805,6 +864,7 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
   const fs::path tuningPath = root / "worldgen_tuning.json";
   if (fs::exists(tuningPath))
     wg.tuning = LoadWorldGenTuningFile(tuningPath.string());
+  RebuildFloraRegistries(wg);
   wg.contentHash = ComputeWorldGenContentHash(wg);
   return wg;
 }
@@ -879,7 +939,7 @@ void FnvEnvPred(std::uint64_t& h, const EnvPredicate& p)
 std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
 {
   std::uint64_t h = 0xcbf29ce484222325ULL;
-  FnvStr(h, "chunk_sampler_v2_smooth_multilandform");
+  FnvStr(h, "chunk_sampler_v3_stand_exclusion_aquatic");
   FnvStr(h, SerializeWorldGenTuningJson(wg.tuning));
 
   FnvInt(h, static_cast<int>(wg.lithologies.size()));
@@ -1007,6 +1067,9 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
   {
     FnvStr(h, fr.id);
     FnvStr(h, fr.domain);
+    FnvStr(h, fr.stratum);
+    FnvStr(h, fr.exclusiveGroup);
+    FnvStrVec(h, fr.preferredBiomes);
     FnvStrVec(h, fr.targetTagsAll);
     FnvStrVec(h, fr.targetTagsAny);
     FnvStrVec(h, fr.excludeTags);
@@ -1015,6 +1078,9 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvStr(h, fr.distributionMode);
     FnvDouble(h, fr.minSpacingM);
     FnvDouble(h, fr.patchScaleM);
+    FnvDouble(h, fr.standScaleM);
+    FnvDouble(h, fr.dominantShare);
+    FnvInt(h, fr.maxSpeciesPerChunk);
     FnvStr(h, fr.distGraphJson);
   }
 
@@ -1219,5 +1285,270 @@ const TerrainRule& MatchTerrainRule(const std::vector<TerrainRule>& rules, const
     return r;
   }
   return rules.empty() ? kFallback : rules.back();
+}
+
+bool IsFloatingAquaticSpecies(const FloraDef& f)
+{
+  if (HasTag(f.tags, "floating_aquatic"))
+    return true;
+  return f.id == "sacred_lotus" || f.id == "giant_waterlily" || f.id == "water_hyacinth";
+}
+
+void FloraSpeciesRegistry::Rebuild(const std::vector<FloraDef>& speciesList)
+{
+  Clear();
+  species_.reserve(speciesList.size());
+  for (const auto& f : speciesList)
+  {
+    FloraSpeciesRecord rec{};
+    rec.id = f.id;
+    rec.name = f.name;
+    rec.heightM = f.heightM;
+    rec.tags = f.tags;
+    rec.roles = f.roles;
+    rec.functionalGroups = f.functionalGroups;
+    rec.minMaturity = f.minMaturity;
+    rec.maxMaturity = f.maxMaturity;
+    rec.tool = f.tool;
+    rec.wildOrigin = f.wildOrigin;
+    rec.wildSpawnEnabled = f.wildSpawnEnabled;
+    rec.floatingAquatic = IsFloatingAquaticSpecies(f);
+    rec.trunkRgb = f.trunkRgb;
+    rec.foliageRgb = f.foliageRgb;
+    rec.accentRgb = f.accentRgb;
+    indexById_[rec.id] = species_.size();
+    species_.push_back(std::move(rec));
+  }
+}
+
+const FloraSpeciesRecord* FloraSpeciesRegistry::Find(const std::string& id) const
+{
+  const auto it = indexById_.find(id);
+  return (it != indexById_.end()) ? &species_[it->second] : nullptr;
+}
+
+bool FloraSpeciesRegistry::IsWildSpawnable(const std::string& id) const
+{
+  const auto* r = Find(id);
+  return r != nullptr && r->wildSpawnEnabled && !HasTag(r->tags, "cultivated_only");
+}
+
+bool FloraSpeciesRegistry::IsFloatingAquatic(const std::string& id) const
+{
+  const auto* r = Find(id);
+  return r != nullptr && r->floatingAquatic;
+}
+
+bool FloraSpeciesRegistry::IsClimateCompatible(const std::string& id, double tempC, double precipM) const
+{
+  const auto* r = Find(id);
+  if (!r)
+    return false;
+  FloraDef tmp{};
+  tmp.id = r->id;
+  tmp.tags = r->tags;
+  return FloraClimateCompatible(tmp, tempC, precipM);
+}
+
+void FloraDistributionRegistry::Rebuild(const std::vector<FloraBindingRule>& ruleList, const std::vector<BiomeFloraOverride>& overrideList)
+{
+  Clear();
+  rules_.reserve(ruleList.size());
+  for (size_t i = 0; i < ruleList.size(); ++i)
+  {
+    const auto& r = ruleList[i];
+    FloraRuleMeta m{};
+    m.id = r.id;
+    m.name = r.name;
+    m.domain = r.domain;
+    m.stratum = r.stratum;
+    m.exclusiveGroup = r.exclusiveGroup;
+    m.preferredBiomes = r.preferredBiomes;
+    m.targetTagsAll = r.targetTagsAll;
+    m.targetTagsAny = r.targetTagsAny;
+    m.excludeTags = r.excludeTags;
+    m.densityPerChunk = r.densityPerChunk;
+    m.distributionMode = r.distributionMode;
+    m.standScaleM = r.standScaleM;
+    m.dominantShare = r.dominantShare;
+    m.maxSpeciesPerChunk = r.maxSpeciesPerChunk;
+    m.catalogIndex = i;
+    ruleIndexById_[m.id] = rules_.size();
+    rules_.push_back(std::move(m));
+  }
+  for (const auto& ov : overrideList)
+  {
+    suppressByBiome_[ov.biomeId] = ov.suppressTags;
+    auto& mm = multsByBiome_[ov.biomeId];
+    for (const auto& kv : ov.speciesMultipliers)
+      mm[kv.first] = kv.second;
+  }
+}
+
+const FloraRuleMeta* FloraDistributionRegistry::FindRule(const std::string& id) const
+{
+  const auto it = ruleIndexById_.find(id);
+  return (it != ruleIndexById_.end()) ? &rules_[it->second] : nullptr;
+}
+
+std::vector<const FloraRuleMeta*> FloraDistributionRegistry::RulesInStratum(const std::string& stratum) const
+{
+  std::vector<const FloraRuleMeta*> out;
+  for (const auto& r : rules_)
+    if (r.stratum == stratum)
+      out.push_back(&r);
+  return out;
+}
+
+std::vector<const FloraRuleMeta*> FloraDistributionRegistry::RulesInExclusiveGroup(const std::string& exclusiveGroup) const
+{
+  std::vector<const FloraRuleMeta*> out;
+  if (exclusiveGroup.empty())
+    return out;
+  for (const auto& r : rules_)
+    if (r.exclusiveGroup == exclusiveGroup)
+      out.push_back(&r);
+  return out;
+}
+
+const std::vector<std::string>* FloraDistributionRegistry::SuppressedTagsForBiome(const std::string& biomeId) const
+{
+  const auto it = suppressByBiome_.find(biomeId);
+  return (it != suppressByBiome_.end()) ? &it->second : nullptr;
+}
+
+double FloraDistributionRegistry::SpeciesMultiplierForBiome(const std::string& biomeId, const std::string& speciesId) const
+{
+  const auto it = multsByBiome_.find(biomeId);
+  if (it == multsByBiome_.end())
+    return 1.0;
+  const auto sit = it->second.find(speciesId);
+  return (sit != it->second.end()) ? sit->second : 1.0;
+}
+
+std::vector<std::string> FloraDistributionRegistry::MatchSpeciesIdsForRule(const FloraSpeciesRegistry& speciesReg,
+                                                                           const std::string& ruleId,
+                                                                           double coarseTempC,
+                                                                           double coarsePrecipM,
+                                                                           const std::string& biomeId,
+                                                                           bool checkClimate) const
+{
+  std::vector<std::string> out;
+  const auto* rule = FindRule(ruleId);
+  if (!rule)
+    return out;
+  const auto* sup = biomeId.empty() ? nullptr : SuppressedTagsForBiome(biomeId);
+  for (const auto& sp : speciesReg.All())
+  {
+    if (!sp.wildSpawnEnabled || HasTag(sp.tags, "cultivated_only") || HasTag(sp.tags, "deadwood"))
+      continue;
+    if (checkClimate && rule->domain != "ocean" && !speciesReg.IsClimateCompatible(sp.id, coarseTempC, coarsePrecipM))
+      continue;
+    bool ok = true;
+    for (const auto& t : rule->targetTagsAll)
+    {
+      if (!HasTag(sp.tags, t))
+      {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok)
+      continue;
+    if (!rule->targetTagsAny.empty())
+    {
+      bool anyOk = false;
+      for (const auto& t : rule->targetTagsAny)
+      {
+        if (HasTag(sp.tags, t))
+        {
+          anyOk = true;
+          break;
+        }
+      }
+      if (!anyOk)
+        continue;
+    }
+    for (const auto& t : rule->excludeTags)
+    {
+      if (HasTag(sp.tags, t))
+      {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && sup)
+    {
+      for (const auto& t : *sup)
+      {
+        if (HasTag(sp.tags, t))
+        {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (ok)
+      out.push_back(sp.id);
+  }
+  return out;
+}
+
+void FloraModelRegistry::Rebuild(const std::vector<FloraDef>& speciesList)
+{
+  Clear();
+  entries_.reserve(speciesList.size());
+  for (const auto& f : speciesList)
+  {
+    FloraModelEntry e{};
+    e.speciesId = f.id;
+    e.grammar = f.grammar;
+    e.morphGraphFile = f.morphGraphFile;
+    e.morphGraphJson = f.morphGraphJson;
+    e.preferMorphGraph = f.preferMorphGraph;
+    e.isFallback = f.morphGraphIsFallback;
+    e.targetHeightM = f.heightM;
+    indexBySpecies_[e.speciesId] = entries_.size();
+    entries_.push_back(std::move(e));
+  }
+}
+
+const FloraModelEntry* FloraModelRegistry::Find(const std::string& speciesId) const
+{
+  const auto it = indexBySpecies_.find(speciesId);
+  return (it != indexBySpecies_.end()) ? &entries_[it->second] : nullptr;
+}
+
+std::string FloraModelRegistry::ResolveGraphJson(const std::string& speciesId) const
+{
+  const auto* e = Find(speciesId);
+  return e ? e->morphGraphJson : std::string{};
+}
+
+void FloraModelRegistry::RegisterOverride(const std::string& speciesId, const std::string& morphGraphJson, bool preferMorph)
+{
+  const auto it = indexBySpecies_.find(speciesId);
+  if (it != indexBySpecies_.end())
+  {
+    auto& e = entries_[it->second];
+    e.morphGraphJson = morphGraphJson;
+    e.preferMorphGraph = preferMorph;
+    e.isFallback = false;
+    return;
+  }
+  FloraModelEntry e{};
+  e.speciesId = speciesId;
+  e.morphGraphJson = morphGraphJson;
+  e.preferMorphGraph = preferMorph;
+  e.isFallback = false;
+  indexBySpecies_[e.speciesId] = entries_.size();
+  entries_.push_back(std::move(e));
+}
+
+void RebuildFloraRegistries(WorldGenCatalogs& wg)
+{
+  wg.floraSpeciesRegistry.Rebuild(wg.flora);
+  wg.floraDistributionRegistry.Rebuild(wg.floraRules, wg.biomeFloraOverrides);
+  wg.floraModelRegistry.Rebuild(wg.flora);
 }
 } // namespace Derivia::WorldGen
