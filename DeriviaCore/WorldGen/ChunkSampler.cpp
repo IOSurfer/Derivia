@@ -3743,14 +3743,14 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
 
       if (!pools.empty() && totalWeight > 0.0)
       {
-        const int gridN = (chunkSize <= 140.0) ? 11 : ((chunkSize <= 280.0) ? 17 : 21);
+        const int gridN = (chunkSize <= 140.0) ? 13 : ((chunkSize <= 280.0) ? 19 : 22);
         const double cellSz = chunkSize / static_cast<double>(gridN);
         // Derive canopy cover directly from the summed active woody rule densities instead of a climate-blind constant,
-        // so dense forests stay lush while savannas/steppes/deserts match LOD0 density cleanly.
-        const double dryCover = std::clamp(totalDryWeight / 78.0, 0.0, 0.94);
-        const double wetCover = std::clamp(totalWeight / 78.0, 0.0, 0.96);
+        // so dense forests and monoculture bamboo seas stay lush while savannas/steppes/deserts match LOD0 density cleanly.
+        const double dryCover = std::clamp(totalDryWeight / 72.0, 0.0, 0.98);
+        const double wetCover = std::clamp(totalWeight / 72.0, 0.0, 0.98);
         const bool isMacroLod = (chunkSize > 140.0);
-        const float sizeBoost = isMacroLod ? 1.10f : 1.0f;
+        const float sizeBoost = isMacroLod ? 1.12f : 1.0f;
         const std::uint64_t impSeed = HashU64(regionSeed ^ 0x494D504F53544F52ULL ^ (static_cast<std::uint64_t>(cx) * 73856093ULL) ^ (static_cast<std::uint64_t>(cz) * 19349663ULL)
                                               ^ static_cast<std::uint64_t>(gridN * 83492791ULL));
 
@@ -3759,10 +3759,10 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
         standFbm.lacunarity = 2.0;
         standFbm.gain = 0.5;
 
-        cd.impostors.reserve(std::min<size_t>(360, static_cast<size_t>(gridN * gridN)));
-        for (int gz = 0; gz < gridN && cd.impostors.size() < 360; ++gz)
+        cd.impostors.reserve(std::min<size_t>(480, static_cast<size_t>(gridN * gridN)));
+        for (int gz = 0; gz < gridN && cd.impostors.size() < 480; ++gz)
         {
-          for (int gx = 0; gx < gridN && cd.impostors.size() < 360; ++gx)
+          for (int gx = 0; gx < gridN && cd.impostors.size() < 480; ++gx)
           {
             const std::uint64_t cellSeed = HashU64(impSeed ^ static_cast<std::uint64_t>(gz * 131 + gx * 977));
             const double jx = 0.12 + 0.76 * Hash01(cellSeed, gx, gz + 11);
@@ -3863,7 +3863,8 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
             const double maturity = fl.minMaturity + Hash01(cellSeed, gx + 5, gz + 23) * matSpan;
             const float hM = static_cast<float>(std::clamp(fl.heightM * maturity * sizeBoost, 2.6, 36.0));
             const bool isConifer = HasTag(fl.tags, "conifer") || HasTag(fl.tags, "pine") || HasTag(fl.tags, "spruce") || HasTag(fl.tags, "fir") || HasTag(fl.tags, "redwood");
-            const float rM = hM * (isConifer ? 0.34f : 0.44f);
+            const bool isBamboo = HasTag(fl.tags, "bamboo");
+            const float rM = hM * (isBamboo ? 0.56f : (isConifer ? 0.34f : 0.44f));
             const float sink = rM * static_cast<float>(std::clamp(tanSlope * 0.48, 0.08, 0.55));
 
             ChunkImpostorInstance inst{};
@@ -4389,9 +4390,11 @@ void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& fra
       const std::uint64_t ruleHash = HashString64(rule.id);
       const double ruleHashOff = static_cast<double>(HashU64(ruleHash) & 4095ULL) * 0.13;
       const double macroDensityScale = hasDistGraph ? std::clamp(0.32 + 0.92 * macroSuit, 0.18, 1.35) : 1.0;
-      const double attemptMult = isAquaticLike ? 3.5 : (isUnder ? 1.25 : 1.35);
-      const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale * attemptMult)), 8, 220);
-      const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale)), 2, 95);
+      const double attemptMult = isAquaticLike ? 3.5 : (isMono ? 2.4 : (isUnder ? 1.25 : 1.35));
+      const int maxRuleCap = isMono ? 260 : 120;
+      const int maxRuleAttempts = isMono ? 560 : 240;
+      const int attempts = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale * attemptMult)), 8, maxRuleAttempts);
+      const int capForRule = std::clamp(static_cast<int>(std::round(rule.densityPerChunk * wFloraMult * macroDensityScale)), 2, maxRuleCap);
       int placedForRule = 0;
 
       // Build biome-weighted candidate table so biome-native species (e.g. moso_bamboo in bamboo_highland) lead stands

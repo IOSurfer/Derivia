@@ -460,6 +460,30 @@ void AddKelpRibbon(std::vector<MorphTri>& tris, const Vec3& pos, double sz, doub
   }
 }
 
+void AddBambooLeafSpray(std::vector<MorphTri>& tris, const Vec3& pos, double sz, double aspectY, Rgb col, Rgb tipCol, SplitMixRng& rng, int sprays = 6)
+{
+  const int n = std::clamp(sprays, 3, 8);
+  const double baseYaw = rng.Range(0.0, kTau);
+  for (int i = 0; i < n; ++i)
+  {
+    const double ang = baseYaw + kTau * static_cast<double>(i) / static_cast<double>(n) + rng.Range(-0.22, 0.22);
+    const double len = sz * rng.Range(0.82, 1.24);
+    const double w = len * rng.Range(0.24, 0.34);
+    const double rise = len * aspectY * rng.Range(0.08, 0.30);
+    const double droop = len * aspectY * rng.Range(0.06, 0.24);
+    const Vec3 out(std::cos(ang), 0.0, std::sin(ang));
+    const Vec3 side(-std::sin(ang), 0.0, std::cos(ang));
+    const Vec3 mid = pos + out * (len * 0.52) + Vec3(0.0, rise, 0.0);
+    const Vec3 tip = pos + out * len + Vec3(0.0, rise - droop, 0.0);
+    const Rgb cBase = Darken(col, static_cast<float>(rng.Range(0.0, 0.10)));
+    const Rgb cTip = LerpRgb(col, tipCol, static_cast<float>(rng.Range(0.45, 0.92)));
+    const Rgb cUnder = Darken(cBase, 0.16f);
+    // Feathered lance-leaf fan: base -> mid-left/mid-right -> drooping tip
+    PushDoubleSidedTri(tris, pos, mid - side * w, mid + side * w, cBase, cUnder);
+    PushDoubleSidedTri(tris, mid - side * w, mid + side * w, tip, cTip, Darken(cTip, 0.14f));
+  }
+}
+
 void AddPitcherTrap(std::vector<MorphTri>& tris, const Vec3& pos, double sz, double aspectY, Rgb col, Rgb tipCol, SplitMixRng& rng)
 {
   const Vec3 top = pos - Vec3(0.0, sz * 0.25, 0.0);
@@ -1973,9 +1997,13 @@ FloraMorphMeshResult FloraMorphologyEngine::EvaluateGraph(const std::string& gra
           {
             AddHangingVine(payload.tris, anc.pos, sK * ay, localCol, tipCol, rng, isLod1 ? 2 : 3);
           }
-          else if (shape == "broad_blade" || shape == "bamboo_tuft")
+          else if (shape == "broad_blade")
           {
-            AddPalmOrFernFronds(payload.tris, anc.pos, sK * (shape == "bamboo_tuft" ? 0.68 : 0.85), ay, localCol, tipCol, rng, isLod1 ? 4 : 6, false);
+            AddPalmOrFernFronds(payload.tris, anc.pos, sK * 0.85, ay, localCol, tipCol, rng, isLod1 ? 4 : 6, false);
+          }
+          else if (shape == "bamboo_tuft")
+          {
+            AddBambooLeafSpray(payload.tris, anc.pos, sK * 0.95, ay, localCol, tipCol, rng, isLod1 ? 3 : 6);
           }
           else if (shape == "flower_rosette")
           {
@@ -2865,16 +2893,17 @@ std::string FloraMorphologyEngine::BuildFallbackGraphJson(const FloraFallbackSpe
   }
   else if (g == "bamboo_culm")
   {
+    const bool tallGrove = (h >= 4.0);
     addNode(skel,
             "ClumpArray",
-            { { "stem_count", 6 + static_cast<int>(spU(1) * 4.0) },
-              { "clump_radius_m", std::clamp(0.12 * h, 0.35, 1.35) },
+            { { "stem_count", tallGrove ? (12 + static_cast<int>(spU(1) * 4.0)) : (8 + static_cast<int>(spU(1) * 4.0)) },
+              { "clump_radius_m", tallGrove ? std::clamp(0.22 * h, 1.45, 2.75) : std::clamp(0.18 * h, 0.45, 1.25) },
               { "height_m", std::max(1.2, h) },
-              { "height_variance", 0.24 },
-              { "base_radius", std::clamp(0.011 * h, 0.03, 0.12) },
-              { "top_radius", std::clamp(0.004 * h, 0.012, 0.045) },
-              { "splay_angle_deg", 10.0 + 8.0 * spU(2) },
-              { "arch_droop", 0.16 + 0.12 * spU(3) },
+              { "height_variance", 0.22 },
+              { "base_radius", std::clamp(0.0085 * h, 0.032, 0.105) },
+              { "top_radius", std::clamp(0.0030 * h, 0.012, 0.036) },
+              { "splay_angle_deg", tallGrove ? (6.5 + 3.5 * spU(2)) : (11.0 + 6.0 * spU(2)) },
+              { "arch_droop", tallGrove ? (0.10 + 0.06 * spU(3)) : (0.14 + 0.08 * spU(3)) },
               { "internode_rings", true },
               { "steps", 6 },
               { "segments", 5 },
@@ -2883,8 +2912,8 @@ std::string FloraMorphologyEngine::BuildFallbackGraphJson(const FloraFallbackSpe
               { "tip_bark_color", leaf } });
     foliageShape = "bamboo_tuft";
     attach = "nodes";
-    foliageSize = std::max(0.35, 0.15 * h);
-    aspect = 0.85;
+    foliageSize = tallGrove ? std::max(1.55, 0.24 * h) : std::max(0.55, 0.22 * h);
+    aspect = 0.72;
   }
   // =========================================================================
   // 6. CACTI, AGAVES, YUCCAS & SUCCULENTS (4 Distinct Silhouettes)
