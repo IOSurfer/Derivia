@@ -1759,10 +1759,48 @@ struct CachedHeightGraph
 {
   ParsedGraph pg;
   ValidationResult vr;
+  std::unordered_map<std::string, CompiledExpr> compiledExprs;
 };
 
 std::mutex s_heightGraphCacheMutex;
-std::unordered_map<std::string, CachedHeightGraph> s_heightGraphCache;
+std::unordered_map<std::string, std::shared_ptr<const CachedHeightGraph>> s_heightGraphCache;
+
+bool ExpandMacros(ParsedGraph& pg, std::string& outErr, int maxDepth = 4);
+ValidationResult ValidateParsed(const ParsedGraph& pg);
+
+std::shared_ptr<const CachedHeightGraph> GetOrCompileCachedGraph(const std::string& graphJson)
+{
+  {
+    std::lock_guard<std::mutex> lk(s_heightGraphCacheMutex);
+    auto it = s_heightGraphCache.find(graphJson);
+    if (it != s_heightGraphCache.end())
+      return it->second;
+  }
+  auto cg = std::make_shared<CachedHeightGraph>();
+  cg->pg = ParseGraph(graphJson);
+  std::string expErr;
+  ExpandMacros(cg->pg, expErr);
+  cg->vr = ValidateParsed(cg->pg);
+  for (const auto& nd : cg->pg.nodes)
+  {
+    if (nd.type == "CustomExpr")
+    {
+      const auto* def = FindNodeDef(nd.type);
+      const std::string expr = GetStringParam(nd, def, "expr", "a + b * p1");
+      CompiledExpr ce;
+      std::string exprErr;
+      if (CompileExpr(expr, ce, exprErr))
+        cg->compiledExprs.emplace(nd.id, std::move(ce));
+    }
+  }
+  std::lock_guard<std::mutex> lk(s_heightGraphCacheMutex);
+  if (s_heightGraphCache.size() >= 512)
+    s_heightGraphCache.clear();
+  auto& slot = s_heightGraphCache[graphJson];
+  if (!slot)
+    slot = cg;
+  return slot;
+}
 
 void ClearHeightGraphCache()
 {
@@ -1976,7 +2014,7 @@ bool ParseMacroJson(const std::string& raw, MacroDef& out, std::string& err)
   return true;
 }
 
-bool ExpandMacros(ParsedGraph& pg, std::string& outErr, int maxDepth = 4)
+bool ExpandMacros(ParsedGraph& pg, std::string& outErr, int maxDepth)
 {
   if (!pg.ok)
     return true; // Let ValidateParsed report JSON parse error.
@@ -2803,7 +2841,8 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
                        int res,
                        std::uint64_t seed,
                        const MacroSampleFn& sampleMacro,
-                       double verticalScale)
+                       double verticalScale,
+                       const std::unordered_map<std::string, CompiledExpr>* precompiledExprs = nullptr)
 {
   const auto tStart = std::chrono::steady_clock::now();
   EvalState es;
@@ -3560,13 +3599,26 @@ EvalState ExecuteGraph(const ParsedGraph& pg,
       const auto* b = getScalarIn(nid, "b");
       const auto* c = getScalarIn(nid, "c");
       const auto* d = getScalarIn(nid, "d");
-      const std::string expr = GetStringParam(n, def, "expr", "a + b * p1");
       const double p1 = GetDoubleParam(n, def, "p1", 1.0);
       const double p2 = GetDoubleParam(n, def, "p2", 0.0);
-      CompiledExpr ce;
+      const CompiledExpr* cePtr = nullptr;
+      CompiledExpr localCe;
       std::string exprErr;
-      if (CompileExpr(expr, ce, exprErr))
+      if (precompiledExprs)
       {
+        auto cit = precompiledExprs->find(nid);
+        if (cit != precompiledExprs->end())
+          cePtr = &cit->second;
+      }
+      if (!cePtr)
+      {
+        const std::string expr = GetStringParam(n, def, "expr", "a + b * p1");
+        if (CompileExpr(expr, localCe, exprErr))
+          cePtr = &localCe;
+      }
+      if (cePtr)
+      {
+        const CompiledExpr& ce = *cePtr;
         for (int iz = 0; iz < stride; ++iz)
         {
           const double wz = z0 + iz * step;
@@ -5354,44 +5406,44 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
   if (graphJson.empty() || res < 4)
     return false;
 
-  CachedHeightGraph cached;
-  {
-    std::lock_guard<std::mutex> lk(s_heightGraphCacheMutex);
-    auto it = s_heightGraphCache.find(graphJson);
-    if (it != s_heightGraphCache.end())
-    {
-      cached = it->second;
-    }
-    else
-    {
-      CachedHeightGraph cg;
-      cg.pg = ParseGraph(graphJson);
-      std::string expErr;
-      ExpandMacros(cg.pg, expErr);
-      cg.vr = ValidateParsed(cg.pg);
-      if (s_heightGraphCache.size() > 32)
-        s_heightGraphCache.clear();
-      s_heightGraphCache[graphJson] = cg;
-      cached = std::move(cg);
-    }
-  }
-  if (!cached.vr.ok)
+  const auto cachedPtr = GetOrCompileCachedGraph(graphJson);
+  if (!cachedPtr || !cachedPtr->vr.ok)
     return false;
+  const CachedHeightGraph& cached = *cachedPtr;
 
   const double step = spanM / static_cast<double>(res);
-  int neededHalo = 1; // +1 cell for exact central-difference border normal gradient
-  for (const auto& nd : cached.pg.nodes)
+  // Exact topological DAG maximum halo along any data path (avoids over-summing parallel macro warps!).
+  std::unordered_map<std::string, int> nodeHalo;
+  nodeHalo.reserve(cached.pg.nodes.size());
+  int maxPathHalo = 0;
+  for (const auto& nid : cached.vr.topoOrder)
   {
+    int inMax = 0;
+    for (const auto& e : cached.pg.edges)
+    {
+      if (e.toNode == nid)
+      {
+        auto it = nodeHalo.find(e.fromNode);
+        if (it != nodeHalo.end())
+          inMax = std::max(inMax, it->second);
+      }
+    }
+    const auto& nd = cached.pg.nodes[cached.pg.nodeIndex.at(nid)];
     const auto* def = FindNodeDef(nd.type);
+    int selfHalo = 0;
     if (nd.type == "ThermalTalus2D")
-      neededHalo += 2 * std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
+      selfHalo = 2 * std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
     else if (nd.type == "AlluvialSmooth2D")
-      neededHalo += std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
+      selfHalo = std::clamp(GetIntParam(nd, def, "iterations", 2), 0, 8);
     else if (nd.type == "DomainWarp2D")
-      neededHalo += static_cast<int>(std::ceil(std::max(0.0, GetDoubleParam(nd, def, "warp_amp", 0.0)) / std::max(0.5, step))) + 1;
+      selfHalo = static_cast<int>(std::ceil(std::max(0.0, GetDoubleParam(nd, def, "warp_amp", 0.0)) / std::max(0.5, step))) + 1;
     else if (nd.type == "InputSlope")
-      neededHalo += 1;
+      selfHalo = 1;
+    const int tot = inMax + selfHalo;
+    nodeHalo[nid] = tot;
+    maxPathHalo = std::max(maxPathHalo, tot);
   }
+  const int neededHalo = 1 + maxPathHalo;
   const int halo = std::clamp(std::max(haloCells, neededHalo), 0, 16);
   const int evalRes = std::clamp(res + 2 * halo, 8, 112);
   const int effHalo = (evalRes - res) / 2;
@@ -5399,7 +5451,7 @@ bool RuleGraphEngine::EvaluateHeightGrid(const std::string& graphJson,
   const double cx = x0 + spanM * 0.5;
   const double cz = z0 + spanM * 0.5;
 
-  const EvalState es = ExecuteGraph(cached.pg, cached.vr, cx, cz, evalSpan, evalRes, seed, sampleMacro, verticalScale);
+  const EvalState es = ExecuteGraph(cached.pg, cached.vr, cx, cz, evalSpan, evalRes, seed, sampleMacro, verticalScale, &cached.compiledExprs);
   const ScalarGrid* hGrid = (!es.outHeightKey.empty() && es.scalars.count(es.outHeightKey)) ? &es.scalars.at(es.outHeightKey) : nullptr;
   if (!hGrid)
     return false;
@@ -5930,26 +5982,11 @@ SurfaceGridResult RuleGraphEngine::EvaluateSurfaceGrid(const std::string& graphJ
     return res;
   }
 
-  ParsedGraph pg;
-  ValidationResult vr;
-  {
-    std::lock_guard<std::mutex> lk(s_heightGraphCacheMutex);
-    auto it = s_heightGraphCache.find(graphJson);
-    if (it != s_heightGraphCache.end())
-    {
-      pg = it->second.pg;
-      vr = it->second.vr;
-    }
-    else
-    {
-      pg = ParseGraph(graphJson);
-      std::string expErr;
-      ExpandMacros(pg, expErr);
-      vr = ValidateParsed(pg);
-      if (s_heightGraphCache.size() < 256)
-        s_heightGraphCache.emplace(graphJson, CachedHeightGraph{ pg, vr });
-    }
-  }
+  const auto cachedPtr = GetOrCompileCachedGraph(graphJson);
+  if (!cachedPtr)
+    return res;
+  const ParsedGraph& pg = cachedPtr->pg;
+  const ValidationResult& vr = cachedPtr->vr;
 
   res.errors = vr.errors;
   res.warnings = vr.warnings;

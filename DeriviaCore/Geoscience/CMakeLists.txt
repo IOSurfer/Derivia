@@ -51,9 +51,11 @@ add_library(DeriviaWorldGen STATIC
   ../WorldGen/PlanetAtlas.cpp
   ../WorldGen/CellSimulation.cpp
   ../WorldGen/ChunkSampler.cpp
+  ../WorldGen/ChunkFloraSpawns.cpp
   ../WorldGen/PlanetSnapshotIO.cpp
   ../WorldGen/ChunkDiskCache.cpp
   ../WorldGen/FloraMorphology.cpp
+  ../WorldGen/FloraMorphologyRecipes.cpp
   ../WorldGen/FloraDistribution.cpp
 )
 target_link_libraries(DeriviaWorldGen PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)

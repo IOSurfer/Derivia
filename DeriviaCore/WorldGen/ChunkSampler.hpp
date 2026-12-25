@@ -201,6 +201,20 @@ struct ChunkImpostorInstance
   float tint = 0.5f;    ///< Per-instance variation seed in [0, 1].
 };
 
+/// Compact near-field GPU groundcover tuft (meadow grass / steppe tuft / forest fern / moss-sedge) generated in C++.
+struct ChunkGroundcoverInstance
+{
+  float lx = 0.0f;        ///< Chunk-local X (m).
+  float y = 0.0f;         ///< World Y grounded on terrain surface (m).
+  float lz = 0.0f;        ///< Chunk-local Z (m).
+  float scale = 1.0f;     ///< Tuft scale multiplier.
+  float yaw = 0.0f;       ///< World heading around vertical axis (rad).
+  float r = 0.30f;        ///< Biome-tinted sRGB red in [0, 1].
+  float g = 0.58f;        ///< Biome-tinted sRGB green in [0, 1].
+  float b = 0.26f;        ///< Biome-tinted sRGB blue in [0, 1].
+  std::uint8_t style = 0; ///< 0=meadow_grass, 1=steppe_tuft, 2=forest_fern, 3=moss_sedge.
+};
+
 /// Engine-agnostic chunk heightfield, per-vertex attributes, and deterministic spawn list.
 struct ChunkData
 {
@@ -275,6 +289,7 @@ struct ChunkData
   SampleDetail midDetail{};
   std::vector<ChunkSpawnInstance> spawns;
   std::vector<ChunkImpostorInstance> impostors;
+  std::vector<ChunkGroundcoverInstance> groundcover;
 };
 
 /// Compute biome- & landform-aware river/lake water tint (sRGB, harmonious with shallow ocean).
@@ -368,4 +383,10 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
 
 /// Populate deterministic chunk spawns (flora, outcrops, vibe props, wonder props) from an already-sampled ChunkData heightgrid.
 void PopulateChunkSpawns(const WorldTerrainContext& ctx, const TangentFrame& frame, ChunkData& cd, double reliefScale, std::uint64_t regionSeed);
+
+/// Populate far-field octahedral canopy impostors aligned with competitive stand exclusion.
+void PopulateChunkImpostors(const WorldTerrainContext& ctx, const TangentFrame& frame, ChunkData& cd, std::uint64_t regionSeed, bool includeSpawns);
+
+/// Populate lightweight near-field GPU instanced groundcover tufts (grass / ferns / moss) for LOD0 chunks.
+void PopulateChunkGroundcover(const WorldTerrainContext& ctx, ChunkData& cd, std::uint64_t regionSeed);
 } // namespace Derivia::WorldGen
