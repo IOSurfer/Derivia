@@ -381,7 +381,7 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
       }
       if (j.contains("interactable") && j["interactable"].is_object())
         f.tool = j["interactable"].value("tool", "axe");
-      f.preferMorphGraph = j.value("prefer_morph_graph", false);
+      f.preferMorphGraph = j.value("prefer_morph_graph", true);
       f.wildOrigin = j.value("wild_origin", "wild_native");
       f.wildSpawnEnabled = j.value("wild_spawn_enabled", f.wildOrigin != "cultivated_only") && !HasTag(f.tags, "cultivated_only");
       auto readRgb = [&](const char* key, std::array<float, 3>& dst)

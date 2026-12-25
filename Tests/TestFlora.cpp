@@ -86,7 +86,7 @@ TEST_CASE("FloraMorphology DAG validation catches cycles, missing outputs, and b
 TEST_CASE("FloraMorphology evaluates all 12 built-in presets deterministically with LOD reduction", "[worldgen][flora][morph]")
 {
   const auto defs = FloraMorphologyEngine::GetNodeDefs();
-  REQUIRE(defs.size() == 10);
+  REQUIRE(defs.size() == 13);
 
   const auto presetIds = FloraMorphologyEngine::GetPresetIds();
   REQUIRE(presetIds.size() == 12);
@@ -128,10 +128,13 @@ TEST_CASE("FloraMorphology evaluates all 12 built-in presets deterministically w
   }
 }
 
-TEST_CASE("FloraMorphology covers all 16 foliage primitives, SkeletonMerge, GeometryMerge, and DeformModifier", "[worldgen][flora][morph]")
+TEST_CASE("FloraMorphology covers all 28 foliage primitives, 10 accents, 3 new skeleton nodes, SkeletonMerge, GeometryMerge, and DeformModifier", "[worldgen][flora][morph]")
 {
-  const std::vector<std::string> shapes = { "icosa_puff",   "tiered_cone", "palm_frond",     "fern_frond",  "canopy_umbrella", "succulent_pad", "mushroom_cap", "crystal_shard",
-                                            "hanging_vine", "broad_blade", "flower_rosette", "bamboo_tuft", "coral_fan",       "kelp_ribbon",   "pitcher_trap", "spiral_cone" };
+  const std::vector<std::string> shapes = {
+    "icosa_puff",     "tiered_cone", "palm_frond",    "fern_frond",     "canopy_umbrella", "succulent_pad", "mushroom_cap",  "crystal_shard",  "hanging_vine", "broad_blade",
+    "flower_rosette", "bamboo_tuft", "coral_fan",     "kelp_ribbon",    "pitcher_trap",    "spiral_cone",   "layered_bough", "drooping_bough", "needle_plume", "leaf_cluster",
+    "pagoda_tier",    "cereal_ear",  "banana_paddle", "fan_palm_frond", "agave_sword",     "lily_pad",      "cattail_spike", "cushion_dome",
+  };
 
   for (const auto& shp : shapes)
   {
@@ -454,6 +457,40 @@ TEST_CASE("FloraMorphology BuildFallbackGraphJson produces grounded finite meshe
   REQUIRE(coralMesh.ok);
   REQUIRE(coralMesh.isGrounded);
   REQUIRE(coralMesh.triCount > 16);
+
+  // Verify the 3 new skeleton nodes (ClumpArray, PhyllotaxisRosette, VineClimber) + new accent shapes
+  const std::vector<std::pair<std::string, std::string>> iconicIds = {
+    { "baobab_giant", "broadleaf_space_colonization" },
+    { "scots_pine", "conifer_weber_penn" },
+    { "atlas_cedar", "conifer_weber_penn" },
+    { "moso_bamboo", "bamboo_culm" },
+    { "bread_wheat", "wetland_reed" },
+    { "sacred_lotus", "fern_rosette" },
+    { "sisal_agave", "cactus_columnar" },
+    { "sweet_potato_vine", "shrub_lsystem" },
+    { "sunflower_crop", "shrub_lsystem" },
+    { "true_lavender", "shrub_lsystem" },
+    { "wild_banana_musa", "palm_frond" },
+    { "carnauba_wax_palm", "palm_frond" },
+    { "scarlet_amanita", "fungi_cluster" },
+    { "bleached_snag", "vine_deadwood" },
+  };
+  for (const auto& [spId, spGram] : iconicIds)
+  {
+    FloraFallbackSpec s{};
+    s.id = spId;
+    s.grammar = spGram;
+    s.heightM = (spId == "baobab_giant" || spId == "scots_pine" || spId == "atlas_cedar") ? 14.0 : 2.2;
+    const auto gJ = FloraMorphologyEngine::BuildFallbackGraphJson(s);
+    const auto m0 = FloraMorphologyEngine::EvaluateGraph(gJ, 1234ULL, 0);
+    const auto m1 = FloraMorphologyEngine::EvaluateGraph(gJ, 1234ULL, 1);
+    REQUIRE(m0.ok);
+    REQUIRE(m0.allFinite);
+    REQUIRE(m0.isGrounded);
+    REQUIRE(m0.triCount > 16);
+    REQUIRE(m1.ok);
+    REQUIRE(m1.triCount <= m0.triCount);
+  }
 }
 
 TEST_CASE("FloraClimateCompatible enforces thermal belt and arid-vs-wetland guards", "[worldgen][flora][catalog]")
