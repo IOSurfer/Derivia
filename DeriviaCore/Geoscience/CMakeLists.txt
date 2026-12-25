@@ -57,6 +57,7 @@ add_library(DeriviaWorldGen STATIC
   ../WorldGen/FloraMorphology.cpp
   ../WorldGen/FloraMorphologyRecipes.cpp
   ../WorldGen/FloraDistribution.cpp
+  ../WorldGen/WeatherSystem.cpp
 )
 target_link_libraries(DeriviaWorldGen PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 
@@ -66,7 +67,7 @@ target_link_libraries(DeriviaSim PRIVATE DeriviaRuntime spdlog::spdlog CLI11::CL
 if(DERIVIA_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   include(Catch)
-  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestSpatial.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp ../../Tests/TestFlora.cpp)
+  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestSpatial.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp ../../Tests/TestFlora.cpp ../../Tests/TestWeather.cpp)
   target_link_libraries(GeoTests PRIVATE DeriviaRuntime DeriviaWorldGen Catch2::Catch2WithMain)
   catch_discover_tests(GeoTests WORKING_DIRECTORY "${DERIVIA_ROOT_DIR}")
   add_test(NAME SimExample COMMAND DeriviaSim --config ${DERIVIA_ROOT_DIR}/Data/example.json --data ${DERIVIA_ROOT_DIR}/Data --output ${CMAKE_CURRENT_BINARY_DIR}/example-output.json)
