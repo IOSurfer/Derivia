@@ -272,7 +272,7 @@ TEST_CASE("StructureSystem Beardifier levels template pads and preserves viaduct
     CHECK(minY == Catch::Approx(tmpl->anchorPlayY).margin(0.08));
   }
 
-  // 2) Viaduct middle span MUST NOT fill the terrain/river bed up to deckY.
+  // 2) Viaduct middle span MUST NOT fill the terrain/river bed up to deckY and must keep smooth longitudinal grade.
   if (viaduct != nullptr)
   {
     const TangentFrame frame = BuildTangentFrame(grid, viaduct->cellId, kRadiusM, kHScale);
@@ -280,7 +280,18 @@ TEST_CASE("StructureSystem Beardifier levels template pads and preserves viaduct
     double sx = 0.0, sz = 0.0;
     ProjectSphereToLocal(frame, viaduct->sphereDir, sx, sz);
     const SampleDetail midDet = SampleAuthoritativeSurface(ctx, frame, sx, sz, 1.15, rSeed);
-    CHECK(midDet.height < viaduct->anchorPlayY - 1.0);
+    CHECK(midDet.height < viaduct->anchorPlayY - 1.5);
+    REQUIRE(viaduct->splineControlDirs.size() >= 3);
+    REQUIRE(viaduct->splineControlPlayY.size() == viaduct->splineControlDirs.size());
+    for (size_t k = 0; k + 1 < viaduct->splineControlDirs.size(); ++k)
+    {
+      double ax = 0.0, az = 0.0, bx = 0.0, bz = 0.0;
+      ProjectSphereToLocal(frame, viaduct->splineControlDirs[k], ax, az);
+      ProjectSphereToLocal(frame, viaduct->splineControlDirs[k + 1], bx, bz);
+      const double hDist = std::max(1.0, std::hypot(bx - ax, bz - az));
+      const double grade = std::abs(viaduct->splineControlPlayY[k + 1] - viaduct->splineControlPlayY[k]) / hDist;
+      CHECK(grade <= 0.18);
+    }
   }
 }
 

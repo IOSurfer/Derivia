@@ -944,7 +944,7 @@ void FnvEnvPred(std::uint64_t& h, const EnvPredicate& p)
 std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
 {
   std::uint64_t h = 0xcbf29ce484222325ULL;
-  FnvStr(h, "chunk_sampler_v4_structures_beardifier");
+  FnvStr(h, "chunk_sampler_v5_structures_river_viaduct");
   FnvStr(h, SerializeWorldGenTuningJson(wg.tuning));
 
   FnvInt(h, static_cast<int>(wg.lithologies.size()));

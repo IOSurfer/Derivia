@@ -221,6 +221,146 @@ Math::Vec LocalToUnitSphere(const TangentFrame& frame, double wx, double wz)
 {
   return LocalToSphereDir(frame, wx, wz);
 }
+
+struct RiverChannelHit
+{
+  double centerX = 0.0;
+  double centerZ = 0.0;
+  double flowX = 1.0;
+  double flowZ = 0.0;
+  double halfWaterW = 12.0;
+  double waterSurfaceY = 0.0;
+  double maxDepthM = 0.0;
+};
+
+template <typename SampleFn>
+bool FindActiveRiverChannel(const SampleFn& samplePre,
+                            const TangentFrame& tf,
+                            std::uint64_t regionSeed,
+                            double fx,
+                            double fz,
+                            double vx,
+                            double vz,
+                            bool requireLiquid,
+                            RiverChannelHit& outHit)
+{
+  const double chordLen = std::hypot(vx, vz);
+  if (chordLen < 10.0)
+    return false;
+  const double cDirX = vx / chordLen;
+  const double cDirZ = vz / chordLen;
+  const double cPerpX = -cDirZ;
+  const double cPerpZ = cDirX;
+
+  static const std::array<double, 3> kStations = { 0.50, 0.35, 0.65 };
+  bool found = false;
+  double bestDepth = -1.0;
+  double bestMask = -1.0;
+  double bestX = 0.0;
+  double bestZ = 0.0;
+  SampleDetail bestSd{};
+
+  for (double tSt : kStations)
+  {
+    const double baseX = fx + vx * tSt;
+    const double baseZ = fz + vz * tSt;
+    for (double s = -240.0; s <= 240.0; s += 16.0)
+    {
+      const double px = baseX + cPerpX * s;
+      const double pz = baseZ + cPerpZ * s;
+      const SampleDetail sd = samplePre(tf, px, pz, regionSeed);
+      const bool ok = requireLiquid ? (sd.waterType == 2 && sd.waterDepthM >= 0.14f && sd.iceMask < 0.35f) : (sd.waterDepthM >= 0.04f || sd.riverMask >= 0.25f);
+      if (!ok)
+        continue;
+      const double d = static_cast<double>(sd.waterDepthM);
+      const double m = static_cast<double>(sd.riverMask);
+      if (!found || d > bestDepth + 1.0e-4 || (std::abs(d - bestDepth) <= 1.0e-4 && m > bestMask))
+      {
+        found = true;
+        bestDepth = d;
+        bestMask = m;
+        bestX = px;
+        bestZ = pz;
+        bestSd = sd;
+      }
+    }
+    if (found && requireLiquid && bestDepth >= 0.35)
+      break;
+  }
+
+  if (!found)
+    return false;
+
+  // Refine onto meandering centerline using riverSignedDistM along (-flowZ, flowX).
+  double cx = bestX;
+  double cz = bestZ;
+  SampleDetail curSd = bestSd;
+  for (int it = 0; it < 2; ++it)
+  {
+    double fxR = static_cast<double>(curSd.riverFlowX);
+    double fzR = static_cast<double>(curSd.riverFlowZ);
+    const double fLen = std::hypot(fxR, fzR);
+    if (fLen < 0.1 || std::abs(curSd.riverSignedDistM) > 1.0e4f)
+      break;
+    fxR /= fLen;
+    fzR /= fLen;
+    const double step = std::clamp(static_cast<double>(curSd.riverSignedDistM), -28.0, 28.0);
+    const double nx = cx - (-fzR) * step;
+    const double nz = cz - fxR * step;
+    const SampleDetail refSd = samplePre(tf, nx, nz, regionSeed);
+    if (static_cast<double>(refSd.waterDepthM) >= 0.70 * bestDepth)
+    {
+      cx = nx;
+      cz = nz;
+      curSd = refSd;
+      bestDepth = std::max(bestDepth, static_cast<double>(refSd.waterDepthM));
+    }
+    else
+    {
+      break;
+    }
+  }
+
+  double flowX = static_cast<double>(curSd.riverFlowX);
+  double flowZ = static_cast<double>(curSd.riverFlowZ);
+  const double fl = std::hypot(flowX, flowZ);
+  if (fl >= 0.1)
+  {
+    flowX /= fl;
+    flowZ /= fl;
+  }
+  else
+  {
+    flowX = cDirX;
+    flowZ = cDirZ;
+  }
+  const double pX = -flowZ;
+  const double pZ = flowX;
+
+  auto measureBankDist = [&](double sign) -> double
+  {
+    double w = 0.0;
+    for (double d = 4.0; d <= 60.0; d += 4.0)
+    {
+      const SampleDetail sd = samplePre(tf, cx + pX * sign * d, cz + pZ * sign * d, regionSeed);
+      if (sd.waterDepthM < 0.08f && sd.riverMask < 0.25f)
+        return d;
+      w = d;
+    }
+    return w;
+  };
+  const double leftW = measureBankDist(-1.0);
+  const double rightW = measureBankDist(1.0);
+
+  outHit.centerX = cx;
+  outHit.centerZ = cz;
+  outHit.flowX = flowX;
+  outHit.flowZ = flowZ;
+  outHit.halfWaterW = std::clamp(0.5 * (leftW + rightW), 6.0, 44.0);
+  outHit.waterSurfaceY = (curSd.waterSurfaceY > -1.0e8) ? curSd.waterSurfaceY : (curSd.height + curSd.waterDepthM);
+  outHit.maxDepthM = std::max(0.0, bestDepth);
+  return true;
+}
 } // namespace
 
 std::vector<StructureRuleDef> BuildDefaultStructureCatalog()
@@ -244,7 +384,7 @@ std::vector<StructureRuleDef> BuildDefaultStructureCatalog()
     r.maxElevM = 2000.0;
     r.requireRiver = true;
     r.preferredLandforms = { "alluvial_river_plain", "river_delta", "floodplain", "piedmont", "v_valley" };
-    r.excludeBiomes = { "ice_sheet", "polar_desert", "alpine_ice_cap" };
+    r.excludeBiomes = { "ice_sheet", "polar_desert", "alpine_ice_cap", "tundra" };
     r.tags = { "#1890s", "#template", "#functional", "#mill", "#river", "#small" };
     r.maxInstances = 10;
     r.minSpacingPlayM = 3600.0;
@@ -379,11 +519,12 @@ std::vector<StructureRuleDef> BuildDefaultStructureCatalog()
     r.footprintHalfD = 3.6;
     r.blendSkirtM = 9.0;
     r.minElevM = 6.0;
-    r.maxElevM = 2600.0;
+    r.maxElevM = 2000.0;
     r.requireRiver = true;
+    r.excludeBiomes = { "ice_sheet", "polar_desert", "alpine_ice_cap", "tundra" };
     r.splineControlCount = 5;
     r.splineSpanM = 72.0;
-    r.deckClearanceM = 9.5;
+    r.deckClearanceM = 6.2;
     r.tags = { "#1890s", "#spline", "#viaduct", "#bridge", "#river", "#engineering" };
     r.maxInstances = 10;
     r.minSpacingPlayM = 4400.0;
@@ -725,6 +866,35 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
           score += 1.25;
         if (rule.requireRiver && hasRiv)
           score += 1.15;
+        if (rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill")
+        {
+          if (cs.temperatureC >= 4.0)
+            score += 1.60;
+          else if (cs.temperatureC >= 0.0)
+            score += 0.60;
+          else if (cs.temperatureC < -2.0)
+            score -= 2.50;
+          if (hasRiv)
+          {
+            int bestOrder = 0;
+            double bestQ = 0.0;
+            for (int ri : derived.hydro.cellRivers[cid])
+            {
+              if (ri < 0 || ri >= static_cast<int>(derived.hydro.terrainRivers.size()))
+                continue;
+              const auto& rv = derived.hydro.terrainRivers[ri];
+              if (rv.fromCell != cid && rv.toCell != cid)
+                continue;
+              bestOrder = std::max(bestOrder, rv.strahlerOrder);
+              bestQ = std::max(bestQ, rv.discharge);
+            }
+            if (bestOrder > 0)
+            {
+              score += 0.45 * std::clamp(bestOrder, 1, 5);
+              score += 0.35 * std::clamp(std::log10(std::max(10.0, bestQ)) - 1.5, 0.0, 3.0);
+            }
+          }
+        }
         if (rule.requireCoast && isCoast)
           score += 1.15;
         if (rule.requireSlope)
@@ -772,14 +942,12 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
     int attempts = 0;
     const int maxAttempts = std::max(48, rule.maxInstances * 12);
 
-    for (const auto& cand : cands)
+    auto tryPlaceFromCandidate = [&](const Cand& cand, bool requireLiquidRiver) -> bool
     {
-      if (placed >= rule.maxInstances || attempts >= maxAttempts)
-        break;
       const int cid = cand.cellId;
       const Math::Vec baseDir = grid.Center(cid).normalized();
       if (tooCloseAny(baseDir, rule.id, sameRuleMinAng))
-        continue;
+        return false;
       ++attempts;
 
       const std::uint64_t regionSeed = seed ^ (static_cast<std::uint64_t>(cid) * kRegionHashPrime);
@@ -790,24 +958,46 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
       double az = (Hash01(instSeed, cid, 17) - 0.5) * 180.0;
       double dirX = 1.0, dirZ = 0.0;
       bool hasRiverLink = false;
+      bool hasActiveChannel = false;
+      RiverChannelHit riverHit{};
 
       if (CellHasRiver(derived, cid))
       {
-        const auto& rIdxs = derived.hydro.cellRivers[cid];
-        for (int ri : rIdxs)
+        std::vector<int> links;
+        for (int ri : derived.hydro.cellRivers[cid])
         {
           if (ri < 0 || ri >= static_cast<int>(derived.hydro.terrainRivers.size()))
             continue;
           const auto& rv = derived.hydro.terrainRivers[ri];
           if (rv.fromCell != cid && rv.toCell != cid)
             continue;
+          links.push_back(ri);
+        }
+        std::sort(links.begin(),
+                  links.end(),
+                  [&](int a, int b)
+                  {
+                    const auto& ra = derived.hydro.terrainRivers[a];
+                    const auto& rb = derived.hydro.terrainRivers[b];
+                    if (ra.strahlerOrder != rb.strahlerOrder)
+                      return ra.strahlerOrder > rb.strahlerOrder;
+                    return ra.discharge > rb.discharge;
+                  });
+
+        const bool isRiverStruct = (rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill");
+        for (int ri : links)
+        {
+          const auto& rv = derived.hydro.terrainRivers[ri];
           double fx = 0.0, fz = 0.0, tx = 0.0, tz = 0.0;
           ProjectSphereToLocal(tf, grid.Center(rv.fromCell).normalized(), fx, fz);
           ProjectSphereToLocal(tf, grid.Center(rv.toCell).normalized(), tx, tz);
           const double vx = tx - fx;
           const double vz = tz - fz;
           const double vl = std::hypot(vx, vz);
-          if (vl > 10.0)
+          if (vl <= 10.0)
+            continue;
+
+          if (!hasRiverLink)
           {
             dirX = vx / vl;
             dirZ = vz / vl;
@@ -815,6 +1005,22 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
             ax = fx + vx * tPos;
             az = fz + vz * tPos;
             hasRiverLink = true;
+          }
+
+          if (isRiverStruct)
+          {
+            if (FindActiveRiverChannel(samplePre, tf, regionSeed, fx, fz, vx, vz, requireLiquidRiver, riverHit))
+            {
+              ax = riverHit.centerX;
+              az = riverHit.centerZ;
+              dirX = riverHit.flowX;
+              dirZ = riverHit.flowZ;
+              hasActiveChannel = true;
+              break;
+            }
+          }
+          else
+          {
             break;
           }
         }
@@ -847,34 +1053,65 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
 
       if (rule.kind == StructureKind::Spline && rule.id == "multi_arch_brick_viaduct")
       {
+        if (requireLiquidRiver && !hasActiveChannel)
+          return false;
+
         const int nCtrl = std::max(3, rule.splineControlCount);
-        const double halfSpan = rule.splineSpanM * 0.5;
-        const double bowAmp = (Hash01(instSeed, cid, 41) > 0.5 ? 1.0 : -1.0) * (8.0 + 6.0 * Hash01(instSeed, cid, 43));
+        const double spanM = hasActiveChannel ? std::clamp(riverHit.halfWaterW * 2.0 + 42.0, 60.0, 128.0) : rule.splineSpanM;
+        double halfSpan = spanM * 0.5;
+        const double bowAmp = (Hash01(instSeed, cid, 41) > 0.5 ? 1.0 : -1.0) * (5.0 + 4.5 * Hash01(instSeed, cid, 43));
 
         std::vector<double> xs(nCtrl), zs(nCtrl), gys(nCtrl), wys(nCtrl);
         double maxWaterY = -1.0e9;
-        for (int k = 0; k < nCtrl; ++k)
+        bool endsDry = false;
+        for (int extPass = 0; extPass < 2; ++extPass)
         {
-          const double u = (nCtrl > 1) ? (static_cast<double>(k) / static_cast<double>(nCtrl - 1) * 2.0 - 1.0) : 0.0;
-          const double bow = (1.0 - u * u) * bowAmp;
-          xs[k] = ax + perpX * (u * halfSpan) + dirX * bow;
-          zs[k] = az + perpZ * (u * halfSpan) + dirZ * bow;
-          const SampleDetail sd = samplePre(tf, xs[k], zs[k], regionSeed);
-          gys[k] = sd.height;
-          if (sd.waterDepthM > 0.05 && sd.waterSurfaceY > -1.0e8)
+          maxWaterY = -1.0e9;
+          SampleDetail end0Sd{};
+          SampleDetail end1Sd{};
+          for (int k = 0; k < nCtrl; ++k)
           {
-            wys[k] = sd.waterSurfaceY;
-            maxWaterY = std::max(maxWaterY, sd.waterSurfaceY);
+            const double u = (nCtrl > 1) ? (static_cast<double>(k) / static_cast<double>(nCtrl - 1) * 2.0 - 1.0) : 0.0;
+            const double bow = (1.0 - u * u) * bowAmp;
+            xs[k] = ax + perpX * (u * halfSpan) + dirX * bow;
+            zs[k] = az + perpZ * (u * halfSpan) + dirZ * bow;
+            const SampleDetail sd = samplePre(tf, xs[k], zs[k], regionSeed);
+            if (k == 0)
+              end0Sd = sd;
+            if (k == nCtrl - 1)
+              end1Sd = sd;
+            gys[k] = sd.height;
+            if (sd.waterDepthM > 0.05 && sd.waterSurfaceY > -1.0e8)
+            {
+              wys[k] = sd.waterSurfaceY;
+              maxWaterY = std::max(maxWaterY, sd.waterSurfaceY);
+            }
+            else
+            {
+              wys[k] = sd.height;
+            }
           }
-          else
-          {
-            wys[k] = sd.height;
-          }
+          endsDry = (end0Sd.waterDepthM < 0.08f && end1Sd.waterDepthM < 0.08f);
+          if (endsDry || !hasActiveChannel)
+            break;
+          halfSpan += 16.0;
         }
-        const double end0 = std::max(1.8, (maxWaterY > -1.0e8) ? std::max(gys.front(), maxWaterY + 2.5) : gys.front());
-        const double end1 = std::max(1.8, (maxWaterY > -1.0e8) ? std::max(gys.back(), maxWaterY + 2.5) : gys.back());
-        const double baseWater = (maxWaterY > -1.0e8) ? maxWaterY : std::min(gys[nCtrl / 2], std::min(end0, end1));
-        const double deckY = std::max(std::max(end0, end1) + 1.5, baseWater + rule.deckClearanceM);
+        if (hasActiveChannel && requireLiquidRiver && !endsDry)
+          return false;
+
+        if (hasActiveChannel && riverHit.waterSurfaceY > -1.0e8)
+          maxWaterY = std::max(maxWaterY, riverHit.waterSurfaceY);
+
+        const double bank0 = gys.front();
+        const double bank1 = gys.back();
+        const double bankMax = std::max(bank0, bank1);
+        const double minBankDeck = bankMax + 0.9;
+        const double waterDeck = (maxWaterY > -1.0e8) ? (maxWaterY + rule.deckClearanceM) : (gys[nCtrl / 2] + rule.deckClearanceM);
+        double deckY = std::max(minBankDeck, std::min(waterDeck, bankMax + 5.2));
+        if (maxWaterY > -1.0e8)
+          deckY = std::max(deckY, maxWaterY + 3.6);
+        const double end0 = std::max(std::max(1.8, bank0 + 0.25), deckY - 2.4);
+        const double end1 = std::max(std::max(1.8, bank1 + 0.25), deckY - 2.4);
         const double midX = xs[nCtrl / 2];
         const double midZ = zs[nCtrl / 2];
 
@@ -888,7 +1125,8 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
         {
           const double s = (nCtrl > 1) ? (static_cast<double>(k) / static_cast<double>(nCtrl - 1)) : 0.5;
           const double u = s * 2.0 - 1.0;
-          const double archLift = (1.0 - u * u);
+          const double u2 = u * u;
+          const double archLift = 1.0 - (u2 * u2); // Quartic flat-top crown for gentle <=7% grades.
           const double endLerp = end0 * (1.0 - s) + end1 * s;
           ps.splineControlDirs[k] = LocalToUnitSphere(tf, xs[k], zs[k]);
           ps.splineControlPlayY[k] = endLerp + (deckY - endLerp) * archLift;
@@ -965,8 +1203,24 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
       }
       else
       {
-        // Template or Ruin: offset mills onto the dry riverbank beside the channel link.
-        if (rule.id == "hydro_mechanical_mill" && hasRiverLink)
+        // Template or Ruin: offset mills right onto the dry riverbank beside the active channel.
+        if (rule.id == "hydro_mechanical_mill" && hasActiveChannel)
+        {
+          const double side0 = (Hash01(instSeed, cid, 29) > 0.5) ? 1.0 : -1.0;
+          const double bankOff = riverHit.halfWaterW + 10.5;
+          double candX = riverHit.centerX + perpX * bankOff * side0;
+          double candZ = riverHit.centerZ + perpZ * bankOff * side0;
+          const SampleDetail sdS0 = samplePre(tf, candX, candZ, regionSeed);
+          if (sdS0.waterDepthM > 0.05f || sdS0.height < 1.6)
+          {
+            candX = riverHit.centerX - perpX * bankOff * side0;
+            candZ = riverHit.centerZ - perpZ * bankOff * side0;
+          }
+          ax = candX;
+          az = candZ;
+          ps.yawRad = std::atan2(riverHit.flowX, riverHit.flowZ);
+        }
+        else if (rule.id == "hydro_mechanical_mill" && hasRiverLink)
         {
           const double side = (Hash01(instSeed, cid, 29) > 0.5) ? 1.0 : -1.0;
           const double bankOff = 30.0 + 15.0 * Hash01(instSeed, cid, 37);
@@ -1029,14 +1283,35 @@ void PopulatePlanetStructures(const Math::SurfaceGrid& grid,
       }
 
       if (!placedOk)
-        continue;
+        return false;
       if (tooCloseAny(ps.sphereDir, rule.id, sameRuleMinAng))
-        continue;
+        return false;
 
       ps.instanceId = rule.id + "_" + std::to_string(cid) + "_" + std::to_string(placed);
       derived.placedStructures.push_back(std::move(ps));
       coveredPresets.insert(cellPreset[static_cast<size_t>(cid)]);
       ++placed;
+      return true;
+    };
+
+    for (const auto& cand : cands)
+    {
+      if (placed >= rule.maxInstances || attempts >= maxAttempts)
+        break;
+      tryPlaceFromCandidate(cand, true);
+    }
+
+    // Fallback for tiny synthetic planets where fewer than 2 warm liquid rivers exist.
+    if ((rule.id == "multi_arch_brick_viaduct" || rule.id == "hydro_mechanical_mill") && placed < 2)
+    {
+      int fbAttempts = 0;
+      for (const auto& cand : cands)
+      {
+        if (placed >= 2 || fbAttempts >= 36)
+          break;
+        ++fbAttempts;
+        tryPlaceFromCandidate(cand, false);
+      }
     }
   }
 
