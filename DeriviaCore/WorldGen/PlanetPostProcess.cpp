@@ -910,6 +910,24 @@ void RebuildPlanetSpatialIndices(PlanetDerivedData& derived)
     }
     derived.edificeIndex.Build(pts, 4);
   }
+
+  derived.maxStructureRadiusM = 0.0;
+  if (derived.placedStructures.empty())
+  {
+    derived.structureIndex.Clear();
+  }
+  else
+  {
+    std::vector<Eigen::Vector3d> pts;
+    pts.reserve(derived.placedStructures.size());
+    for (const auto& ps : derived.placedStructures)
+    {
+      pts.push_back(ps.sphereDir);
+      if (ps.boundingRadiusM > derived.maxStructureRadiusM)
+        derived.maxStructureRadiusM = ps.boundingRadiusM;
+    }
+    derived.structureIndex.Build(pts, 4);
+  }
 }
 
 void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
@@ -921,7 +939,8 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
                                double verticalScale,
                                std::uint64_t seed,
                                const WorldGenCatalogs* wg,
-                               PlanetDerivedData& derived)
+                               PlanetDerivedData& derived,
+                               double horizontalScale)
 {
   const int nCells = grid.Size();
   if (nCells <= 0 || static_cast<int>(surface.cells.size()) < nCells)
@@ -1022,6 +1041,7 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   if (!wg || wg->wonders.empty())
   {
     RebuildPlanetSpatialIndices(derived);
+    PopulatePlanetStructures(grid, surface, radiusMeters, horizontalScale, verticalScale, seed, wg, derived);
     return;
   }
 
@@ -1300,5 +1320,6 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
   }
 
   RebuildPlanetSpatialIndices(derived);
+  PopulatePlanetStructures(grid, surface, radiusMeters, horizontalScale, verticalScale, seed, wg, derived);
 }
 } // namespace Derivia::WorldGen

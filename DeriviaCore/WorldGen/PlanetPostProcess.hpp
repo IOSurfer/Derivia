@@ -5,6 +5,7 @@
 #include "DeriviaCore/Math/Spatial/KdTree.hpp"
 #include "DeriviaCore/Math/Sphere/Grid.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/StructureSystem.hpp"
 #include "DeriviaCore/WorldGen/WorldCatalog.hpp"
 
 #include <cstdint>
@@ -169,13 +170,16 @@ struct PlanetDerivedData
   std::vector<PlacedWonder> placedWonders;
   std::vector<PlacedSettlementPad> placedSettlements;
   std::vector<PlacedGeoEdifice> placedEdifices;
+  std::vector<PlacedStructure> placedStructures;
   std::map<std::string, int> wonderCandidateCounts;
   Math::Spatial::KdTree3 wonderIndex;     ///< Prebuilt 3D KD-tree over placedWonders sphere directions.
   Math::Spatial::KdTree3 settlementIndex; ///< Prebuilt 3D KD-tree over placedSettlements sphere directions.
   Math::Spatial::KdTree3 edificeIndex;    ///< Prebuilt 3D KD-tree over placedEdifices sphere directions.
+  Math::Spatial::KdTree3 structureIndex;  ///< Prebuilt 3D KD-tree over placedStructures sphere directions.
   double maxWonderRadiusM = 0.0;          ///< Maximum wonder footprint radius for conservative sphere queries (m).
   double maxSettlementOuterRadiusM = 0.0; ///< Maximum settlement plateau + skirt radius (m).
   double maxEdificeRadiusM = 0.0;         ///< Maximum geological edifice footprint + ridge reach (m).
+  double maxStructureRadiusM = 0.0;       ///< Maximum placed structure bounding radius including skirt/spline span (m).
 };
 
 /// Rebuild wonder, settlement, and geological edifice 3D KD-tree spatial indices on derived data.
@@ -214,5 +218,6 @@ void PopulatePlanetDerivedData(const Math::SurfaceGrid& grid,
                                double verticalScale,
                                std::uint64_t seed,
                                const WorldGenCatalogs* wg,
-                               PlanetDerivedData& derived);
+                               PlanetDerivedData& derived,
+                               double horizontalScale = 50.0);
 } // namespace Derivia::WorldGen

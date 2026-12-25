@@ -3,6 +3,7 @@
 #include "DeriviaCore/Geoscience/Surface.hpp"
 #include "DeriviaCore/WorldGen/FloraRegistries.hpp"
 #include "DeriviaCore/WorldGen/LandformCompetition.hpp"
+#include "DeriviaCore/WorldGen/StructureSystem.hpp"
 #include "DeriviaCore/WorldGen/WorldGenTuning.hpp"
 
 #include <array>
@@ -309,6 +310,7 @@ struct WorldGenCatalogs
   std::vector<BiomeFloraOverride> biomeFloraOverrides;
   std::vector<PropVibeRule> propRules;
   std::vector<OutcropRule> outcropRules;
+  std::vector<StructureRuleDef> structureRules;
   FloraSpeciesRegistry floraSpeciesRegistry;
   FloraDistributionRegistry floraDistributionRegistry;
   FloraModelRegistry floraModelRegistry;

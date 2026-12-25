@@ -5,7 +5,7 @@
 | DeriviaMath | Surface grids, edge fluxes, rotations, harmonic gradients, 2D/3D procedural noise (`Noise.hpp`), SOTA spatial acceleration structures (`Spatial/`: `Aabb`, `Bvh`, `DynamicBvh`, `KdTree`, `SpatialHashGrid`) | Eigen |
 | DeriviaGeo | Parcels, layer stacks, parameters, processes, multi-era drivers (`Orbital`, `Biosphere`, `Civilization`, `Equilibrium`), regional generation (`Terrain`, `SubsurfaceMesh`, `Specimen`) | DeriviaMath |
 | DeriviaRuntime | JSON validation, unified `DataRegistry`, hybrid binary `ChunkStore` &amp; delta log (`Persistence`), sparse-set `WorldECS`, session lifetime | DeriviaGeo, nlohmann/json |
-| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, PDE &amp; graph-theory terrain solvers (`TerrainSolvers`), global topology fields &amp; 2-pass Potts/MRF Softmax landform &amp; biome competition (`LandformCompetition`), procedural L-System &amp; botanical/exotic primitive morphology DAGs (`FloraMorphology`), macro planetary &amp; micro-site flora distribution DAGs (`FloraDistribution`), tangent/Mercator projection &amp; deterministic hashes (`WorldProjection`), data-driven tuning (`WorldGenTuning`), 4-layer JSON worldgen catalogs (`WorldCatalog`), planetary hydrology/Great Lakes/geochemistry/wonder/settlement post-processing (`PlanetPostProcess`), C2 spherical PBR globe &amp; Mercator atlas baking (`PlanetAtlas`), whole-cell &amp; connected multi-cell PDE simulation (`CellSimulation`), Hillaire (2020) physical sky atmosphere LUT baking (`SkyAtmosphere`), and server-authoritative continuous surface &amp; chunk spawn sampling (`ChunkSampler`) | DeriviaGeo, nlohmann/json |
+| DeriviaWorldGen | Engine-agnostic procedural rule-graph DAG engine (`RuleGraph`), `CustomExpr` bytecode VM, reusable `*.macro.json` subgraphs, spherical spatial operators, PDE &amp; graph-theory terrain solvers (`TerrainSolvers`), global topology fields &amp; 2-pass Potts/MRF Softmax landform &amp; biome competition (`LandformCompetition`), procedural L-System &amp; botanical/exotic primitive morphology DAGs (`FloraMorphology`), macro planetary &amp; micro-site flora distribution DAGs (`FloraDistribution`), tangent/Mercator projection &amp; deterministic hashes (`WorldProjection`), data-driven tuning (`WorldGenTuning`), 4-layer JSON worldgen catalogs (`WorldCatalog`), planetary hydrology/Great Lakes/geochemistry/wonder/settlement post-processing (`PlanetPostProcess`), deterministic 1890s structure placement, Beardifier terrain adaptation &amp; `/locate` tag search (`StructureSystem`), C2 spherical PBR globe &amp; Mercator atlas baking (`PlanetAtlas`), whole-cell &amp; connected multi-cell PDE simulation (`CellSimulation`), Hillaire (2020) physical sky atmosphere LUT baking (`SkyAtmosphere`), and server-authoritative continuous surface &amp; chunk spawn sampling (`ChunkSampler`) | DeriviaGeo, nlohmann/json |
 | DeriviaSim | Paths, flags, JSON output and stderr diagnostics | DeriviaRuntime, CLI11, nlohmann/json, spdlog |
 
 The original DeriviaWorld and DeriviaCLI remain separate for replaying
@@ -195,6 +195,10 @@ network transport:
 - `PlanetPostProcess`: Barnes (2014) Priority-Flood hydrology with Strahler orders,
   1-ring road index, weathering/geochemistry/alteration fields, wonder placement, and
   settlement plateau pads (`PlanetDerivedData`).
+- `StructureSystem`: deterministic placement of 1890s modular templates, terrain-adaptive
+  curved spline structures, and expedition ruins with C1 Hermite Beardifier pads,
+  viaduct endpoint abutments that preserve rivers, 3D KD-tree queries, and `/locate`
+  tag search across structures, settlements, and wonders.
 - `RuleGraph` and `LandformCompetition`: procedural DAGs, `CustomExpr` bytecode VM,
   `*.macro.json` subgraphs, spherical topology indices, and Potts/MRF Softmax
   landform competition.

@@ -11,7 +11,7 @@ namespace Derivia::WorldGen
 namespace
 {
 constexpr char kPlanetMagic[8] = { 'D', 'R', 'V', 'P', 'L', 'N', 'T', '1' };
-constexpr std::uint32_t kPlanetSchemaVersion = 3;
+constexpr std::uint32_t kPlanetSchemaVersion = 4;
 constexpr std::uint32_t kMaxVecLen = 16u * 1024u * 1024u;
 constexpr std::uint32_t kMaxStrLen = 8u * 1024u * 1024u;
 
@@ -694,6 +694,37 @@ bool SavePlanetSnapshotFile(const std::filesystem::path& path, const PlanetSnaps
       w.Bool(ed.hasCentralIsland);
     }
 
+    w.U32(static_cast<std::uint32_t>(d.placedStructures.size()));
+    for (const auto& ps : d.placedStructures)
+    {
+      w.Str(ps.instanceId);
+      w.Str(ps.ruleId);
+      w.Str(ps.name);
+      w.Str(ps.nameZh);
+      w.U32(static_cast<std::uint32_t>(ps.kind));
+      w.Str(ps.templateId);
+      w.Str(ps.regionPreset);
+      w.U32(static_cast<std::uint32_t>(ps.simTier));
+      w.U32(static_cast<std::uint32_t>(ps.beardifier));
+      w.I32(ps.cellId);
+      w.U64(ps.seed);
+      w.Vec3(ps.sphereDir);
+      w.F64(ps.yawRad);
+      w.F64(ps.anchorPlayY);
+      w.F64(ps.footprintHalfW);
+      w.F64(ps.footprintHalfD);
+      w.F64(ps.blendSkirtM);
+      w.F64(ps.boundingRadiusM);
+      w.Str(ps.biomeId);
+      w.Str(ps.landformId);
+      w.Str(ps.lithologyId);
+      w.StrVec(ps.tags);
+      w.U32(static_cast<std::uint32_t>(ps.splineControlDirs.size()));
+      for (const auto& cd : ps.splineControlDirs)
+        w.Vec3(cd);
+      w.F64Vec(ps.splineControlPlayY);
+    }
+
     const std::uint64_t checksum = HashFnv1a64(w.Data().data(), w.Data().size());
     if (path.has_parent_path())
       std::filesystem::create_directories(path.parent_path());
@@ -1180,6 +1211,47 @@ bool LoadPlanetSnapshotFile(const std::filesystem::path& path, PlanetSnapshotArc
         ed.hasLinkNext = r.Bool();
         ed.hasCalderaLake = r.Bool();
         ed.hasCentralIsland = r.Bool();
+      }
+    }
+
+    if (ver >= 4u)
+    {
+      const std::uint32_t stN = r.U32();
+      if (stN > kMaxVecLen)
+        throw std::runtime_error("Invalid placed structure count");
+      d.placedStructures.resize(stN);
+      for (std::uint32_t i = 0; i < stN; ++i)
+      {
+        auto& ps = d.placedStructures[i];
+        ps.instanceId = r.Str();
+        ps.ruleId = r.Str();
+        ps.name = r.Str();
+        ps.nameZh = r.Str();
+        ps.kind = static_cast<StructureKind>(r.U32());
+        ps.templateId = r.Str();
+        ps.regionPreset = r.Str();
+        ps.simTier = static_cast<SimTier>(r.U32());
+        ps.beardifier = static_cast<BeardifierMode>(r.U32());
+        ps.cellId = r.I32();
+        ps.seed = r.U64();
+        ps.sphereDir = r.Vec3();
+        ps.yawRad = r.F64();
+        ps.anchorPlayY = r.F64();
+        ps.footprintHalfW = r.F64();
+        ps.footprintHalfD = r.F64();
+        ps.blendSkirtM = r.F64();
+        ps.boundingRadiusM = r.F64();
+        ps.biomeId = r.Str();
+        ps.landformId = r.Str();
+        ps.lithologyId = r.Str();
+        ps.tags = r.StrVec();
+        const std::uint32_t scN = r.U32();
+        if (scN > 256u)
+          throw std::runtime_error("Invalid spline control point count");
+        ps.splineControlDirs.resize(scN);
+        for (std::uint32_t k = 0; k < scN; ++k)
+          ps.splineControlDirs[k] = r.Vec3();
+        ps.splineControlPlayY = r.F64Vec();
       }
     }
 

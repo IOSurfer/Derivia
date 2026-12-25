@@ -90,6 +90,8 @@ struct SampleDetail
   float veinStrength = 0.0f;
   std::string settlementId;
   float settlementPadBlend = 0.0f;
+  std::string structureId;
+  float structurePadBlend = 0.0f;
   float grainScale = 0.50f;
   float foldIntensity = 0.35f;
   float faultIntensity = 0.35f;
@@ -158,6 +160,7 @@ struct WorldTerrainContext
   bool enableSettlements = true; ///< Stamp Layer 5 settlement plateaus.
   bool enableRoads = true;       ///< Stamp civilization road ribbons.
   bool enableFloraProps = true;  ///< Populate flora, outcrops, vibe props, and canopy impostors.
+  bool enableStructures = true;  ///< Stamp StructureSystem Beardifier pads & spline abutments.
 };
 
 /// Deterministic spawn instance (flora, rock outcrop, vibe prop, wonder structure, or ore vein).

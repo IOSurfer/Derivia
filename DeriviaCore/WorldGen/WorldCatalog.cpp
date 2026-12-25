@@ -864,6 +864,11 @@ WorldGenCatalogs LoadWorldGenDir(const std::string& worldgenDir)
   const fs::path tuningPath = root / "worldgen_tuning.json";
   if (fs::exists(tuningPath))
     wg.tuning = LoadWorldGenTuningFile(tuningPath.string());
+  const fs::path structSetsPath = root / "structure_sets.json";
+  if (fs::exists(structSetsPath))
+    wg.structureRules = LoadStructureRulesFile(structSetsPath.string());
+  else
+    wg.structureRules = BuildDefaultStructureCatalog();
   RebuildFloraRegistries(wg);
   wg.contentHash = ComputeWorldGenContentHash(wg);
   return wg;
@@ -939,7 +944,7 @@ void FnvEnvPred(std::uint64_t& h, const EnvPredicate& p)
 std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
 {
   std::uint64_t h = 0xcbf29ce484222325ULL;
-  FnvStr(h, "chunk_sampler_v3_stand_exclusion_aquatic");
+  FnvStr(h, "chunk_sampler_v4_structures_beardifier");
   FnvStr(h, SerializeWorldGenTuningJson(wg.tuning));
 
   FnvInt(h, static_cast<int>(wg.lithologies.size()));
@@ -1116,6 +1121,22 @@ std::string ComputeWorldGenContentHash(const WorldGenCatalogs& wg)
     FnvDouble(h, oru.densityPerChunk);
     FnvDouble(h, oru.minWeathering);
     FnvDouble(h, oru.maxWeathering);
+  }
+
+  FnvInt(h, static_cast<int>(wg.structureRules.size()));
+  for (const auto& sr : wg.structureRules)
+  {
+    FnvStr(h, sr.id);
+    FnvStr(h, sr.templateId);
+    FnvInt(h, static_cast<int>(sr.kind));
+    FnvInt(h, static_cast<int>(sr.beardifier));
+    FnvDouble(h, sr.footprintHalfW);
+    FnvDouble(h, sr.footprintHalfD);
+    FnvDouble(h, sr.blendSkirtM);
+    FnvInt(h, sr.maxInstances);
+    FnvDouble(h, sr.minSpacingPlayM);
+    FnvBytes(h, &sr.salt, sizeof(sr.salt));
+    FnvStrVec(h, sr.tags);
   }
 
   std::ostringstream oss;

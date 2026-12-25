@@ -2925,6 +2925,13 @@ SampleDetail SampleAuthoritativeSurface(const WorldTerrainContext& ctx, const Ta
     det.localTempC = outLocalTemp;
   }
 
+  // Layer 6: Authoritative StructureSystem Beardifier terrain pad / spline abutment & flora clearance mask.
+  if (ctx.enableStructures && ctx.derived && !ctx.derived->placedStructures.empty())
+  {
+    ApplyStructureBeardifierToPoint(ctx, frame, wx, wz, det.height, det.structurePadBlend, det.structureId, &det);
+    det.settlementPadBlend = std::max(det.settlementPadBlend, det.structurePadBlend);
+  }
+
   // Post-terrain local surface cover rule-graph blend for SampleAuthoritativeSurface (matches BuildChunkData).
   if (ctx.worldgen && det.biomeBlendCount > 0)
   {
@@ -3474,6 +3481,42 @@ ChunkData BuildChunkData(const WorldTerrainContext& ctx,
                                                pLocalTemps[static_cast<size_t>(pIdx)],
                                                localBankFloorY,
                                                localMinNbH);
+      }
+    }
+  }
+
+  // Layer 6: Authoritative StructureSystem Beardifier pass (chunk-level KD-tree pre-filter -> 0 overhead on empty chunks).
+  // Runs across the 1-ring halo [izMin..izMax] x [ixMin..ixMax] so border normals & seams remain bit-exact!
+  if (ctx.enableStructures && drv && !drv->placedStructures.empty())
+  {
+    const Math::Vec chunkCenterDir = LocalToSphereDir(frame, x0 + 0.5 * chunkSizeM, z0 + 0.5 * chunkSizeM);
+    const double chunkHalfDiagM = std::hypot(0.5 * pSpan, 0.5 * pSpan);
+    const std::vector<int> chunkStructures = QueryStructuresInRadius(*drv, chunkCenterDir, chunkHalfDiagM + 4.0, frame.playableRadiusM);
+    if (!chunkStructures.empty())
+    {
+      const int izMin = std::max(0, pad - 1);
+      const int izMax = std::min(pRes, pad + res + 1);
+      const int ixMin = std::max(0, pad - 1);
+      const int ixMax = std::min(pRes, pad + res + 1);
+      for (int izP = izMin; izP <= izMax; ++izP)
+      {
+        const double wzP = pZ0 + izP * step;
+        for (int ixP = ixMin; ixP <= ixMax; ++ixP)
+        {
+          const double wxP = pX0 + ixP * step;
+          const int pIdx = izP * pStride + ixP;
+          SampleDetail& det = pDets[static_cast<size_t>(pIdx)];
+          for (int sIdx : chunkStructures)
+          {
+            ApplySingleStructureBeardifier(drv->placedStructures[sIdx], frame, wxP, wzP, pHeights[static_cast<size_t>(pIdx)], det.structurePadBlend, det.structureId, &det);
+          }
+          if (det.structurePadBlend > 0.0f)
+          {
+            det.settlementPadBlend = std::max(det.settlementPadBlend, det.structurePadBlend);
+            if (det.structurePadBlend > 0.55f && det.waterDepthM <= 0.0f)
+              pRiverMasks[static_cast<size_t>(pIdx)] = 0.0f;
+          }
+        }
       }
     }
   }
