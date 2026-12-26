@@ -63,14 +63,27 @@ add_library(DeriviaWorldGen STATIC
 )
 target_link_libraries(DeriviaWorldGen PUBLIC DeriviaGeo PRIVATE nlohmann_json::nlohmann_json)
 
+add_library(DeriviaLifeSim STATIC
+  ../LifeSim/LifeCatalog.cpp
+  ../LifeSim/LifePolicyNet.cpp
+  ../LifeSim/LifeEngine.cpp
+  ../LifeSim/LifeScorer.cpp
+)
+target_compile_features(DeriviaLifeSim PUBLIC cxx_std_20)
+target_include_directories(DeriviaLifeSim PUBLIC ${DERIVIA_ROOT_DIR})
+target_link_libraries(DeriviaLifeSim PRIVATE nlohmann_json::nlohmann_json)
+
+add_executable(DeriviaLifeBench ../../DeriviaApps/LifeBench.cpp)
+target_link_libraries(DeriviaLifeBench PRIVATE DeriviaLifeSim CLI11::CLI11 nlohmann_json::nlohmann_json)
+
 add_executable(DeriviaSim ../../DeriviaApps/Sim.cpp)
 target_link_libraries(DeriviaSim PRIVATE DeriviaRuntime spdlog::spdlog CLI11::CLI11 nlohmann_json::nlohmann_json)
 
 if(DERIVIA_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   include(Catch)
-  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestSpatial.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp ../../Tests/TestFlora.cpp ../../Tests/TestWeather.cpp ../../Tests/TestAtmosphere.cpp ../../Tests/TestStructures.cpp)
-  target_link_libraries(GeoTests PRIVATE DeriviaRuntime DeriviaWorldGen Catch2::Catch2WithMain)
+  add_executable(GeoTests ../../Tests/TestGrid.cpp ../../Tests/TestGeoscience.cpp ../../Tests/TestCalculus.cpp ../../Tests/TestNoise.cpp ../../Tests/TestSpatial.cpp ../../Tests/TestBridge.cpp ../../Tests/TestEras.cpp ../../Tests/TestRegional.cpp ../../Tests/TestMechanisms.cpp ../../Tests/TestWorldGen.cpp ../../Tests/TestFlora.cpp ../../Tests/TestWeather.cpp ../../Tests/TestAtmosphere.cpp ../../Tests/TestStructures.cpp ../../Tests/TestLifeSim.cpp)
+  target_link_libraries(GeoTests PRIVATE DeriviaRuntime DeriviaWorldGen DeriviaLifeSim Catch2::Catch2WithMain)
   catch_discover_tests(GeoTests WORKING_DIRECTORY "${DERIVIA_ROOT_DIR}")
   add_test(NAME SimExample COMMAND DeriviaSim --config ${DERIVIA_ROOT_DIR}/Data/example.json --data ${DERIVIA_ROOT_DIR}/Data --output ${CMAKE_CURRENT_BINARY_DIR}/example-output.json)
 endif()
